@@ -11,6 +11,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - Documentação: ROADMAP, TEST_STRATEGY, DEPLOYMENT, CHANGELOG, README, CONTRIBUTING.
 - `scripts/responsive-smoke.cjs`: detecta scroll horizontal indevido em 25 telas × 7 larguras.
 
+### Segurança
+- `zod` 3 → 4 e `react-router-dom` 6 → 7.18: `npm audit` passou de 3 vulnerabilidades (1 alta) para 0. CI agora falha em severidade alta.
+
 ### Corrigido
 - Pipeline estourava a largura da página em desktop (grid `1fr` crescia até o conteúdo mínimo do Kanban) — agora `minmax(0, 1fr)` e o Kanban rola internamente.
 - Leads em 375–414 px tinha scroll horizontal (coluna implícita do grid) — coluna definida como `minmax(0, 1fr)`.

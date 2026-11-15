@@ -14,7 +14,7 @@ export const registerSchema = z.object({
   phone: z.string().trim().max(30).optional(),
   city: z.string().trim().max(80).optional(),
   state: z.string().trim().length(2).toUpperCase().optional(),
-  acceptTerms: z.literal(true, { errorMap: () => ({ message: 'É necessário aceitar os termos e a política de privacidade' }) }),
+  acceptTerms: z.literal(true, { message: 'É necessário aceitar os termos e a política de privacidade' }),
 });
 
 export const loginSchema = z.object({

@@ -25,4 +25,4 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 ## Próximos passos recomendados
 1. Pipeline de CI: `typecheck` → `npm test` → `build` → smoke com banco efêmero.
 2. Playwright Test no repositório cobrindo os critérios de aceite (cadastro → contato → lead → venda).
-3. `npm audit` no CI com política de falha para severidade alta (hoje: zod e react-router pendentes — ver ROADMAP).
+3. `npm audit` já falha o CI para severidade alta; hoje 0 vulnerabilidades em produção.

@@ -25,6 +25,4 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # Informativo até o upgrade de zod/react-router (ver docs/DEVELOPMENT_ROADMAP.md)
       - run: npm audit --omit=dev --audit-level=high
-        continue-on-error: true

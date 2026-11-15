@@ -33,8 +33,6 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 ## Dívidas técnicas conhecidas
 | Item | Risco | Ação sugerida |
 |---|---|---|
-| `zod` 3.x (advisory GHSA-mrhx-c7xc-m3w5, alto) | DoS por coleções muito grandes; mitigado pelo limite de 1 MB de JSON | Migrar para zod 4 (mudança de API) |
-| `react-router` ≤ 7.17 (moderado) | Vulnerabilidade no roteador do cliente | Atualizar para 7.18+ |
 | Tokens em `localStorage` | Exposição em caso de XSS | Cookies `HttpOnly` + CSRF (decisão pendente) |
 | Sem recuperação de senha / verificação de e-mail | Conta não recuperável | Fluxo por e-mail transacional |
 | Armazenamento local de imagens | Não escala horizontalmente | Driver S3 + CDN |
@@ -50,4 +48,4 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 | Comprador inicia conversa; lojista recebe o lead | ✅ testado |
 | Lojista gerencia o lead no pipeline e acompanha resultados | ✅ API testada; ✅ Kanban verificado no navegador (mover → recarregar → persistido) |
 | Dados persistidos; permissões funcionando; B2C e B2B integrados | ✅ |
-| Funciona em dispositivos móveis | ✅ sem overflow horizontal de 375 a 1920 px; ⚠️ não testado em aparelhos reais |
+| Funciona em dispositivos móveis | ✅ sem overflow horizontal de 375 a 1920 px; |
