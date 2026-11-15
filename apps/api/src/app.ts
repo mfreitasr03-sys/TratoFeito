@@ -1,0 +1,66 @@
+import cors from 'cors';
+import express from 'express';
+import helmet from 'helmet';
+import { pinoHttp } from 'pino-http';
+import { env, isProd } from './config/env.js';
+import { pool } from './db/pool.js';
+import { adminRouter } from './modules/admin/admin.routes.js';
+import { analyticsRouter } from './modules/analytics/analytics.routes.js';
+import { authRouter } from './modules/auth/auth.routes.js';
+import { billingRouter } from './modules/billing/billing.routes.js';
+import { chatRouter } from './modules/chat/chat.routes.js';
+import { leadsRouter } from './modules/leads/leads.routes.js';
+import { marketRouter } from './modules/market/market.routes.js';
+import { meRouter } from './modules/me/me.routes.js';
+import { storesRouter } from './modules/stores/stores.routes.js';
+import { vehiclesRouter } from './modules/vehicles/vehicles.routes.js';
+import { errorHandler, notFoundHandler } from './shared/errors.js';
+import { logger } from './shared/logger.js';
+import { storage } from './shared/storage.js';
+
+export function createApp() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((s) => s.trim()), credentials: false }));
+  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+  app.use(express.json({ limit: '1mb' }));
+
+  // Imagens enviadas (driver local). Em produção, o driver S3/CDN substitui este bloco.
+  app.use('/uploads', express.static(storage.root, {
+    maxAge: '7d', index: false, dotfiles: 'deny',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    },
+  }));
+
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      res.json({ status: 'ok', env: env.NODE_ENV });
+    } catch {
+      res.status(503).json({ status: 'degraded' });
+    }
+  });
+
+  const api = express.Router();
+  api.use('/auth', authRouter);
+  api.use(billingRouter);
+  api.use(marketRouter);
+  api.use(meRouter);
+  api.use(chatRouter);
+  api.use(vehiclesRouter);
+  api.use(leadsRouter);
+  api.use(analyticsRouter);
+  api.use(storesRouter);
+  api.use(adminRouter);
+  app.use('/api', api);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}
+
+export { isProd };

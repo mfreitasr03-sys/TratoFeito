@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+.env.local
+apps/api/storage
+*.log
+.DS_Store
+apps/api/storage-test

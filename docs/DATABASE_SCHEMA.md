@@ -1,0 +1,102 @@
+# Esquema do Banco de Dados
+
+PostgreSQL 14+ (desenvolvido em 16). Fonte da verdade: `apps/api/src/db/migrations/001_init.sql`.
+
+Convenções: PK `uuid` (`gen_random_uuid()`), `timestamptz` em UTC, valores monetários em **centavos** (`bigint`; o driver converte para `number`), checks de domínio em colunas de status.
+
+## Migrations
+
+Versionadas por nome de arquivo em `db/migrations/*.sql`, aplicadas em ordem dentro de uma transação cada e registradas em `schema_migrations(name, applied_at)`. Comando: `npm run migrate`. Atualmente há **uma** migration: `001_init.sql`. Nunca edite uma migration já aplicada — crie `002_*.sql`.
+
+## Mapa de relações (resumo)
+
+```mermaid
+erDiagram
+  users ||--o{ sessions : tem
+  users ||--|| buyer_profiles : possui
+  users ||--o{ store_members : "vínculo"
+  companies ||--o{ stores : possui
+  stores ||--o{ store_members : equipe
+  stores ||--o{ invitations : convida
+  stores ||--o{ vehicles : estoque
+  vehicles ||--o{ vehicle_photos : fotos
+  vehicles ||--o{ vehicle_events : histórico
+  users ||--o{ favorites : favorita
+  vehicles ||--o{ favorites : ""
+  users ||--o{ store_follows : segue
+  stores ||--o{ store_follows : ""
+  users ||--o{ interest_events : gera
+  stores ||--o{ leads : recebe
+  leads ||--o{ lead_activities : histórico
+  stores ||--o{ conversations : ""
+  users ||--o{ conversations : comprador
+  conversations ||--o{ messages : ""
+  plans ||--o{ subscriptions : ""
+  stores ||--o{ subscriptions : ""
+  subscriptions ||--o{ payments : ""
+  users ||--o{ reports : denuncia
+```
+
+## Tabelas
+
+### Identidade e acesso
+| Tabela | Campos-chave | Observações |
+|---|---|---|
+| `users` | `email`, `password_hash`, `name`, `phone`, `avatar_url`, `city`, `state`, `is_platform_admin`, `status` (`active`/`blocked`), `lgpd_consent_at`, `deleted_at` | Índice único em `lower(email)`. Exclusão é **anonimização** (`deleted_at`) |
+| `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |
+| `buyer_profiles` | `user_id` (PK), `preferred_categories[]`, `preferred_brands[]`, `price_min_cents`, `price_max_cents` | Criado no cadastro |
+| `companies` | `name`, `legal_name`, `cnpj`, `created_by` | Uma empresa pode ter várias lojas |
+| `stores` | `company_id`, `name`, `slug` (único), contatos, `city`, `state`, `logo_url`, `status` (`active`/`suspended`) | |
+| `store_members` | `store_id`, `user_id`, `role` (`owner`/`manager`/`seller`), `status` (`active`/`inactive`) | `UNIQUE(store_id, user_id)` |
+| `invitations` | `store_id`, `email`, `role` (`manager`/`seller`), `token_hash` (único), `expires_at`, `accepted_at` | |
+
+### Catálogo
+| Tabela | Campos-chave | Observações |
+|---|---|---|
+| `vehicles` | `store_id`, `category` (`car`/`motorcycle`), `brand`, `model`, `version`, `manufacture_year`, `model_year`, `mileage`, `fuel`, `transmission`, `engine`, `color`, `price_cents` (>0), `description`, `features[]`, `city`, `state`, `status`, `views_count`, `published_at`, `sold_at` | Status: `draft`, `pending`, `published`, `reserved`, `sold`, `archived` |
+| `vehicle_photos` | `vehicle_id`, `url`, `storage_key`, `position`, `is_primary` | |
+| `vehicle_events` | `vehicle_id`, `store_id`, `actor_id`, `type`, `data jsonb` | Histórico de alterações (preço, status, moderação) |
+
+### Comprador e interesse
+| Tabela | Campos-chave | Observações |
+|---|---|---|
+| `favorites` | PK `(user_id, vehicle_id)`, `price_at_favorite_cents` | Guarda o preço de entrada para detectar mudança |
+| `store_follows` | PK `(user_id, store_id)`, `share_profile` (padrão `false`) | **LGPD:** comprador decide se a loja o identifica |
+| `interest_events` | `user_id`, `type` (`view`,`favorite`,`unfavorite`,`search`,`share`,`contact`,`chat`,`swipe_like`,`swipe_pass`), `vehicle_id`, `store_id`, `data` | Base do histórico e da personalização |
+
+### CRM e comunicação
+| Tabela | Campos-chave | Observações |
+|---|---|---|
+| `leads` | `store_id`, `vehicle_id`, `buyer_id`, `name`, `phone`, `email`, `source`, `stage`, `assigned_to`, `lost_reason`, `next_followup_at`, `first_response_at`, `stage_changed_at`, `closed_at` | Origem: `feed`,`search`,`favorites`,`contact_request`,`chat`,`share`,`manual`. Etapas: `new`,`first_contact`,`in_service`,`negotiation`,`proposal_sent`,`won`,`lost` |
+| `lead_activities` | `lead_id`, `store_id`, `actor_id`, `type` (`created`,`note`,`stage_change`,`assignment`,`call`,`followup`,`message`), `content`, `data`, `scheduled_for` | Histórico completo da negociação |
+| `conversations` | `store_id`, `buyer_id`, `vehicle_id`, `lead_id`, `assigned_to`, `status` (`open`/`closed`), `last_message_at` | |
+| `messages` | `conversation_id`, `sender_id`, `sender_side` (`buyer`/`store`), `body`, `read_at` | |
+| `notifications` | `user_id`, `store_id`, `type`, `title`, `body`, `data`, `read_at` | In-app |
+
+### Comercial e governança
+| Tabela | Campos-chave | Observações |
+|---|---|---|
+| `plans` | `code` (único), `name`, `price_cents`, `currency`, `billing_interval`, `max_vehicles`, `max_members`, `max_photos_per_vehicle`, `features jsonb`, `is_active` | **Preços são dados**, nunca constantes. Nenhum plano é criado pelas migrations |
+| `subscriptions` | `store_id`, `plan_id`, `status` (`trialing`,`active`,`past_due`,`canceled`), período, `cancel_at_period_end` | Índice único parcial: **uma assinatura viva por loja** |
+| `payments` | `subscription_id`, `store_id`, `amount_cents`, `status` (`pending`,`paid`,`failed`,`refunded`), `provider` (padrão `manual`), `provider_ref`, `paid_at` | Sem gateway integrado |
+| `audit_events` | `actor_id`, `store_id`, `action`, `entity_type`, `entity_id`, `data`, `ip` | Trilha de auditoria |
+| `reports` | `reporter_id`, `vehicle_id`, `store_id`, `reason`, `details`, `status` (`open`,`resolved`,`dismissed`), `resolved_by`, `resolution_note` | Denúncias de anúncios |
+| `schema_migrations` | `name`, `applied_at` | Criada pelo runner |
+
+## Índices relevantes
+
+- `users_email_uq` (único, `lower(email)`); `sessions_user_idx`; `store_members_user_idx`.
+- Marketplace: `vehicles_market_idx (status, category, brand, model)`, `vehicles_price_idx`, `vehicles_store_idx (store_id, status)`.
+- `leads_store_stage_idx (store_id, stage)`; **`leads_open_per_buyer_vehicle_uq`** (único parcial) impede lead aberto duplicado por loja+comprador+veículo.
+- **`conversations_uq`** impede duplicar conversa por loja+comprador+veículo.
+- `subscriptions_one_live_per_store` (único parcial `status <> 'canceled'`).
+- Históricos: `interest_events_user_idx`, `lead_activities_lead_idx`, `messages_conversation_idx`, `notifications_user_idx`, `audit_events_created_idx`, `payments_store_idx`, `vehicle_events_vehicle_idx`, `vehicle_photos_vehicle_idx`.
+
+## Integridade e exclusão
+
+- `ON DELETE CASCADE` na árvore da loja/veículo; `ON DELETE SET NULL` em referências históricas (leads, conversas, auditoria) para preservar histórico.
+- Usuários não são apagados fisicamente: `deleted_at` + anonimização de nome/e-mail/telefone, e leads do titular perdem identificação (ver [BUSINESS_RULES.md](BUSINESS_RULES.md), regra 12).
+
+## Lacunas conhecidas
+
+Não há `deleted_at` em `vehicles` (exclusão é física, mas só para **rascunhos sem leads**, por gerente+ — ver `vehicles.service.remove`; os demais casos são arquivados); busca textual usa `ILIKE` sem índice trigram; sem particionamento de `audit_events`/`interest_events`.

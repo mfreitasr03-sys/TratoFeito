@@ -1,0 +1,110 @@
+# Arquitetura do Sistema
+
+## Visão geral
+
+Monorepo npm workspaces, TypeScript de ponta a ponta.
+
+```
+trato-feito/
+├─ apps/
+│  ├─ api/   (@tratofeito/api)  Node 20+, Express 4, PostgreSQL (pg), Zod, Pino, JWT
+│  └─ web/   (@tratofeito/web)  React, React Router, Vite (SPA mobile first, code splitting por tela)
+├─ docs/
+├─ .env.example
+└─ package.json
+```
+
+## Diagrama
+
+```mermaid
+flowchart LR
+  subgraph Web["apps/web (SPA React)"]
+    B[Ambiente Comprador]
+    S[Ambiente Lojista]
+    A[Ambiente Admin]
+  end
+  subgraph API["apps/api (Express)"]
+    MW[helmet · cors · pino-http · json 1MB]
+    AUTH[authenticate / optionalAuth]
+    CTX[requireStore: X-Store-Id + papel]
+    PA[requirePlatformAdmin]
+    M[Módulos: auth · me · market · stores · vehicles · leads · chat · analytics · billing · admin]
+    SH[shared: errors · audit · notifications · storage · logger]
+    AI[ai: AiProvider → RulesAiProvider]
+    RT[realtime/hub: SSE]
+  end
+  PG[(PostgreSQL)]
+  FS[(Disco local ./storage\nfuturo: S3/CDN)]
+  B & S & A -- "/api (proxy Vite em dev)" --> MW --> AUTH
+  AUTH --> M
+  AUTH --> CTX --> M
+  AUTH --> PA --> M
+  M --> SH --> PG
+  M --> AI
+  M --> RT
+  M -- uploads --> FS
+```
+
+## Backend (`apps/api/src`)
+
+Cada módulo em `modules/<nome>/` tem `*.routes.ts` (HTTP + validação) e `*.service.ts` (regras de negócio e SQL). O acesso a dados é feito por SQL parametrizado direto nos services, via helpers `query/one/withTransaction` de `db/pool.ts`; **não há camada de repositórios separada** — decisão consciente de manter simples nesta fase (ver "Dívidas técnicas").
+
+| Módulo | Responsabilidade |
+|---|---|
+| `auth` | Cadastro, login, refresh com rotação, logout, troca de senha |
+| `me` | Perfil, avatar, resumo, notificações, favoritos, swipes, histórico, seguindo, exportar/excluir dados, stream SSE |
+| `market` | Busca, facetas, feed (IA), detalhe, similares, comparação, lojas públicas, contato, denúncia |
+| `stores` | Empresa+loja, dados da loja, equipe, convites, seguidores |
+| `vehicles` | Estoque (CRUD, status, fotos, histórico) — rota `/inventory` |
+| `leads` | Leads, pipeline, atividades, atribuição, classificação por IA — rota `/crm` |
+| `chat` | Conversas comprador↔loja, não lidas, atribuição, assistência de IA |
+| `analytics` | Dashboard, indicadores, relatórios, CSV, matches |
+| `billing` | Catálogo de planos, assinatura, limites, pagamentos |
+| `admin` | Camada da plataforma |
+
+Transversais em `shared/`:
+
+- `errors.ts` — `HttpError` + `errorHandler` central (Zod → 400 com `details`; códigos Postgres `23505`→409, `22P02`→400; nenhum stack trace vaza).
+- `auth.ts` — JWT, `authenticate`, `optionalAuth`, `requireStore(minRole)`, `requirePlatformAdmin`.
+- `audit.ts`, `notifications.ts`, `storage.ts`, `logger.ts` (Pino estruturado).
+
+## Camada de IA (`src/ai`)
+
+Interface `AiProvider` (`provider.ts`): `rankVehicles`, `analyzeConversation`, `suggestReplies`, `classifyLead`, `generateListingDescription`. Os módulos só conhecem a interface; o provedor é escolhido por `AI_PROVIDER` em `ai/index.ts`.
+
+- **Implementado:** `rules` (`RulesAiProvider`) — determinístico, local, sem chave externa; toda saída deriva dos campos recebidos (não inventa dados de veículo).
+- **Roadmap:** provedor LLM externo — basta implementar `AiProvider` e registrar no `switch`. Chaves ficam só no backend.
+- Regra de negócio: a IA **sugere**; `GET /crm/conversations/:id/ai` retorna `autoSend: false` e nenhuma mensagem é enviada sem o vendedor.
+
+## Tempo real
+
+SSE em `realtime/hub.ts`. O cliente troca o access token por um **ticket de uso único (30 s)** em `POST /stream/ticket` e abre `GET /stream?ticket=…`; o JWT nunca vai na URL. Eventos: `message`, `read`, `conversation`. Instância única em memória — para múltiplas instâncias é preciso trocar `publishToUsers` por Redis pub/sub (roadmap).
+
+## Armazenamento de imagens
+
+Interface `StorageDriver` com `LocalStorage` (disco, servido em `/uploads` com `nosniff` e CSP restritiva). Tipo do arquivo validado por *magic bytes*. `env.ts` hoje só aceita `STORAGE_DRIVER=local`; S3/R2 é roadmap.
+
+## Frontend (`apps/web/src`)
+
+- `App.tsx`: três árvores de rotas — Comprador (`BuyerLayout`), Lojista (`/lojista/*`, `SellerLayout`), Admin (`/admin/*`, `AdminLayout`), cada uma com *guards* (`RequireAuth`, `RequireEnv`).
+- `lib/api.ts`: cliente HTTP com access token curto + refresh automático; envia `X-Store-Id` nas rotas `/inventory`, `/crm`, `/billing`, `/stores/current`.
+- `lib/session.tsx`: sessão, ambientes disponíveis (`me.environments`), loja ativa, SSE com reconexão e backoff.
+- Estilos por ambiente: `tokens.css`, `base.css`, `buyer.css`, `seller.css`, `admin.css`.
+
+## Fluxo central: contato → lead → venda
+
+1. Comprador autenticado chama `POST /market/vehicles/:id/contact`.
+2. Em **uma transação**: cria (ou reaproveita) o lead aberto por *comprador+veículo*, garante a conversa, registra `interest_event` e `audit_event`.
+3. Notifica a equipe da loja; envia a primeira mensagem na conversa.
+4. Lojista move o lead no pipeline (`/crm/leads/:id/stage`); em `won` pode marcar o veículo como vendido, o que o retira do marketplace e notifica quem favoritou.
+
+## Ambientes
+
+Ver [DEPLOYMENT.md](DEPLOYMENT.md). Em dev, `server.ts` roda as migrations ao iniciar; em produção a migration é etapa explícita de deploy.
+
+## Dívidas técnicas conhecidas
+
+- Sem camada de repositório (SQL nos services).
+- Rotas B2B montadas por prefixo; novas rotas devem sempre passar por `requireStore`.
+- Tempo real, rate limit e tickets SSE em memória (instância única).
+- Sem documentação OpenAPI gerada; a referência é [API_DOCUMENTATION.md](API_DOCUMENTATION.md).

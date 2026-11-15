@@ -1,0 +1,46 @@
+
+/* ===== Lojista · núcleo (prefixo s-core-) ===== */
+.s-core-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.s-core-toolbar .input, .s-core-toolbar .select { width: auto; min-width: 150px; flex: 1 1 150px; }
+.s-core-toolbar .grow-search { flex: 2 1 220px; }
+.s-core-mobile-only { display: block; } .s-core-desktop-only { display: none; }
+@media (min-width: 900px) { .s-core-mobile-only { display: none; } .s-core-desktop-only { display: block; } }
+.s-core-row-card { display: flex; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); align-items: center; }
+.s-core-row-card:last-child { border-bottom: 0; }
+.s-core-inv-thumb { width: 84px; height: 62px; border-radius: 10px; overflow: hidden; background: var(--navy-50); flex: none; display: grid; place-items: center; color: var(--navy-200); }
+.s-core-inv-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.s-core-status-select { min-height: 40px; padding: 4px 10px; font-weight: 600; font-size: 13.5px; width: auto; max-width: 100%; }
+.s-core-form-layout { display: grid; gap: 16px; }
+@media (min-width: 1100px) { .s-core-form-layout { grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); align-items: start; } .s-core-sticky { position: sticky; top: calc(var(--header-h) + 16px); } }
+.s-core-feature { display: inline-flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; border-radius: 999px; background: var(--navy-50); color: var(--navy); font-size: 13.5px; font-weight: 600; }
+.s-core-feature button { border: 0; background: transparent; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--navy); }
+.s-core-unavailable { display: inline-flex; align-items: center; gap: 8px; opacity: .65; }
+.s-core-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.s-core-timeline li { position: relative; padding: 0 0 14px 22px; border-left: 2px solid var(--line); margin-left: 6px; }
+.s-core-timeline li::before { content: ''; position: absolute; left: -7px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--navy); border: 2px solid #fff; }
+.s-core-split { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); } .s-core-split > * { min-width: 0; }
+@media (min-width: 1100px) { .s-core-split.has-detail { grid-template-columns: minmax(0, 1fr) 460px; align-items: start; } }
+.s-core-hide-when-detail { display: block; } .s-core-detail-only-mobile { display: block; }
+@media (max-width: 1099px) { .s-core-split.has-detail .s-core-list-pane { display: none; } }
+.s-core-lead-row { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none !important; min-height: 64px; }
+.s-core-lead-row:hover, .s-core-lead-row.active { background: var(--navy-50); }
+.s-core-kcard { text-decoration: none !important; color: var(--ink); }
+.s-core-kcard select { min-height: 40px; font-size: 13px; padding: 4px 8px; }
+.s-core-kanban-wrap { max-width: 100%; overflow: hidden; }
+.s-core-chat-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.s-core-back { display: inline-flex; }
+@media (min-width: 900px) { .s-core-back { display: none; } }
+.s-core-chat-hide-mobile { display: none; } @media (min-width: 900px) { .s-core-chat-hide-mobile { display: flex; } }
+.s-core-ai-chip { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--navy); background: var(--navy-100); padding: 2px 8px; border-radius: 6px; }
+.s-core-stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+
+/* ---- Gestão do lojista (equipe, relatórios, indicadores, assinatura, configurações) ---- */
+.s-mgmt-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; }
+.s-mgmt-member { min-width: 0; }
+.s-mgmt-table td, .s-mgmt-table th { white-space: nowrap; }
+.s-mgmt-plans { display: grid; gap: 14px; grid-template-columns: 1fr; }
+@media (min-width: 700px) { .s-mgmt-plans { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); } }
+.s-mgmt-plan { display: flex; flex-direction: column; gap: 10px; }
+.s-mgmt-plan.current { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-50); }
+.s-mgmt-plan .btn { margin-top: auto; }
+.s-mgmt-meter { display: flex; flex-direction: column; gap: 6px; }

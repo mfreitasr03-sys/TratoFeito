@@ -1,0 +1,39 @@
+/* Trato Feito — design tokens. Azul-marinho institucional (do logotipo), branco, vermelho e verde de identidade. */
+:root {
+  --navy-900: #06265a;
+  --navy-800: #082f70;
+  --navy: #0a3b82;
+  --navy-600: #1c4f9b;
+  --navy-500: #3a66ad;
+  --navy-200: #b9cbe8;
+  --navy-100: #dce6f5;
+  --navy-50: #f0f4fb;
+
+  --red: #d83a3a;
+  --red-700: #b32626;
+  --red-50: #fdecec;
+  --green: #14a06a;
+  --green-700: #0d7a50;
+  --green-50: #e5f6ee;
+  --amber: #d98b0b;
+  --amber-50: #fdf2d9;
+
+  --ink: #0f1b33;
+  --ink-2: #4a5873;
+  --ink-3: #8592a8;
+  --line: #e2e8f1;
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+
+  --r-sm: 8px;
+  --r: 14px;
+  --r-lg: 20px;
+  --shadow-1: 0 1px 2px rgba(10, 30, 70, 0.06), 0 1px 3px rgba(10, 30, 70, 0.05);
+  --shadow-2: 0 8px 24px rgba(10, 30, 70, 0.12);
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  --header-h: 56px;
+  --tabbar-h: 62px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}

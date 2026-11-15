@@ -1,0 +1,59 @@
+# Regras de Negócio
+
+As 12 regras fundamentais do prompt master, mapeadas para onde são aplicadas no código (`apps/api/src`). Regras com cobertura de teste indicam o arquivo em `apps/api/tests/`.
+
+| # | Regra | Como é aplicada | Teste |
+|---|---|---|---|
+| 1 | Um usuário pode ter mais de um perfil de atuação | Há uma só tabela `users`. Comprador = `buyer_profiles` (criado no cadastro); lojista = vínculo em `store_members`; admin = `users.is_platform_admin`. `GET /me` devolve `environments: {buyer, seller, admin}` | `auth-and-isolation` ("mesma conta ganha o ambiente lojista") |
+| 2 | Comprador e lojista têm interfaces independentes | Rotas separadas por prefixo: `/market`, `/me`, `/chat` (comprador) × `/inventory`, `/crm`, `/billing`, `/stores/current` (lojista, exigem `X-Store-Id`) × `/admin`. No front: `BuyerLayout`, `SellerLayout`, `AdminLayout` | — |
+| 3 | Trocar de ambiente não exige novo login | Um único par access/refresh token por usuário; o ambiente é derivado de `GET /me`. A loja ativa é só um header (`X-Store-Id`) | `auth-and-isolation` |
+| 4 | Uma empresa pode ter várias lojas | `companies 1—N stores`. `POST /stores` hoje cria empresa + primeira loja; criar lojas adicionais para uma empresa existente **não tem endpoint ainda** (🔜) | — |
+| 5 | Uma loja pode ter vários vendedores | `store_members` com papéis `owner`/`manager`/`seller`; convites com validade de 7 dias (`stores.service.invite`) | `auth-and-isolation` ("papéis") |
+| 6 | Um veículo pertence a uma loja ou vendedor autorizado | `vehicles.store_id` obrigatório; toda operação B2B passa por `requireStore` e `own(storeId, id)` filtra por `store_id`. `created_by` registra o autor | `auth-and-isolation` ("uma loja não acessa outra") |
+| 7 | Um lead tem origem e, quando aplicável, veículo | `leads.source` (CHECK com 7 valores) é `NOT NULL`; `vehicle_id` opcional. Criado por `createFromBuyer` (comprador) ou `createManual`. Lead aberto é único por loja+comprador+veículo (índice parcial) | `business-flow` ("sem duplicar lead") |
+| 8 | Toda negociação tem histórico | `lead_activities` registra criação, mudança de etapa, atribuição, notas, ligações, retornos e mensagens; `messages` guarda a conversa | `business-flow` |
+| 9 | Toda alteração importante é registrada | `audit_events` (login, cadastro, mudança de preço/status, papéis, moderação, atribuição, assinatura, pagamento) e `vehicle_events` (histórico do anúncio) | `business-flow` ("modera… e audita") |
+| 10 | Disponibilidade sincronizada entre marketplace e estoque | Há **uma única fonte**: `vehicles.status`. O marketplace lista só `published` e `reserved` de loja `active` (`LISTED` em `market.service`). Ao sair de `published`/`reserved`, quem favoritou é notificado. Lead `won` pode marcar o veículo como vendido (`markVehicleSold`) | `business-flow` ("só lista publicados") |
+| 11 | Leads e conversas respeitam as permissões da empresa | `seller` vê apenas leads/conversas próprios ou sem responsável; `manager`/`owner` veem tudo da loja (`leads.visibility`, `chat.load`). Comprador só acessa suas conversas. Seguidor só é identificado se `share_profile = true` | `business-flow` ("vendedor só vê leads próprios", "seguidor só aparece identificado") |
+| 12 | Exclusão respeita integridade histórica e legal | Conta de usuário: **anonimização** (`me.deleteAccount`) — proprietário de loja não pode excluir; leads do titular perdem nome/contato mas permanecem. Veículo: exclusão física só de rascunho sem leads; demais casos, arquivar. FKs históricas usam `SET NULL` | `business-flow` ("exportação e exclusão de conta") |
+
+## Regras complementares implementadas
+
+### Ciclo de vida do anúncio (`vehicles.service.TRANSITIONS`)
+
+```
+draft ──► pending ──► published ──► reserved ──► sold ──► archived
+  ▲          │            │            │
+  └──────────┴────────────┴────────────┘ (voltar a rascunho / arquivar conforme tabela)
+archived ──► draft
+```
+
+Transições válidas: `draft→{pending,published,archived}`, `pending→{draft,published,archived}`, `published→{draft,reserved,sold,archived}`, `reserved→{published,sold,archived}`, `sold→{archived}`, `archived→{draft}`. Publicar exige **ao menos 1 foto**.
+
+### Pipeline de leads
+
+Etapas: `new → first_contact → in_service → negotiation → proposal_sent → won | lost`. Mover para `lost` exige `lostReason`. Fechar (`won`/`lost`) preenche `closed_at`. A primeira ação humana preenche `first_response_at` (base do "tempo médio de atendimento").
+
+### Contato do comprador
+
+- Exige login; o veículo precisa estar listado.
+- Funcionário da própria loja não pode solicitar contato no próprio anúncio (409).
+- Reutiliza lead aberto e conversa existentes; sempre posta a primeira mensagem.
+
+### Planos e limites
+
+- Planos/preços são **linhas da tabela `plans`**, administradas em `/admin/plans`. Nenhuma migration cria planos.
+- Limites (`max_vehicles`, `max_members`, `max_photos_per_vehicle`) são aplicados por `assertWithinLimit` → HTTP **402** `plan_limit`. Assinatura `past_due` bloqueia criação até regularizar. **Loja sem assinatura não tem limite** (período de implantação).
+- Plano gratuito (`price_cents = 0`) ativa na hora; plano pago cria assinatura `past_due` + pagamento `pending`, confirmado manualmente por um administrador da plataforma (sem gateway).
+
+### Equipe
+
+Gerente só convida vendedor; só o proprietário altera papéis; a loja nunca fica sem proprietário ativo; ao inativar um membro, seus leads abertos voltam para a fila.
+
+### Notificações
+
+Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favorito, anúncio denunciado/moderado, convite de equipe.
+
+### IA
+
+Só sugere (resumo, intenção, objeções, próximos passos, respostas, classificação de lead, ranqueamento do feed). `autoSend: false`. Toda saída do provedor `rules` deriva dos dados recebidos.

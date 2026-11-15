@@ -1,0 +1,64 @@
+/**
+ * Cliente HTTP. Access token curto + refresh token com rotação (o servidor invalida o token usado).
+ * O frontend nunca recebe chaves de provedores externos: IA e demais integrações vivem só no backend.
+ */
+const BASE = '/api';
+const K = { access: 'tf.access', refresh: 'tf.refresh', store: 'tf.store' };
+
+const read = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+const write = (k: string, v: string | null) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* modo privado */ } };
+
+export const tokens = {
+  get access() { return read(K.access); },
+  get refresh() { return read(K.refresh); },
+  set(a: string, r: string) { write(K.access, a); write(K.refresh, r); },
+  clear() { write(K.access, null); write(K.refresh, null); },
+};
+export const storeSel = { get: () => read(K.store), set: (id: string | null) => write(K.store, id) };
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public code = 'error', public details?: any) { super(message); }
+}
+
+let refreshing: Promise<boolean> | null = null;
+async function tryRefresh(): Promise<boolean> {
+  const rt = tokens.refresh;
+  if (!rt) return false;
+  refreshing ??= fetch(`${BASE}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: rt }) })
+    .then(async (r) => { if (!r.ok) return false; const d = await r.json(); tokens.set(d.accessToken, d.refreshToken); return true; })
+    .catch(() => false)
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+type Opts = { method?: string; body?: unknown; query?: Record<string, unknown>; store?: boolean | string; form?: FormData; raw?: boolean };
+
+export async function api<T = any>(path: string, o: Opts = {}, retry = true): Promise<T> {
+  const qs = o.query ? Object.entries(o.query).filter(([, v]) => v !== undefined && v !== '' && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&') : '';
+  const headers: Record<string, string> = {};
+  if (tokens.access) headers.Authorization = `Bearer ${tokens.access}`;
+  if (o.store !== false) { const s = typeof o.store === 'string' ? o.store : storeSel.get(); if (s && (o.store || path.match(/^\/(inventory|crm|billing|stores\/current)/))) headers['X-Store-Id'] = s; }
+  let body: BodyInit | undefined;
+  if (o.form) body = o.form;
+  else if (o.body !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(o.body); }
+  const res = await fetch(`${BASE}${path}${qs ? `?${qs}` : ''}`, { method: o.method ?? (body ? 'POST' : 'GET'), headers, body });
+  if (res.status === 401 && retry && tokens.refresh && (await tryRefresh())) return api<T>(path, o, false);
+  if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('tf:unauthorized'));
+  if (res.status === 204) return undefined as T;
+  if (o.raw) { if (!res.ok) throw new ApiError(res.status, 'Falha na requisição'); return res as unknown as T; }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = data?.error ?? {};
+    const fieldMsg = e.details && typeof e.details === 'object' ? Object.values(e.details as Record<string, string[]>).flat()[0] : undefined;
+    throw new ApiError(res.status, fieldMsg || e.message || 'Algo deu errado', e.code, e.details);
+  }
+  return data as T;
+}
+
+export async function download(path: string, query: Record<string, unknown>, filename: string) {
+  const res = await api<Response>(path, { query, raw: true });
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}

@@ -1,0 +1,30 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: tratofeito, POSTGRES_PASSWORD: ci_only_password, POSTGRES_DB: tratofeito_test }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tratofeito" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://tratofeito:ci_only_password@localhost:5432/tratofeito_test
+      TEST_DATABASE_URL: postgres://tratofeito:ci_only_password@localhost:5432/tratofeito_test
+      JWT_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      # Informativo até o upgrade de zod/react-router (ver docs/DEVELOPMENT_ROADMAP.md)
+      - run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true

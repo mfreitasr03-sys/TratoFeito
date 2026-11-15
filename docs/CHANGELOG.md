@@ -1,0 +1,24 @@
+# Changelog
+
+Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
+
+## [0.1.0] — 2026-11-15
+
+### Adicionado
+- Pipeline Kanban do lojista (`/lojista/pipeline`): 7 etapas, arrastar e soltar com atualização otimista e reversão em erro, seletor "Mover para…" para telas de toque, confirmação de venda e motivo obrigatório de perda, filtros por busca e responsável.
+- Central de conversas do lojista (`/lojista/conversas`): filtros por status/não lidas, atribuição, assumir atendimento, encerrar/reabrir, tempo real e assistente de IA que apenas sugere (resumo, intenção, objeções, próximos passos, respostas) — nada é enviado sem clique do vendedor.
+- Repositório git e CI (typecheck, testes, build, audit informativo).
+- Documentação: ROADMAP, TEST_STRATEGY, DEPLOYMENT, CHANGELOG, README, CONTRIBUTING.
+- `scripts/responsive-smoke.cjs`: detecta scroll horizontal indevido em 25 telas × 7 larguras.
+
+### Corrigido
+- Pipeline estourava a largura da página em desktop (grid `1fr` crescia até o conteúdo mínimo do Kanban) — agora `minmax(0, 1fr)` e o Kanban rola internamente.
+- Leads em 375–414 px tinha scroll horizontal (coluna implícita do grid) — coluna definida como `minmax(0, 1fr)`.
+- Campo de mensagem do chat ficava abaixo da dobra no desktop — altura do chat agora desconta o cabeçalho da página.
+- `App.tsx` referenciava telas inexistentes (Pipeline e Chats do lojista), quebrando o typecheck do front.
+
+### Base existente (preservada da auditoria)
+API Express + PostgreSQL (migrations, JWT com refresh rotativo, RBAC, isolamento por loja, auditoria, LGPD), marketplace do comprador, estoque, leads, equipe, indicadores, relatórios, planos/assinaturas e painel admin. 20 testes de API passando.
+
+### Conhecido / pendente
+Ver [docs/DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md#dívidas-técnicas-conhecidas).

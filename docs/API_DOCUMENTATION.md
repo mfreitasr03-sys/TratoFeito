@@ -1,0 +1,171 @@
+# Documentação da API
+
+Base: `http://localhost:4000/api` (em dev o front usa o proxy do Vite em `/api`). JSON em UTF-8. Valores monetários em **centavos**. Datas em ISO 8601 (UTC).
+
+## Convenções
+
+**Autenticação:** `Authorization: Bearer <accessToken>`.
+**Contexto de loja:** rotas B2B exigem `X-Store-Id: <uuid da loja>`; o servidor valida que o usuário é membro ativo (e a loja está `active`).
+**Papéis de loja** (hierarquia): `seller` < `manager` < `owner`.
+
+Legenda da coluna *Acesso*:
+`público` · `opcional` (usa o usuário se logado) · `login` · `loja:seller|manager|owner` (login + `X-Store-Id` + papel mínimo) · `admin` (administrador da plataforma).
+
+**Erros** (formato único):
+```json
+{ "error": { "code": "validation_error", "message": "Dados inválidos", "details": { "campo": ["mensagem"] } } }
+```
+Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `plan_limit` 402 · `forbidden` 403 · `not_found` 404 · `conflict` 409 · `rate_limited` 429 · `internal` 500.
+
+**Paginação:** `page` (≥1) e `pageSize`. Respostas: `{ total, page, pageSize, items }` quando indicado.
+
+## Saúde
+
+| Método | Rota | Acesso | Descrição |
+|---|---|---|---|
+| GET | `/health` | público | `{status:"ok"}` ou 503 se o banco não responde |
+
+## Autenticação (`/auth`) — limite: 30 req/15 min por IP em register/login/refresh
+
+| Método | Rota | Acesso | Corpo → Resposta |
+|---|---|---|---|
+| POST | `/auth/register` | público | `{name, email, password(≥8), phone?, city?, state?(UF), acceptTerms:true}` → 201 `{user, accessToken, refreshToken}` |
+| POST | `/auth/login` | público | `{email, password}` → `{user, accessToken, refreshToken}` |
+| POST | `/auth/refresh` | público | `{refreshToken}` → novo par (o token usado é **revogado**) |
+| POST | `/auth/logout` | público | `{refreshToken}` → 204 |
+| POST | `/auth/change-password` | login | `{currentPassword, newPassword}` → 204 (revoga todas as sessões) |
+
+## Conta e comprador (`/me`, `/stream`) — todos `login`
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/me` | `{user, buyerProfile, environments:{buyer,seller,admin}, stores:[{id,name,slug,role,status}]}` |
+| PATCH | `/me` | `{name?, phone?, city?, state?, preferredCategories?, preferredBrands?, priceMinCents?, priceMaxCents?}` |
+| GET | `/me/summary` | `{unreadNotifications, unreadMessages, favorites}` |
+| POST | `/me/avatar` | multipart `avatar` (JPG/PNG/WebP, ≤4 MB) |
+| GET | `/me/export` | Exportação LGPD (perfil, favoritos, histórico, seguindo, conversas, leads) |
+| DELETE | `/me` | Anonimiza a conta. 400 se for proprietário de loja. → 204 |
+| GET | `/me/notifications` | Últimas 60 |
+| POST | `/me/notifications/read` | `{ids?:uuid[]}` (vazio = todas) → 204 |
+| GET | `/me/favorites` | Lista com indicação de mudança de preço/disponibilidade |
+| PUT / DELETE | `/me/favorites/:vehicleId` | Favoritar / remover → 204 |
+| POST | `/me/swipes` | `{vehicleId, action:"like"\|"pass"}` → 204 |
+| GET | `/me/history?type=` | Histórico de interesses (`view`, `favorite`, `search`, `share`, `contact`, `chat`, `swipe_*`) |
+| GET | `/me/following` | Lojas seguidas |
+| PUT | `/me/following/:storeId` | `{shareProfile?:boolean}` (padrão `false`) → 204 |
+| DELETE | `/me/following/:storeId` | → 204 |
+| POST | `/stream/ticket` | → `{ticket}` (uso único, 30 s) |
+| GET | `/stream?ticket=` | SSE (`text/event-stream`): eventos `message`, `read`, `conversation` |
+
+## Marketplace (`/market`) — `opcional` salvo indicação
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/market/vehicles` | Busca. Query: `q, category, brand, model, yearMin, yearMax, priceMin, priceMax (centavos), mileageMax, fuel, transmission, city, state, storeId, features (csv, todas exigidas), sort (recent\|price_asc\|price_desc\|year_desc\|mileage_asc), page, pageSize(≤50)` |
+| GET | `/market/facets` | Marcas, modelos, faixas etc. disponíveis |
+| GET | `/market/feed?mode=feed\|swipe&limit&category` | Feed. Logado: personalizado com `reasons[]`; anônimo: mais recentes. `swipe` exclui já avaliados/favoritados. Nunca inclui anúncios da própria loja do usuário |
+| GET | `/market/vehicles/:id` | Detalhe (registra visualização) |
+| GET | `/market/vehicles/:id/similar` | Similares por categoria, preço (±25%), marca/modelo |
+| GET | `/market/compare?ids=a,b,c` | 2–4 veículos (400 fora disso) |
+| POST | `/market/vehicles/:id/share` | Registra compartilhamento → 204 |
+| POST | `/market/vehicles/:id/contact` | **login.** `{message?, source?, phone?}` → 201 `{leadId, leadCreated, conversationId}` |
+| GET | `/market/stores?q=` | Lojas ativas |
+| GET | `/market/stores/:slug` | Perfil público da loja |
+| POST | `/market/reports` | **login.** `{vehicleId, reason: fraud\|wrong_info\|inappropriate\|sold\|other, details?}` → 201 |
+
+Só aparecem veículos `published`/`reserved` de lojas `active`.
+
+## Chat — comprador (`/chat`, `login`)
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/chat/conversations` | Lista com `unread` |
+| GET | `/chat/conversations/:id` | Conversa + mensagens (marca como lidas as da loja) |
+| POST | `/chat/conversations/:id/messages` | `{body (≤2000)}` → 201 `{message}` |
+
+## Lojas e equipe (`/stores`, `/invitations`)
+
+| Método | Rota | Acesso | Descrição |
+|---|---|---|---|
+| POST | `/stores` | login | `{companyName, cnpj?, storeName, description?, phone?, whatsapp?, address?, city?, state?}` → 201 `{company, store}`; o usuário vira `owner` |
+| POST | `/invitations/accept` | login | `{token}` → `{store}` |
+| GET | `/stores/current` | loja:seller | Dados da loja + papel |
+| PATCH | `/stores/current` | loja:manager | Atualiza descrição, contatos, endereço |
+| GET | `/stores/current/team` | loja:seller | Membros e convites |
+| POST | `/stores/current/team/invitations` | loja:manager | `{email, role: manager\|seller}` (gerente só convida vendedor) → 201 `{invitationId, token, expiresAt}`; respeita limite do plano |
+| PATCH | `/stores/current/team/:memberId` | loja:owner | `{role?, status?}` |
+| GET | `/stores/current/followers` | loja:manager | Seguidores (anônimos se não compartilharam o perfil) |
+
+## Estoque (`/inventory`) — `loja:seller` salvo indicação
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/inventory/vehicles?status&q&page&pageSize` | `{total,page,pageSize,items}` |
+| POST | `/inventory/vehicles` | Cria (respeita limite do plano). Corpo: `category, brand, model, version?, manufactureYear, modelYear, mileage, fuel, transmission, engine?, color?, priceCents, description?, features[], city?, state?` → 201 `{vehicle}` |
+| GET | `/inventory/vehicles/:id` | Com fotos |
+| PATCH | `/inventory/vehicles/:id` | Campos parciais; mudança de preço gera evento, auditoria e notifica quem favoritou |
+| POST | `/inventory/vehicles/:id/status` | `{status}` conforme transições válidas; publicar exige ≥1 foto |
+| DELETE | `/inventory/vehicles/:id` | **loja:manager.** Só rascunho sem leads → 204 |
+| GET | `/inventory/vehicles/:id/events` | Histórico de alterações |
+| POST | `/inventory/vehicles/:id/photos` | multipart `photos` (até 20 arquivos, ≤8 MB, JPG/PNG/WebP validados por conteúdo) |
+| PUT | `/inventory/vehicles/:id/photos/order` | `{photoIds:uuid[]}` |
+| POST | `/inventory/vehicles/:id/photos/:photoId/primary` | Define foto principal |
+| DELETE | `/inventory/vehicles/:id/photos/:photoId` | Remove foto |
+
+## CRM (`/crm`) — `loja:seller` salvo indicação. Vendedor vê só leads/conversas próprios ou sem responsável.
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/crm/leads` | Filtros: `stage, source, assignedTo (uuid\|none), vehicleId, q, from, to` |
+| POST | `/crm/leads` | Cadastro manual `{name, phone?, email?, vehicleId?}` |
+| GET | `/crm/pipeline` | `{columns:[{stage, leads[]}]}` na ordem do funil |
+| GET | `/crm/leads/:id` | `{lead, conversationId, activities[]}` |
+| POST | `/crm/leads/:id/stage` | `{stage, lostReason? (obrigatório em lost), markVehicleSold?}` |
+| POST | `/crm/leads/:id/assign` | `{userId\|null}` (vendedor só para si) |
+| POST | `/crm/leads/:id/activities` | `{type: note\|call\|followup, content, scheduledFor? (obrigatório em followup)}` |
+| GET | `/crm/leads/:id/ai/classification` | Sugestão `{classification:{temperature,score,reasons}, provider}` |
+| GET | `/crm/conversations` | Lista de conversas da loja |
+| GET | `/crm/conversations/:id` | Conversa + mensagens |
+| POST | `/crm/conversations/:id/messages` | `{body}` → 201 |
+| POST | `/crm/conversations/:id/assign` | `{userId\|null}` |
+| POST | `/crm/conversations/:id/status` | `{status: open\|closed}` |
+| GET | `/crm/conversations/:id/ai` | `{analysis, suggestions[], provider, autoSend:false}` |
+| GET | `/crm/dashboard?from&to` | KPIs (padrão: últimos 30 dias) |
+| GET | `/crm/indicators?from&to` | Indicadores de desempenho |
+| GET | `/crm/reports` | Filtros: `from,to,sellerId,vehicleId,source,stage,outcome(won\|lost\|open)` |
+| GET | `/crm/reports/export.csv` | Mesmo filtro, `text/csv` (células com fórmula são neutralizadas) |
+| GET | `/crm/matches` | **loja:manager.** Compradores compatíveis com o estoque |
+
+## Assinatura (`/plans`, `/billing`)
+
+| Método | Rota | Acesso | Descrição |
+|---|---|---|---|
+| GET | `/plans` | público | Planos ativos (preço vem do banco) |
+| GET | `/billing/subscription` | loja:manager | `{subscription, limits, usage}` |
+| POST | `/billing/subscribe` | loja:owner | `{planId}` → 201. Gratuito ativa; pago cria cobrança pendente |
+| POST | `/billing/cancel` | loja:owner | Cancela ao fim do período → 204 |
+| GET | `/billing/payments` | loja:manager | Histórico |
+
+## Administração da plataforma (`/admin`) — todos `admin`
+
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/admin/overview` | Indicadores gerais |
+| GET | `/admin/users?q&status&page&pageSize` | Usuários |
+| POST | `/admin/users/:id/status` | `{status: active\|blocked}` → 204 |
+| GET | `/admin/stores` | Lojas |
+| POST | `/admin/stores/:id/status` | `{status: active\|suspended}` → 204 |
+| GET | `/admin/vehicles` | Anúncios |
+| POST | `/admin/vehicles/:id/moderate` | `{reason}` — arquiva o anúncio e notifica a loja → 204 |
+| GET | `/admin/plans` · POST `/admin/plans` · PATCH `/admin/plans/:id` | CRUD de planos (`code` imutável) |
+| GET | `/admin/subscriptions` | Assinaturas |
+| POST | `/admin/payments/:id/mark-paid` | Confirma pagamento manual → 204 |
+| GET | `/admin/reports?status=` | Denúncias |
+| POST | `/admin/reports/:id/resolve` | `{status: resolved\|dismissed, note?, archiveVehicle?}` |
+| GET | `/admin/audit?action&storeId&page&pageSize` | Trilha de auditoria |
+
+## Uploads
+
+`GET /uploads/<chave>` serve as imagens do driver local (cabeçalhos `nosniff` e CSP restritiva).
+
+> Esta documentação é manual. Geração OpenAPI automática é roadmap.

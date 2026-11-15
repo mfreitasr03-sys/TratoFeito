@@ -1,0 +1,17 @@
+{
+  "name": "trato-feito",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Trato Feito — plataforma automotiva B2B2C (marketplace comprador + CRM lojista)",
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev:api": "npm run dev -w @tratofeito/api",
+    "dev:web": "npm run dev -w @tratofeito/web",
+    "migrate": "npm run migrate -w @tratofeito/api",
+    "seed": "npm run seed -w @tratofeito/api",
+    "build": "npm run build -w @tratofeito/api && npm run build -w @tratofeito/web",
+    "test": "npm run test -w @tratofeito/api",
+    "typecheck": "npm run typecheck -w @tratofeito/api && npm run typecheck -w @tratofeito/web"
+  },
+  "engines": { "node": ">=20" }
+}

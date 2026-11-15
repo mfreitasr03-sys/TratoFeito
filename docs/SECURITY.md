@@ -1,0 +1,75 @@
+# Segurança
+
+Estado real da implementação e o que falta para produção.
+
+## Autenticação e sessões
+
+- **Senhas:** bcrypt (custo 11; custo 12 para o admin de bootstrap). Mínimo 8 caracteres (12 para o admin da plataforma).
+- **Access token:** JWT HS256 com `sub`, validade `ACCESS_TOKEN_TTL_MINUTES` (padrão 30). A cada requisição o usuário é recarregado do banco: conta `blocked` ou excluída perde acesso imediatamente.
+- **Refresh token:** 48 bytes aleatórios; no banco fica apenas o **hash SHA-256** (`sessions.refresh_hash`). Validade `REFRESH_TOKEN_TTL_DAYS` (padrão 30).
+- **Rotação:** `POST /auth/refresh` revoga o token usado e emite novo par; reutilizar um refresh já usado é rejeitado (testado).
+- **Logout** revoga a sessão; **troca de senha** revoga todas.
+- **Anti-enumeração:** o login compara hash mesmo sem usuário e devolve a mesma mensagem para e-mail inexistente e senha errada; falhas são auditadas (`user.login_failed`).
+- **Administrador da plataforma:** não existe endpoint público para criá-lo; apenas `npm run bootstrap:admin` (variáveis de ambiente). `PLATFORM_ADMIN_*` não deve permanecer no ambiente após a criação.
+- **Tempo real:** o stream SSE usa ticket de uso único (30 s); o JWT nunca vai em URL.
+
+## Autorização (RBAC) e isolamento
+
+| Camada | Mecanismo |
+|---|---|
+| Autenticado | `authenticate` / `optionalAuth` (`shared/auth.ts`) |
+| Papel na loja | `requireStore(minRole)`: lê `X-Store-Id`, confirma `store_members` ativo e loja `active`, compara hierarquia `seller<manager<owner` |
+| Plataforma | `requirePlatformAdmin` — **independente** de qualquer papel de loja (admin de loja ≠ admin da plataforma; testado) |
+| Dados | Todo service B2B recebe `storeId` do contexto validado e filtra por ele (`own(storeId,id)`, `WHERE store_id = $1`). Recurso de outra loja responde 404 |
+| Escopo de vendedor | `seller` só vê leads/conversas próprios ou sem responsável; só atribui a si mesmo |
+| Comprador | Só lê as próprias conversas, favoritos, histórico |
+
+> Regra de ouro para novos endpoints B2B: montar sempre depois de `authenticate` + `requireStore(...)` e nunca aceitar `storeId` do corpo/URL como fonte de autorização.
+
+## Validação e erros
+
+- Zod valida corpo e query de todas as rotas; falhas → 400 com `details` por campo.
+- Tratamento centralizado: erros inesperados viram 500 genérico (stack só no log). Códigos Postgres conhecidos são mapeados (`23505`→409, `22P02`→400).
+- SQL sempre **parametrizado**.
+- JSON limitado a 1 MB; uploads: foto de veículo ≤ 8 MB (até 20), avatar ≤ 4 MB.
+
+## Uploads
+
+Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; nome do arquivo gerado no servidor (UUID); remoção protegida contra *path traversal*; `/uploads` servido com `X-Content-Type-Options: nosniff` e `Content-Security-Policy: default-src 'none'; sandbox`.
+
+## Cabeçalhos e rede
+
+`helmet` ativo; `x-powered-by` desligado; CORS restrito a `CORS_ORIGINS`; `trust proxy` = 1 (ajustar conforme a topologia); rate limit de **30 req/15 min por IP** em `register`, `login` e `refresh` (contador em memória).
+
+## LGPD
+
+- Consentimento registrado no cadastro (`users.lgpd_consent_at`; `acceptTerms` é obrigatório).
+- **Controle do comprador:** `store_follows.share_profile` (padrão `false`) — a loja só vê nome/contato do seguidor se ele autorizou.
+- **Portabilidade:** `GET /me/export`.
+- **Eliminação:** `DELETE /me` anonimiza (nome, e-mail, telefone, avatar, cidade) e sessões; leads do titular são desidentificados mas mantidos para integridade das vendas.
+- Minimização: o e-mail do usuário não é exposto a lojas fora de lead/seguidor autorizado.
+- Pendentes: política de retenção (expurgo de `interest_events`, `audit_events`), canal formal de DPO, registro granular de consentimentos, Termos/Política de Privacidade publicados.
+
+## Auditoria
+
+`audit_events` registra: cadastro, login/falha de login, troca de senha, criação de loja, convites e mudanças de equipe, mudança de preço e de status de veículo, exclusão de veículo, atribuição de lead/conversa, mudança de etapa, assinatura/cancelamento/pagamento, ações do administrador (bloqueio, suspensão, moderação, planos, denúncias). Consulta em `GET /admin/audit`. Cada evento guarda ator, loja, entidade, dados e IP.
+
+## Segredos
+
+- `.env` fora do Git (`.gitignore`); `.env.example` só com valores de exemplo.
+- `JWT_SECRET` ≥ 32 caracteres, validado na inicialização (a API não sobe sem ele).
+- Chaves de IA/terceiros ficam **apenas no backend**; o frontend não recebe nenhuma chave.
+- O seed é bloqueado em `NODE_ENV=production`.
+
+## O que falta para produção (checklist)
+
+- [ ] Segredos em gerenciador (não em arquivo `.env` no servidor); rotação do `JWT_SECRET`.
+- [ ] Rate limit e tickets SSE em armazenamento compartilhado (Redis) para múltiplas instâncias; limites também em rotas de escrita, chat e busca.
+- [ ] Bloqueio progressivo/CAPTCHA em login; verificação de e-mail e recuperação de senha (**não existem**).
+- [ ] Detecção de reutilização de refresh token com revogação da cadeia de sessões.
+- [ ] Autenticação em dois fatores para administradores da plataforma.
+- [ ] HTTPS/HSTS no proxy; CSP do frontend; cookies `HttpOnly` em vez de `localStorage` para tokens (decisão pendente).
+- [ ] Armazenamento S3/CDN com URLs assinadas e varredura de imagens.
+- [ ] Política de retenção e expurgo LGPD; backup criptografado.
+- [ ] Teste de penetração e revisão de dependências (`npm audit`) no CI.
+- [ ] Verificação de identidade do comprador (CPF/biometria) — roadmap de produto.
