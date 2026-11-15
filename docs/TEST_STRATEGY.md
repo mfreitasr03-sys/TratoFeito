@@ -20,7 +20,7 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 - Sem testes de carga/performance, sem teste de segurança dinâmico (ZAP etc.).
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.
 - Não testado em aparelhos físicos nem em Safari/Firefox (apenas Chromium).
-- CI (`.github/workflows/ci.yml`) roda typecheck, testes e build; o smoke de responsividade ainda é manual (precisa de navegador e stack rodando).
+- CI (`.github/workflows/ci.yml`) roda typecheck, testes, build, audit e o smoke de responsividade (job `responsive`, com Playwright e banco efêmero).
 
 ## Próximos passos recomendados
 1. Pipeline de CI: `typecheck` → `npm test` → `build` → smoke com banco efêmero.

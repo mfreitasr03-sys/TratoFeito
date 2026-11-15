@@ -26,3 +26,43 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+
+  responsive:
+    # Garante que nenhuma tela tenha scroll horizontal de 375 a 1920 px (docs/DESIGN_SYSTEM.md).
+    runs-on: ubuntu-latest
+    needs: verify
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: tratofeito, POSTGRES_PASSWORD: ci_only_password, POSTGRES_DB: tratofeito_smoke }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tratofeito" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: development
+      DATABASE_URL: postgres://tratofeito:ci_only_password@localhost:5432/tratofeito_smoke
+      JWT_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run migrate
+      - run: npm run seed            # dados DEMO: somente neste banco efêmero de CI
+      - name: Subir API e web
+        run: |
+          nohup npm run dev:api > api.log 2>&1 &
+          nohup npm run dev:web > web.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:4000/api/health >/dev/null && curl -fs http://localhost:5173 >/dev/null && exit 0
+            sleep 1
+          done
+          echo "servidores não subiram"; cat api.log web.log; exit 1
+      - name: Instalar Playwright
+        run: |
+          npm i --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - run: node scripts/responsive-smoke.cjs
+      - name: Logs (em caso de falha)
+        if: failure()
+        run: tail -n 60 api.log web.log

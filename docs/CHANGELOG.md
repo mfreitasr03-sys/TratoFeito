@@ -7,7 +7,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ### Adicionado
 - Pipeline Kanban do lojista (`/lojista/pipeline`): 7 etapas, arrastar e soltar com atualização otimista e reversão em erro, seletor "Mover para…" para telas de toque, confirmação de venda e motivo obrigatório de perda, filtros por busca e responsável.
 - Central de conversas do lojista (`/lojista/conversas`): filtros por status/não lidas, atribuição, assumir atendimento, encerrar/reabrir, tempo real e assistente de IA que apenas sugere (resumo, intenção, objeções, próximos passos, respostas) — nada é enviado sem clique do vendedor.
-- Repositório git e CI (typecheck, testes, build, audit informativo).
+- Repositório git e CI (typecheck, testes, build, audit e smoke de responsividade).
 - Documentação: ROADMAP, TEST_STRATEGY, DEPLOYMENT, CHANGELOG, README, CONTRIBUTING.
 - `scripts/responsive-smoke.cjs`: detecta scroll horizontal indevido em 25 telas × 7 larguras.
 

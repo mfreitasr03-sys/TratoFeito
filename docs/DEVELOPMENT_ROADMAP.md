@@ -38,7 +38,6 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 | Armazenamento local de imagens | Não escala horizontalmente | Driver S3 + CDN |
 | Hub SSE e tickets em memória | Uma única instância da API | Redis pub/sub |
 | Sem camada de repositórios | SQL dentro dos services | Extrair se o domínio crescer |
-| Smoke de responsividade fora do CI | Overflow pode voltar sem aviso | Adicionar job com Playwright e banco efêmero |
 
 ## Critérios de aceite do produto
 | Critério | Situação |
