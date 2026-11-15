@@ -65,7 +65,8 @@ Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; n
 
 - [ ] Segredos em gerenciador (não em arquivo `.env` no servidor); rotação do `JWT_SECRET`.
 - [ ] Rate limit e tickets SSE em armazenamento compartilhado (Redis) para múltiplas instâncias; limites também em rotas de escrita, chat e busca.
-- [ ] Bloqueio progressivo/CAPTCHA em login; verificação de e-mail e recuperação de senha (**não existem**).
+- [x] Recuperação de senha: token aleatório de 256 bits, só o hash no banco, 60 min, uso único (consumo atômico), pedido novo invalida o anterior, resposta idêntica para conta existente/inexistente, limite próprio por IP, redefinir **encerra todas as sessões**, tudo auditado (`user.password_reset_requested` / `user.password_reset`).
+- [ ] Bloqueio progressivo/CAPTCHA em login; verificação de e-mail (**não existe**).
 - [ ] Detecção de reutilização de refresh token com revogação da cadeia de sessões.
 - [ ] Autenticação em dois fatores para administradores da plataforma.
 - [ ] HTTPS/HSTS no proxy; CSP do frontend; cookies `HttpOnly` em vez de `localStorage` para tokens (decisão pendente).

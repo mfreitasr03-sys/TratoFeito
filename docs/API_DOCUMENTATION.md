@@ -33,6 +33,8 @@ Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `
 | POST | `/auth/login` | público | `{email, password}` → `{user, accessToken, refreshToken}` |
 | POST | `/auth/refresh` | público | `{refreshToken}` → novo par (o token usado é **revogado**) |
 | POST | `/auth/logout` | público | `{refreshToken}` → 204 |
+| POST | `/auth/forgot-password` | público | `{email}` → **202** com a mesma mensagem exista ou não a conta (não revela contas). Envia link de 60 min, uso único. Limite: 8 req/15 min por IP |
+| POST | `/auth/reset-password` | público | `{token, password}` → 204; **400** se o link for inválido, expirado ou já usado. Revoga todas as sessões |
 | POST | `/auth/change-password` | login | `{currentPassword, newPassword}` → 204 (revoga todas as sessões) |
 
 ## Conta e comprador (`/me`, `/stream`) — todos `login`

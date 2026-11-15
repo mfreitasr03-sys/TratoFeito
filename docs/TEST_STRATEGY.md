@@ -4,11 +4,11 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 20 testes em 2 arquivos | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 25 testes em 3 arquivos | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
-| Responsividade | Playwright (script) | 25 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
+| Responsividade | Playwright (script) | 29 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 

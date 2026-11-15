@@ -19,6 +19,7 @@ export default defineConfig({
       JWT_SECRET: 'test-secret-test-secret-test-secret-test-secret',
       STORAGE_LOCAL_DIR: './storage-test',
       LOG_LEVEL: 'silent',
+      MAIL_DRIVER: 'memory',
     },
   },
 });

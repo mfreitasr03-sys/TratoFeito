@@ -21,6 +21,11 @@ const schema = z.object({
   STORAGE_LOCAL_DIR: z.string().default('./storage'),
   PUBLIC_API_URL: z.string().default('http://localhost:4000'),
   AI_PROVIDER: z.string().default('rules'),
+  // E-mail transacional. log = só imprime no log (dev); memory = caixa em memória (testes); smtp = envio real.
+  MAIL_DRIVER: z.enum(['log', 'memory', 'smtp']).default('log'),
+  SMTP_URL: z.string().optional(),
+  MAIL_FROM: z.string().default('Trato Feito <nao-responda@tratofeito.com.br>'),
+  WEB_URL: z.string().default('http://localhost:5173'),
   PLATFORM_ADMIN_EMAIL: z.string().optional(),
   PLATFORM_ADMIN_PASSWORD: z.string().optional(),
 });
@@ -29,6 +34,12 @@ const parsed = schema.safeParse(process.env);
 if (!parsed.success) {
   // eslint-disable-next-line no-console
   console.error('Configuração de ambiente inválida:', parsed.error.flatten().fieldErrors);
+  process.exit(1);
+}
+
+if (parsed.data.NODE_ENV === 'production' && (parsed.data.MAIL_DRIVER !== 'smtp' || !parsed.data.SMTP_URL)) {
+  // Em produção, sem e-mail real a recuperação de senha não funcionaria — falha rápido em vez de silenciar.
+  console.error('Em produção é obrigatório MAIL_DRIVER=smtp e SMTP_URL (recuperação de senha por e-mail).');
   process.exit(1);
 }
 

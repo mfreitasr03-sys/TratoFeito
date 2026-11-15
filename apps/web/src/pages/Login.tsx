@@ -41,6 +41,7 @@ export default function Login() {
         <Field label="E-mail"><input className="input" type="email" autoComplete="email" inputMode="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Senha"><input className="input" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         <button className="btn btn-primary btn-block" disabled={busy || !email || !password}>{busy ? 'Entrando…' : 'Entrar'}</button>
+        <p className="center small"><Link to="/esqueci-senha">Esqueci minha senha</Link></p>
       </form>
       <p className="center muted">Ainda não tem conta? <Link to="/cadastro" state={{ from }}>Cadastre-se</Link></p>
       <p className="center small"><Link to="/">Continuar sem entrar</Link></p>

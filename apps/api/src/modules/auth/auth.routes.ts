@@ -14,6 +14,15 @@ const limiter = rateLimit({
   message: { error: { code: 'rate_limited', message: 'Muitas tentativas. Tente novamente em alguns minutos.' } },
 });
 
+// Mais restrito que o limite geral: evita disparo em massa de e-mails e tentativa de adivinhar tokens.
+const recoveryLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: isTest ? 10_000 : 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: { code: 'rate_limited', message: 'Muitas tentativas. Tente novamente em alguns minutos.' } },
+});
+
 export const authRouter = Router();
 const meta = (req: any) => ({ ip: clientIp(req), userAgent: req.headers['user-agent'] as string | undefined });
 
@@ -32,6 +41,17 @@ authRouter.post('/refresh', limiter, ah(async (req, res) => {
 
 authRouter.post('/logout', ah(async (req, res) => {
   await svc.logout(req.body?.refreshToken);
+  res.status(204).end();
+}));
+
+authRouter.post('/forgot-password', recoveryLimiter, ah(async (req, res) => {
+  await svc.requestPasswordReset(parse(svc.forgotSchema, req.body).email, meta(req));
+  res.status(202).json({ message: 'Se existir uma conta com este e-mail, enviaremos as instruções para redefinir a senha.' });
+}));
+
+authRouter.post('/reset-password', recoveryLimiter, ah(async (req, res) => {
+  const b = parse(svc.resetSchema, req.body);
+  await svc.resetPassword(b.token, b.password, meta(req));
   res.status(204).end();
 }));
 

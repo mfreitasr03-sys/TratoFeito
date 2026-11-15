@@ -24,8 +24,8 @@ Dashboard, estoque, cadastro com fotos, leads, **pipeline Kanban** (arrastar e s
 Planos configuráveis, assinatura, limites, painel admin, moderação, denúncias, auditoria ✅. **Pagamentos reais (gateway) 🔜** — hoje a confirmação de pagamento é manual pelo admin.
 
 ## Fase 6 — QA e produção 🟡
-- ✅ Testes de API (integração + autorização + isolamento entre lojas): 20 testes.
-- ✅ Smoke de responsividade (17+8 telas × 7 breakpoints) — `scripts/responsive-smoke.cjs`.
+- ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.
+- ✅ Smoke de responsividade (29 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.
 - 🔜 Testes E2E automatizados do front (hoje a verificação de fluxo no navegador é manual/scriptada fora do repositório).
 - 🔜 Testes unitários do front, testes de carga, CI.
 - 🟡 Segurança: ver [SECURITY.md](SECURITY.md) e dívidas abaixo.
@@ -34,7 +34,7 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 | Item | Risco | Ação sugerida |
 |---|---|---|
 | Tokens em `localStorage` | Exposição em caso de XSS | Cookies `HttpOnly` + CSRF (decisão pendente) |
-| Sem recuperação de senha / verificação de e-mail | Conta não recuperável | Fluxo por e-mail transacional |
+| Sem verificação de e-mail no cadastro | Contas com e-mail de terceiros | Link de confirmação reaproveitando o `mailer` |
 | Armazenamento local de imagens | Não escala horizontalmente | Driver S3 + CDN |
 | Hub SSE e tickets em memória | Uma única instância da API | Redis pub/sub |
 | Sem camada de repositórios | SQL dentro dos services | Extrair se o domínio crescer |
