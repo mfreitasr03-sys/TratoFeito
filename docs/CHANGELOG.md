@@ -5,6 +5,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ## [0.1.0] — 2026-11-15
 
 ### Adicionado
+- Recuperação de senha por e-mail (`/esqueci-senha`, `/redefinir-senha`): token de uso único, 60 min, só o hash no banco, sem vazar contas, sessões encerradas ao redefinir. Driver SMTP real (`nodemailer`) e `MAIL_DRIVER=log|memory|smtp`; produção exige SMTP.
+- Smoke de responsividade cobre também as telas públicas (29 telas).
 - Pipeline Kanban do lojista (`/lojista/pipeline`): 7 etapas, arrastar e soltar com atualização otimista e reversão em erro, seletor "Mover para…" para telas de toque, confirmação de venda e motivo obrigatório de perda, filtros por busca e responsável.
 - Central de conversas do lojista (`/lojista/conversas`): filtros por status/não lidas, atribuição, assumir atendimento, encerrar/reabrir, tempo real e assistente de IA que apenas sugere (resumo, intenção, objeções, próximos passos, respostas) — nada é enviado sem clique do vendedor.
 - Repositório git e CI (typecheck, testes, build, audit e smoke de responsividade).
@@ -12,6 +14,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - `scripts/responsive-smoke.cjs`: detecta scroll horizontal indevido em 25 telas × 7 larguras.
 
 ### Segurança
+- `nodemailer` 10.6 (versões ≤ 10.1.3 têm vulnerabilidade alta).
 - `zod` 3 → 4 e `react-router-dom` 6 → 7.18: `npm audit` passou de 3 vulnerabilidades (1 alta) para 0. CI agora falha em severidade alta.
 
 ### Corrigido

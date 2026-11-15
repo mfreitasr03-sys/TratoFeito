@@ -10,6 +10,7 @@ const BASE = process.argv[2] || 'http://localhost:5173';
 const WIDTHS = [375, 390, 414, 768, 1280, 1440, 1920];
 const SELLER = ['/lojista', '/lojista/estoque', '/lojista/leads', '/lojista/pipeline', '/lojista/conversas', '/lojista/mais', '/lojista/equipe', '/lojista/relatorios', '/lojista/indicadores', '/lojista/assinatura', '/lojista/configuracoes'];
 const ADMIN = ['/admin', '/admin/usuarios', '/admin/lojas', '/admin/anuncios', '/admin/planos', '/admin/assinaturas', '/admin/denuncias', '/admin/auditoria'];
+const PUBLIC = ['/entrar', '/cadastro', '/esqueci-senha', '/redefinir-senha?token=teste'];
 const BUYER = ['/', '/explorar', '/descobrir', '/favoritos', '/conversas', '/perfil'];
 
 async function login(p, email) {
@@ -21,9 +22,9 @@ async function login(p, email) {
 
 (async () => {
   const b = await chromium.launch(); let failures = 0;
-  for (const [email, routes] of [['dono.rio@demo.tratofeito.dev', SELLER], ['dono.rio@demo.tratofeito.dev', BUYER], ['admin@demo.tratofeito.dev', ADMIN]]) {
+  for (const [email, routes] of [[null, PUBLIC], ['dono.rio@demo.tratofeito.dev', SELLER], ['dono.rio@demo.tratofeito.dev', BUYER], ['admin@demo.tratofeito.dev', ADMIN]]) {
     const p = await (await b.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
-    await login(p, email);
+    if (email) await login(p, email);
     for (const w of WIDTHS) {
       await p.setViewportSize({ width: w, height: 800 });
       for (const r of routes) {

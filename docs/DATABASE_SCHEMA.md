@@ -43,6 +43,7 @@ erDiagram
 | Tabela | Campos-chave | Observações |
 |---|---|---|
 | `users` | `email`, `password_hash`, `name`, `phone`, `avatar_url`, `city`, `state`, `is_platform_admin`, `status` (`active`/`blocked`), `lgpd_consent_at`, `deleted_at` | Índice único em `lower(email)`. Exclusão é **anonimização** (`deleted_at`) |
+| `password_resets` | `user_id`, `token_hash` (único), `expires_at`, `used_at`, `ip` | Só o **hash** SHA-256 do token; uso único; um novo pedido invalida os anteriores |
 | `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |
 | `buyer_profiles` | `user_id` (PK), `preferred_categories[]`, `preferred_brands[]`, `price_min_cents`, `price_max_cents` | Criado no cadastro |
 | `companies` | `name`, `legal_name`, `cnpj`, `created_by` | Uma empresa pode ter várias lojas |

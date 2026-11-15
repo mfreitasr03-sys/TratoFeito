@@ -37,6 +37,7 @@ Servir `apps/web/dist` como estático (fallback para `index.html`, é SPA) e enc
 1. **Imagens**: o driver é disco local (`STORAGE_DRIVER=local`) — não escala e se perde em containers efêmeros. Implementar driver S3 + CDN ou montar volume persistente.
 2. **Tempo real**: hub SSE e tickets em memória → apenas **1 instância** da API até migrar para Redis.
 3. **Pagamentos**: sem gateway; confirmação manual pelo admin.
-4. **Segurança**: recuperação de senha e verificação de e-mail não existem; tokens em `localStorage`; dependências sem advisories no momento (`npm audit` limpo).
-5. **LGPD**: publicar Termos/Política, definir retenção de `interest_events` e `audit_events`.
-6. Executar `scripts/responsive-smoke.cjs` e `npm test` contra a homologação.
+4. **E-mail**: a recuperação de senha exige envio real. Em produção a API **não sobe** sem `MAIL_DRIVER=smtp` e `SMTP_URL` (use um provedor transacional com SPF/DKIM configurados no domínio do `MAIL_FROM`); defina `WEB_URL` com a URL pública do front, usada no link.
+5. **Segurança**: verificação de e-mail não existe; tokens em `localStorage`; dependências sem advisories no momento (`npm audit` limpo).
+6. **LGPD**: publicar Termos/Política, definir retenção de `interest_events` e `audit_events`.
+7. Executar `scripts/responsive-smoke.cjs` e `npm test` contra a homologação.

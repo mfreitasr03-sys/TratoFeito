@@ -6,6 +6,8 @@ import { one, query, withTransaction } from '../../db/pool.js';
 import { audit } from '../../shared/audit.js';
 import { conflict, unauthorized, badRequest } from '../../shared/errors.js';
 import { signAccessToken } from '../../shared/auth.js';
+import { mailer } from '../../shared/mailer.js';
+import { logger } from '../../shared/logger.js';
 
 export const registerSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -101,4 +103,59 @@ export async function changePassword(userId: string, current: string, next: stri
   // encerra todas as sessões existentes
   await query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
   await audit({ actorId: userId, action: 'user.password_changed' });
+}
+
+export const forgotSchema = z.object({ email: z.string().trim().toLowerCase().email().max(200) });
+export const resetSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: z.string().min(8, 'A senha precisa ter pelo menos 8 caracteres').max(128),
+});
+
+const RESET_TTL_MINUTES = 60;
+
+/**
+ * Pede a recuperação de senha. A resposta é SEMPRE a mesma, exista ou não a conta,
+ * para não revelar quais e-mails estão cadastrados. Falha de envio é registrada, nunca exposta.
+ */
+export async function requestPasswordReset(email: string, meta: { ip?: string }) {
+  const u = await one<any>("SELECT id, name, email FROM users WHERE lower(email) = $1 AND deleted_at IS NULL AND status = 'active'", [email]);
+  if (!u) { await audit({ action: 'user.password_reset_requested', data: { known: false }, ip: meta.ip }); return; }
+  const token = crypto.randomBytes(32).toString('base64url');
+  await withTransaction(async (db) => {
+    // Só o link mais recente vale: invalida os anteriores ainda não usados.
+    await query('UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL', [u.id], db);
+    await query(
+      `INSERT INTO password_resets (user_id, token_hash, expires_at, ip) VALUES ($1,$2, now() + ($3 || ' minutes')::interval, $4)`,
+      [u.id, hashToken(token), String(RESET_TTL_MINUTES), meta.ip ?? null], db,
+    );
+  });
+  await audit({ actorId: u.id, action: 'user.password_reset_requested', data: { known: true }, ip: meta.ip });
+  const link = `${env.WEB_URL.replace(/\/$/, '')}/redefinir-senha?token=${token}`;
+  try {
+    await mailer.send({
+      to: u.email,
+      subject: 'Redefinição de senha — Trato Feito',
+      text: `Olá, ${u.name}.\n\nRecebemos um pedido para redefinir a senha da sua conta Trato Feito. Use o link abaixo (válido por ${RESET_TTL_MINUTES} minutos, uso único):\n\n${link}\n\nSe você não pediu isso, ignore este e-mail: sua senha continua a mesma.`,
+    });
+  } catch (e) {
+    logger.error({ err: (e as Error).message, userId: u.id }, 'falha ao enviar e-mail de redefinição de senha');
+  }
+}
+
+/** Consome o token (uso único), troca a senha e encerra TODAS as sessões do usuário. */
+export async function resetPassword(token: string, password: string, meta: { ip?: string }) {
+  const hash = await bcrypt.hash(password, 11);
+  const userId = await withTransaction(async (db) => {
+    // UPDATE ... RETURNING garante uso único mesmo com requisições concorrentes.
+    const r = await one<any>(
+      `UPDATE password_resets SET used_at = now()
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+        RETURNING user_id`, [hashToken(token)], db);
+    if (!r) throw badRequest('Link inválido ou expirado. Peça uma nova redefinição de senha.');
+    await query('UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1', [r.user_id, hash], db);
+    await query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [r.user_id], db);
+    await audit({ actorId: r.user_id, action: 'user.password_reset', ip: meta.ip }, db);
+    return r.user_id as string;
+  });
+  return { userId };
 }

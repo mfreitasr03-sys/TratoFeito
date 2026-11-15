@@ -11,6 +11,8 @@ const page = (loader: () => Promise<{ default: React.ComponentType }>) => lazy(l
 
 const Login = page(() => import('./pages/Login'));
 const Register = page(() => import('./pages/Register'));
+const ForgotPassword = page(() => import('./pages/ForgotPassword'));
+const ResetPassword = page(() => import('./pages/ResetPassword'));
 const Notifications = page(() => import('./pages/Notifications'));
 
 // Comprador (B2C)
@@ -80,6 +82,8 @@ export function App() {
       <Routes>
         <Route path="/entrar" element={<Login />} />
         <Route path="/cadastro" element={<Register />} />
+        <Route path="/esqueci-senha" element={<ForgotPassword />} />
+        <Route path="/redefinir-senha" element={<ResetPassword />} />
 
         {/* Comprador: navegação pública; ações exigem login dentro das telas */}
         <Route element={<BuyerLayout />}>
