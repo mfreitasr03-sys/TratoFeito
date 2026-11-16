@@ -23,6 +23,9 @@ Dashboard, estoque, cadastro com fotos, leads, **pipeline Kanban** (arrastar e s
 ## Fase 5 — Monetização e administração 🟡
 Planos configuráveis, assinatura, limites, painel admin, moderação, denúncias, auditoria ✅. **Pagamentos com Stripe 🟡** (Checkout, Portal, webhooks idempotentes; testado com gateway simulado e assinaturas reais de webhook — **não** testado contra a API real do Stripe). Sem as chaves, mantém-se a confirmação manual. NF-e/recibo fiscal fora do escopo.
 
+## Radar de Mercado 🟡 (em andamento)
+Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 camada de dados (fontes com trava de termos, catálogo, coleta interna, histórico) · 🔜 PR 2 indicadores e telas · 🔜 PR 3 créditos · 🔜 PR 4 oportunidades/alertas · 🔜 PR 5 análise aprofundada · 🔜 PR 6 feeds de parceiros · 🔜 PR 7 GeckoAPI (só após aval jurídico) · 🔜 PR 8 radar de estoque. Fonte única hoje: anúncios do próprio Trato Feito (amostra pequena até haver mais fontes autorizadas).
+
 ## Fase 6 — QA e produção 🟡
 - ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.
 - ✅ Smoke de responsividade (29 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.

@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 1: camada de dados)
+- Migration 006 (reversível): fontes com trava de termos, catálogo/apelidos, coletas, anúncios observados e histórico append-only. Pipeline de coleta com normalização, deduplicação provável, proteção contra remoção falsa, fonte interna, rotas admin `/admin/market/*` e agendamento no worker. Sem telas nem rotas para lojistas.
 ### Adicionado (fundação do Radar de Mercado, PR 0)
 - Migrations reversíveis (`*.down.sql`, `migrate:down`, tudo ou nada), fila de jobs em PostgreSQL e processo `worker` (migration 005). Nenhuma funcionalidade visível; a API não mudou.
 ### Adicionado (armazenamento S3)
