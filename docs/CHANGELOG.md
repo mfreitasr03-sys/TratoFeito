@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 4: oportunidades e alertas)
+- Migration 008 (reversível): `market_alert_rules`, `market_alerts`. API `/radar/opportunities`, `/radar/alert-rules`, `/radar/alerts`; job `market.alerts` (6 h); novos parâmetros admin (`opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`). Abas "Oportunidades" e "Alertas" no Radar (`?tab=` abre direto). Smoke responsivo com 32 telas. Créditos (PR 3) adiados.
 ### Adicionado (Radar de Mercado, PR 2: indicadores e telas)
 - Migration 007 (reversível): `market_settings`, `market_aggregates`, índice em `interest_events`. API `/radar/*` (visão geral, catálogo, comparativo, regiões) e `/admin/market/settings|aggregate`; job diário de retrato. Telas `/lojista/radar` (em "Mais") com fonte, período, região e confiabilidade em todo indicador. Smoke de responsividade passa a cobrir 30 telas.
 ### Adicionado (Radar de Mercado, PR 1: camada de dados)

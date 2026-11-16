@@ -2,6 +2,7 @@ import { query } from '../../db/pool.js';
 import { registerHandler, registerSchedule } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { isRunnable, runSource, type SourceRow } from './ingestion.service.js';
+import { evaluateAllRules } from './alerts.service.js';
 import { snapshotAggregates } from './snapshot.js';
 import { getAdapter } from './sources/registry.js';
 import { TermsNotApprovedError } from './sources/types.js';
@@ -13,6 +14,7 @@ export function registerMarketHandlers() {
     catch (e) { if (e instanceof TermsNotApprovedError) { logger.warn({ source: payload.source }, e.message); return; } throw e; }
   });
   registerHandler('market.aggregate', async () => { await snapshotAggregates(); });
+  registerHandler('market.alerts', async () => { await evaluateAllRules(); });
   registerHandler('market.sync_schedules', async () => { await syncMarketSchedules(); });
 }
 
@@ -37,5 +39,6 @@ export async function syncMarketSchedules() {
 export async function registerMarketSchedules() {
   await registerSchedule('market.sync_schedules', 'market.sync_schedules', 300);
   await registerSchedule('market.aggregate', 'market.aggregate', 24 * 3600);
+  await registerSchedule('market.alerts', 'market.alerts', 6 * 3600);
   await syncMarketSchedules();
 }

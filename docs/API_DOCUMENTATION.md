@@ -155,6 +155,18 @@ Enviar `X-Store-Id`. Só indicadores **agregados**: nenhuma resposta traz loja, 
 
 Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâmetros, validados e auditados) · `POST /admin/market/aggregate` (202; força o retrato diário).
 
+### Oportunidades e alertas (PR 4) — gratuitos
+| Método | Rota | Papel | Descrição |
+|---|---|---|---|
+| GET | `/radar/opportunities?category=&state=&limit=` | seller | `belowBand[]` (anúncios de fontes externas com uso `display` autorizado, preço ao menos `opportunityBelowBandPct` abaixo do P25 do mesmo modelo+ano-modelo, com posição, % abaixo da mediana, `caution` para preço muito abaixo do padrão, fonte, amostra e confiabilidade), `priceDrops[]` (quedas relevantes na janela), `byRegion[]`, `note`. `insufficientData` + `message` quando nenhum segmento tem amostra. **Nunca** devolve loja, vendedor, id externo ou contato |
+| GET | `/radar/alert-rules` | seller | Regras da loja |
+| POST | `/radar/alert-rules` | manager | `{type: price_variation\|interest_up\|new_opportunities\|supply_demand, category, brandKey, modelKey, state?, thresholdPct?}`; 404 modelo fora do catálogo; 409 duplicada ou limite por loja |
+| PATCH / DELETE | `/radar/alert-rules/:id` | manager | `{enabled?, thresholdPct?}` / remove (e seus alertas). Outra loja = 404 |
+| GET | `/radar/alerts?unread=&limit=` | seller | `{unread, items[]}` com título, texto, `payload` (indicador que motivou) |
+| POST | `/radar/alerts/:id/read` · `/radar/alerts/read-all` | seller | Marca como lido (204) |
+
+Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`.
+
 ## Assinatura (`/plans`, `/billing`)
 
 | Método | Rota | Acesso | Descrição |

@@ -8,8 +8,8 @@ import { confidenceOf, pctChange, positionOf, type Confidence } from './stats.js
 
 const BASIS = 'anúncios observados no momento; a última observação de cada anúncio define o período';
 
-interface SourceInfo { code: string; name: string; kind: string }
-async function sourceMap(): Promise<Map<string, SourceInfo>> {
+export interface SourceInfo { code: string; name: string; kind: string }
+export async function sourceMap(): Promise<Map<string, SourceInfo>> {
   const rows = await query<any>('SELECT id, code, name, kind FROM market_sources');
   return new Map(rows.map((r) => [r.id, { code: r.code, name: r.name, kind: r.kind }]));
 }
@@ -40,10 +40,10 @@ export function buildIndicator(row: SegmentRow | undefined, region: string, s: M
 }
 
 type Indicator = ReturnType<typeof buildIndicator>;
-const keyOf = (r: { category: string; brand_key: string; model_key: string }) => `${r.category}|${r.brand_key}|${r.model_key}`;
+export const keyOf = (r: { category: string; brand_key: string; model_key: string }) => `${r.category}|${r.brand_key}|${r.model_key}`;
 
 /** Variação da mediana contra o retrato de ~N dias atrás. Só existe com histórico real e fontes ainda elegíveis. */
-async function variations(rows: { category: string; brand_key: string; model_key: string; median: number | null; ok: boolean }[], region: string, s: MarketSettings) {
+export async function variations(rows: { category: string; brand_key: string; model_key: string; median: number | null; ok: boolean }[], region: string, s: MarketSettings) {
   const out = new Map<string, any>();
   if (!rows.length) return out;
   const eligible = new Set((await query<{ id: string }>(`SELECT id FROM market_sources WHERE terms_status = 'approved' AND (allowed_uses->>'aggregate')::boolean IS TRUE`)).map((r) => r.id));
@@ -71,7 +71,7 @@ async function variations(rows: { category: string; brand_key: string; model_key
  * É interesse na plataforma, não procura do mercado nem venda. Contagens só aparecem com ≥ privacyMinUsers usuários distintos.
  * Buscas ainda não entram (só interações com anúncios).
  */
-async function demandByModel(s: MarketSettings, state?: string) {
+export async function demandByModel(s: MarketSettings, state?: string) {
   const rows = await query<any>(
     `SELECT v.category, v.brand, v.model, e.user_id,
             (e.created_at >= now() - ($1 || ' days')::interval) AS is_current,
@@ -91,7 +91,7 @@ async function demandByModel(s: MarketSettings, state?: string) {
   return acc;
 }
 
-function demandView(a: { cur: Set<string>; curStrong: Set<string>; prev: Set<string> } | undefined, supplyN: number, supplyOk: boolean, s: MarketSettings) {
+export function demandView(a: { cur: Set<string>; curStrong: Set<string>; prev: Set<string> } | undefined, supplyN: number, supplyOk: boolean, s: MarketSettings) {
   const k = s.privacyMinUsers;
   const label = 'Interesse na plataforma (interações de usuários do Trato Feito); não representa a procura do mercado nem vendas.';
   if (!a || a.cur.size < k) return { available: false, reason: `menos de ${k} usuários distintos no período: não divulgado para proteger a privacidade`, windowDays: s.trendWindowDays, label };

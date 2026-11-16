@@ -6,7 +6,7 @@ export interface SegmentFilters {
   category?: 'car' | 'motorcycle'; brandKey?: string; modelKey?: string; modelYear?: number; versionKey?: string;
   fuel?: string; transmission?: string; state?: string; mileageMin?: number; mileageMax?: number;
 }
-export type GroupBy = 'model' | 'model_region' | 'model_year' | 'all';
+export type GroupBy = 'model' | 'model_region' | 'model_year' | 'model_model_year' | 'all';
 
 export interface SegmentRow {
   category: string; brand_key: string; model_key: string; brand: string; model: string; state?: string; model_year?: number;
@@ -18,6 +18,7 @@ const GROUP_COLS: Record<GroupBy, string[]> = {
   model: ['category', 'brand_key', 'model_key'],
   model_region: ['category', 'brand_key', 'model_key', 'state'],
   model_year: ['model_year'],
+  model_model_year: ['category', 'brand_key', 'model_key', 'model_year'],
   all: [],
 };
 

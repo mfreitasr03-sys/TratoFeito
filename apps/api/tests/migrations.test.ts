@@ -27,27 +27,33 @@ describe('migrations reversíveis', () => {
 
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     run();
-    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_listings', 'market_aggregates', 'market_settings']));
-    run('--down'); // 007
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_listings', 'market_aggregates', 'market_settings', 'market_alerts', 'market_alert_rules']));
+    run('--down'); // 008
     let t = await tables();
-    expect(t).not.toContain('market_aggregates');
-    expect(t).toContain('market_sources');
+    expect(t).not.toContain('market_alerts');
+    expect(t).not.toContain('market_alert_rules');
+    expect(t).toContain('market_aggregates');
     run();
-    run('--down', '--steps=2'); // 007 e 006
+    run('--down', '--steps=2'); // 008 e 007
     t = await tables();
     expect(t).not.toContain('market_aggregates');
+    expect(t).not.toContain('market_alerts');
+    expect(t).toContain('market_sources');
+    run();
+    run('--down', '--steps=3'); // 008, 007 e 006
+    t = await tables();
     expect(t).not.toContain('market_sources');
     expect(t).toContain('jobs');
     expect(t).toContain('users'); // o resto permanece
     run();
-    run('--down', '--steps=3'); // 007, 006 e 005
+    run('--down', '--steps=4'); // 008, 007, 006 e 005
     expect(await tables()).not.toContain('jobs');
     run();
-    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_aggregates']));
-    // 4 passos alcançariam a 004 (sem reversão): recusa e não desfaz nada
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_aggregates', 'market_alerts']));
+    // 5 passos alcançariam a 004 (sem reversão): recusa e não desfaz nada
     let msg = '';
-    try { run('--down', '--steps=4'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
+    try { run('--down', '--steps=5'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
     expect(msg).toContain('não é reversível');
-    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs', 'market_sources', 'market_aggregates']));
-  }, 240_000);
+    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs', 'market_sources', 'market_aggregates', 'market_alerts']));
+  }, 300_000);
 });

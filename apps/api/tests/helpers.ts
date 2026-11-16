@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { pool } from '../src/db/pool.js';
@@ -48,4 +49,29 @@ export async function addMember(storeId: string, userId: string, role: 'manager'
 }
 export async function makePlatformAdmin(userId: string) {
   await pool.query('UPDATE users SET is_platform_admin = true WHERE id = $1', [userId]);
+}
+
+/** Fonte de mercado SINTÉTICA para testes (parceiro com termos aprovados; uso configurável). */
+export async function makeMarketSource(over: { aggregate?: boolean; display?: boolean; kind?: 'partner_feed' | 'api_provider' | 'internal' } = {}) {
+  const code = `t-${uniq('s')}`.slice(0, 38);
+  const r = await pool.query(
+    `INSERT INTO market_sources (code, name, kind, terms_status, terms_reference, allowed_uses, enabled)
+     VALUES ($1,$1,$2,'approved','contrato de teste',$3,false) RETURNING id`,
+    [code, over.kind ?? 'partner_feed', JSON.stringify({ store: true, display: over.display ?? true, aggregate: over.aggregate ?? true, redistribute: false })]);
+  return { id: r.rows[0].id as string, code };
+}
+
+/** Anúncios sintéticos de mercado (só para testes). Devolve os ids na ordem dos preços. */
+export async function seedMarketListings(sourceId: string, brandKey: string, modelKey: string, prices: number[], o: { state?: string; modelYear?: number; mileage?: number; firstSeenHoursAgo?: number } = {}) {
+  const ids: string[] = [];
+  for (const [i, p] of prices.entries()) {
+    const r = await pool.query(
+      `INSERT INTO market_listings (source_id, external_id, category, brand_key, model_key, brand, model, manufacture_year, model_year, mileage, state, price_cents,
+         fingerprint, first_seen_at)
+       VALUES ($1,$2,'car',$3,$4,$3,$4,$5,$6,$7,$8,$9,$10, now() - ($11 || ' hours')::interval) RETURNING id`,
+      [sourceId, `${brandKey}-${modelKey}-${i}-${crypto.randomUUID()}`, brandKey, modelKey, (o.modelYear ?? 2021) - 1, o.modelYear ?? 2021, o.mileage ?? 40000, o.state ?? 'RJ', p, crypto.randomUUID(), String(o.firstSeenHoursAgo ?? 100)]);
+    ids.push(r.rows[0].id);
+  }
+  await pool.query(`INSERT INTO vehicle_catalog (category, brand_key, model_key, brand, model) VALUES ('car',$1,$2,$1,$2) ON CONFLICT DO NOTHING`, [brandKey, modelKey]);
+  return ids;
 }

@@ -17,6 +17,10 @@ export const SETTING_DEFAULTS = {
   outlierMinN: 8,                 // só remove valores extremos com amostra a partir daqui
   highlightLimit: 20,
   relevantVariationPct: 3,        // |variação| a partir da qual a mudança é marcada como relevante
+  alertDemandChangePct: 25,       // variação do interesse (ou da relação interesse/oferta) a partir da qual um alerta é gerado
+  opportunityBelowBandPct: 3,     // quanto abaixo do limite inferior da faixa (P25) o preço precisa estar para virar oportunidade
+  opportunityLimit: 30,           // máximo de oportunidades devolvidas por consulta
+  maxAlertRulesPerStore: 30,      // limite de regras de alerta por loja
 } as const;
 
 export type MarketSettings = { -readonly [K in keyof typeof SETTING_DEFAULTS]: number };
@@ -33,6 +37,10 @@ export const settingsSchema = z.object({
   outlierMinN: z.number().int().min(4).max(100),
   highlightLimit: z.number().int().min(5).max(100),
   relevantVariationPct: z.number().min(0.5).max(50),
+  alertDemandChangePct: z.number().min(5).max(500),
+  opportunityBelowBandPct: z.number().min(0).max(50),
+  opportunityLimit: z.number().int().min(5).max(100),
+  maxAlertRulesPerStore: z.number().int().min(1).max(200),
 }).partial();
 
 export async function getSettings(): Promise<MarketSettings> {

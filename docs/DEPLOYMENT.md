@@ -26,7 +26,7 @@ npm run start -w @tratofeito/api    # porta PORT (padrão 4000)
 Remova `PLATFORM_ADMIN_*` do ambiente depois de criar o admin.
 
 ## Worker (jobs em segundo plano)
-Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api` (usa `dist/worker.js`; mesmas variáveis de ambiente da API). Sem ele, nada é coletado, nenhum retrato diário do Radar é gravado (as variações de preço dependem dele; levam ~7 dias de histórico para aparecer) e nada é limpo: roda a limpeza de jobs antigos e a coleta da **fonte interna** do Radar de Mercado (outras fontes só coletam após aprovação de termos no admin). Pode haver mais de uma réplica. Encerra de forma limpa em SIGTERM.
+Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api` (usa `dist/worker.js`; mesmas variáveis de ambiente da API). Sem ele, nada é coletado, nenhum retrato diário do Radar é gravado, nenhum alerta é avaliado (job `market.alerts`, a cada 6 h) (as variações de preço dependem dele; levam ~7 dias de histórico para aparecer) e nada é limpo: roda a limpeza de jobs antigos e a coleta da **fonte interna** do Radar de Mercado (outras fontes só coletam após aprovação de termos no admin). Pode haver mais de uma réplica. Encerra de forma limpa em SIGTERM.
 Reverter migrations: `npm run migrate:down -w @tratofeito/api`. Faça backup antes; migrations 001–004 não são reversíveis.
 
 ## Proxy reverso

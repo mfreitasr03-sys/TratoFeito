@@ -52,6 +52,8 @@ erDiagram
 | `vehicle_catalog`, `catalog_aliases` | marca/modelo canônicos; apelidos → chave canônica | Catálogo se forma dos dados observados; apelidos começam vazios (preencher com dados reais, por SQL por enquanto) |
 | `market_settings` | `key`, `value` (jsonb), `updated_by` | Parâmetros do Radar ajustáveis pelo admin; sem linha = padrão do código |
 | `market_aggregates` | único `(snapshot_date, category, brand_key, model_key, region)`; `n`, `median/p25/p75/min/max_cents` (nulos se amostra insuficiente), `source_ids` | Retrato diário (`region` = `BR` ou UF) usado **só** como base de comparação das variações; indicadores atuais são calculados ao vivo |
+| `market_alert_rules` | `store_id`, `created_by`, `type`, `category`, `brand_key`, `model_key`, `state?`, `threshold_pct?`, `enabled`; único por (loja, tipo, modelo, UF) | Regras de alerta de uma loja; `ON DELETE CASCADE` com a loja |
+| `market_alerts` | `store_id`, `rule_id`, `type`, `title`, `body`, `payload`, `dedup_key`, `read_at`; único `(rule_id, dedup_key)` | Alertas gerados; o `payload` guarda só o indicador agregado (sem comprador); `dedup_key` torna a avaliação idempotente (um alerta por regra/fato/dia) |
 | `email_verifications` | `user_id`, `email`, `token_hash` (único), `expires_at` (48 h), `used_at` | Só o **hash**; uso único; valem só se o e-mail da conta não mudou. `users.email_verified_at` (nulo = não verificado; contas anteriores à migration 004 ficam nulas) |
 | `password_resets` | `user_id`, `token_hash` (único), `expires_at`, `used_at`, `ip` | Só o **hash** SHA-256 do token; uso único; um novo pedido invalida os anteriores |
 | `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |
