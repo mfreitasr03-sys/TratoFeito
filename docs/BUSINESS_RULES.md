@@ -71,6 +71,14 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Interesse na plataforma:** usuários distintos que interagiram com anúncios do Trato Feito (visualizar, favoritar, contato, chat, swipe, compartilhar) por modelo. **Não é a procura do mercado nem venda.** Buscas ainda não entram. Contagens só com ≥ `privacyMinUsers` (5) usuários distintos; abaixo disso nada é divulgado. "Usuários por anúncio" só aparece com oferta suficiente.
 - **Valores iniciais** dos parâmetros são conservadores e **sem validação estatística com dados reais**; ajuste em `/admin/market/settings`.
 
+### Radar de Mercado (oportunidades e alertas)
+- **Oportunidade ≠ negócio garantido.** "Abaixo da faixa" é a posição do preço **anunciado** frente ao P25 de anúncios observados do mesmo modelo e ano-modelo, exigindo margem mínima (`opportunityBelowBandPct`, padrão 3%) para não marcar ~25% de todo segmento. Só com amostra suficiente no segmento. Quilometragem, versão e conservação **não** estão refletidas; o aviso acompanha todo item.
+- **Preço muito abaixo do padrão** (além da cerca de Tukey) recebe aviso de cautela (erro de cadastro, condição diferente, anúncio incompleto). Preço baixo **não** é fraude e não é oportunidade confirmada.
+- Só aparecem anúncios de fontes **externas** com termos aprovados **e** uso `display`. Anúncios da própria plataforma nunca aparecem aqui (são de lojas da plataforma). Revogar a fonte remove tudo na hora.
+- **Quedas de preço:** queda do preço anunciado entre coletas, ≥ `relevantVariationPct`, dentro da janela; não indica venda nem urgência.
+- **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
+- Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
+
 ### IA
 
 Só sugere (resumo, intenção, objeções, próximos passos, respostas, classificação de lead, ranqueamento do feed). `autoSend: false`. Toda saída do provedor `rules` deriva dos dados recebidos.
