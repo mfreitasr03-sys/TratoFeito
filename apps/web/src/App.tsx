@@ -40,6 +40,7 @@ const Team = page(() => import('./pages/seller/Team'));
 const Reports = page(() => import('./pages/seller/Reports'));
 const Indicators = page(() => import('./pages/seller/Indicators'));
 const Radar = page(() => import('./pages/seller/Radar'));
+const Credits = page(() => import('./pages/seller/Credits'));
 const Billing = page(() => import('./pages/seller/Billing'));
 const StoreSettings = page(() => import('./pages/seller/Settings'));
 
@@ -52,6 +53,7 @@ const AdminPlans = page(() => import('./pages/admin/Plans'));
 const AdminSubscriptions = page(() => import('./pages/admin/Subscriptions'));
 const AdminReports = page(() => import('./pages/admin/Reports'));
 const AdminAudit = page(() => import('./pages/admin/Audit'));
+const AdminCredits = page(() => import('./pages/admin/Credits'));
 
 /** Exige login; guarda para onde o usuário queria ir. */
 function RequireAuth({ children }: { children?: ReactNode }) {
@@ -121,6 +123,7 @@ export function App() {
           <Route path="/lojista/equipe" element={<RequireEnv env="seller"><Team /></RequireEnv>} />
           <Route path="/lojista/relatorios" element={<RequireEnv env="seller"><Reports /></RequireEnv>} />
           <Route path="/lojista/radar" element={<RequireEnv env="seller"><Radar /></RequireEnv>} />
+          <Route path="/lojista/creditos" element={<RequireEnv env="seller"><Credits /></RequireEnv>} />
           <Route path="/lojista/indicadores" element={<RequireEnv env="seller"><Indicators /></RequireEnv>} />
           <Route path="/lojista/assinatura" element={<RequireEnv env="seller"><Billing /></RequireEnv>} />
           <Route path="/lojista/configuracoes" element={<RequireEnv env="seller"><StoreSettings /></RequireEnv>} />
@@ -136,6 +139,7 @@ export function App() {
           <Route path="/admin/planos" element={<AdminPlans />} />
           <Route path="/admin/assinaturas" element={<AdminSubscriptions />} />
           <Route path="/admin/denuncias" element={<AdminReports />} />
+          <Route path="/admin/creditos" element={<AdminCredits />} />
           <Route path="/admin/auditoria" element={<AdminAudit />} />
         </Route>
 

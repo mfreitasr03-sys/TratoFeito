@@ -5,6 +5,7 @@ import { pinoHttp } from 'pino-http';
 import { env, isProd } from './config/env.js';
 import { pool } from './db/pool.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { creditsRouter } from './modules/credits/credits.routes.js';
 import { marketAdminRouter } from './modules/market-radar/admin.routes.js';
 import { radarRouter } from './modules/market-radar/radar.routes.js';
 import { analyticsRouter } from './modules/analytics/analytics.routes.js';
@@ -84,6 +85,7 @@ export function createApp() {
   api.use(adminRouter);
   api.use(marketAdminRouter);
   api.use(radarRouter);
+  api.use(creditsRouter);
   app.use('/api', api);
 
   app.use(notFoundHandler);

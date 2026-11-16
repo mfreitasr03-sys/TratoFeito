@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Créditos, PR 3: política configurável)
+- Migration 009 (reversível): `credit_settings`, `credit_actions`, `credit_plan_grants`, `credit_wallets`, `credit_ledger`. Serviço `consume`/`withCredits`/`refund`/`addCredits`; concessão por período de assinatura (job `credits.monthly_grant`); API `/credits` e `/admin/credits/*`; telas "Créditos" (loja, em Mais) e "Créditos" (admin). **Modo inicial: ilimitado** (só registra o uso, sem cobrar nem bloquear); preços, concessões e modo são configuração. Smoke responsivo com 34 telas.
 ### Adicionado (Radar de Mercado, PR 4: oportunidades e alertas)
 - Migration 008 (reversível): `market_alert_rules`, `market_alerts`. API `/radar/opportunities`, `/radar/alert-rules`, `/radar/alerts`; job `market.alerts` (6 h); novos parâmetros admin (`opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`). Abas "Oportunidades" e "Alertas" no Radar (`?tab=` abre direto). Smoke responsivo com 32 telas. Créditos (PR 3) adiados.
 ### Adicionado (Radar de Mercado, PR 2: indicadores e telas)

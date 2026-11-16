@@ -58,6 +58,9 @@ Rotas `/radar` exigem login e vínculo com loja, mas devolvem somente agregados 
 
 Oportunidades e alertas: regras e alertas têm `store_id` e toda consulta/alteração filtra pela loja do contexto (outra loja recebe 404; testado). Escrita de regras exige gerente/proprietário e é auditada (`market.alert_rule_*`). Oportunidades não expõem loja, vendedor, id externo nem contato, e só usam fontes com uso `display` aprovado. O `payload` dos alertas contém apenas agregados.
 
+## Créditos
+Somente o admin da plataforma altera política, custos, concessões e saldo (todas as ações auditadas); a loja só **lê** a própria carteira (isolada por `store_id`; não-membro recebe 403). Saldo e extrato mudam apenas dentro de transação com bloqueio da linha da carteira, com chave de idempotência e restrições no banco (saldo ≥ 0, um estorno por débito). O extrato não é editável.
+
 ## Confirmação de e-mail
 Token de 256 bits, só o hash no banco, 48 h, uso único, novo envio invalida o anterior, intervalo mínimo de 60 s e rate limit. O link só vale para o e-mail para o qual foi emitido. Redefinir a senha pelo link do e-mail também marca o e-mail como verificado. O cadastro nunca falha por erro de envio. `REQUIRE_VERIFIED_EMAIL=true` (padrão `false`) bloqueia criação de loja e pedido de contato; ao ativar, contas antigas ficam não verificadas e precisarão confirmar.
 

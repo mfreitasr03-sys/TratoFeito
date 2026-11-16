@@ -15,6 +15,7 @@ const sellerMore: NavItem[] = [
   { to: '/lojista/equipe', label: 'Equipe', icon: 'users' },
   { to: '/lojista/relatorios', label: 'Relatórios', icon: 'file' },
   { to: '/lojista/radar', label: 'Radar de Mercado', icon: 'search' },
+  { to: '/lojista/creditos', label: 'Créditos', icon: 'tag' },
   { to: '/lojista/indicadores', label: 'Indicadores', icon: 'trend' },
   { to: '/lojista/assinatura', label: 'Assinatura', icon: 'card' },
   { to: '/lojista/configuracoes', label: 'Configurações', icon: 'settings' },
