@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 5: análise aprofundada e exportação)
+- Migration 010 (reversível): `market_analyses`. API `/radar/analyses` (criar, listar, abrir) e exportação CSV; primeiro consumo real de créditos (`radar.deep_analysis`, `radar.export`), sem cobrar quando falta amostra. Aba "Análises" no Radar; smoke com 35 telas. Filtro de elegibilidade do Radar extraído para uma função única.
 ### Adicionado (Créditos, PR 3: política configurável)
 - Migration 009 (reversível): `credit_settings`, `credit_actions`, `credit_plan_grants`, `credit_wallets`, `credit_ledger`. Serviço `consume`/`withCredits`/`refund`/`addCredits`; concessão por período de assinatura (job `credits.monthly_grant`); API `/credits` e `/admin/credits/*`; telas "Créditos" (loja, em Mais) e "Créditos" (admin). **Modo inicial: ilimitado** (só registra o uso, sem cobrar nem bloquear); preços, concessões e modo são configuração. Smoke responsivo com 34 telas.
 ### Adicionado (Radar de Mercado, PR 4: oportunidades e alertas)

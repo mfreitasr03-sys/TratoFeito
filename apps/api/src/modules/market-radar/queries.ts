@@ -30,7 +30,8 @@ const GROUP_COLS: Record<GroupBy, string[]> = {
  *  - valores extremos removidos por cercas de Tukey quando a amostra permite (o n devolvido já é o amostra usada).
  * Não lê nem devolve nada de loja, vendedor ou comprador.
  */
-export async function segmentStats(group: GroupBy, f: SegmentFilters, s: MarketSettings, db?: Queryable): Promise<SegmentRow[]> {
+/** Critérios de elegibilidade (fonte autorizada p/ agregação, anúncio observado) + filtros. Fonte única das regras: toda estatística do Radar parte daqui. */
+export function eligibleFilter(f: SegmentFilters): { where: string[]; p: unknown[] } {
   const where: string[] = [`l.observed_status = 'observed'`, `s.terms_status = 'approved'`, `(s.allowed_uses->>'aggregate')::boolean IS TRUE`];
   const p: unknown[] = [];
   const add = (cond: string, v: unknown) => { p.push(v); where.push(cond.replace('?', `$${p.length}`)); };
@@ -44,6 +45,23 @@ export async function segmentStats(group: GroupBy, f: SegmentFilters, s: MarketS
   if (f.state) add('l.state = ?', f.state);
   if (f.mileageMin != null) add('l.mileage >= ?', f.mileageMin);
   if (f.mileageMax != null) add('l.mileage <= ?', f.mileageMax);
+  return { where, p };
+}
+
+export interface EligibleListing { price_cents: number; mileage: number; state: string | null; model_year: number; first_seen_at: Date; last_seen_at: Date; source_id: string }
+/** Anúncios elegíveis (um por grupo de duplicados), SEM remoção de extremos, para análises que precisam do conjunto (histograma, faixas de km). Sem dado de loja. */
+export async function eligibleListings(f: SegmentFilters, limit = 20_000): Promise<EligibleListing[]> {
+  const { where, p } = eligibleFilter(f);
+  p.push(limit);
+  const rows = await query<any>(
+    `SELECT DISTINCT ON (COALESCE(l.duplicate_group_id, l.id)) l.price_cents, l.mileage, l.state, l.model_year, l.first_seen_at, l.last_seen_at, l.source_id
+       FROM market_listings l JOIN market_sources s ON s.id = l.source_id WHERE ${where.join(' AND ')}
+      ORDER BY COALESCE(l.duplicate_group_id, l.id), l.last_seen_at DESC LIMIT $${p.length}`, p);
+  return rows.map((r) => ({ ...r, price_cents: Number(r.price_cents), mileage: Number(r.mileage) }));
+}
+
+export async function segmentStats(group: GroupBy, f: SegmentFilters, s: MarketSettings, db?: Queryable): Promise<SegmentRow[]> {
+  const { where, p } = eligibleFilter(f);
   if (group === 'model_region') where.push('l.state IS NOT NULL');
   p.push(s.outlierMinN, s.outlierFence);
   const minN = `$${p.length - 1}`; const fence = `$${p.length}`;

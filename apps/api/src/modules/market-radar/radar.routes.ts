@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate, requireStore } from '../../shared/auth.js';
 import { ah, parse } from '../../shared/http.js';
 import * as alerts from './alerts.service.js';
+import * as analysis from './analysis.service.js';
 import * as opps from './opportunities.service.js';
 import * as svc from './radar.service.js';
 
@@ -37,3 +38,20 @@ radarRouter.delete('/radar/alert-rules/:id', requireStore('manager'), ah(async (
 radarRouter.get('/radar/alerts', ah(async (req, res) => { res.json(await alerts.listAlerts(req.store!.id, parse(alerts.alertsQuerySchema, req.query))); }));
 radarRouter.post('/radar/alerts/read-all', ah(async (req, res) => { await alerts.markAllRead(req.store!.id); res.status(204).end(); }));
 radarRouter.post('/radar/alerts/:id/read', ah(async (req, res) => { await alerts.markRead(req.store!.id, String(req.params.id)); res.status(204).end(); }));
+
+// Análises aprofundadas: consomem créditos (modo atual definido pelo admin; hoje só registra). Reabrir é grátis.
+radarRouter.post('/radar/analyses', ah(async (req, res) => {
+  // a chave pode vir no cabeçalho Idempotency-Key ou no corpo (`idempotencyKey`); o cliente web usa o corpo
+  const raw = req.header('Idempotency-Key') ?? (typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined);
+  const key = raw === undefined ? undefined : parse(analysis.idempotencyKeySchema, raw);
+  const out = await analysis.createAnalysis(req.store!.id, req.user!.id, parse(analysis.analysisSchema, req.body), key);
+  res.status(out.replayed ? 200 : 201).json(out);
+}));
+radarRouter.get('/radar/analyses', ah(async (req, res) => { res.json(await analysis.listAnalyses(req.store!.id)); }));
+radarRouter.get('/radar/analyses/:id', ah(async (req, res) => { res.json(await analysis.getAnalysis(req.store!.id, String(req.params.id))); }));
+radarRouter.get('/radar/analyses/:id/export', ah(async (req, res) => {
+  parse(z.object({ format: z.literal('csv').default('csv') }), req.query);
+  const { csv, filename } = await analysis.exportAnalysis(req.store!.id, req.user!.id, String(req.params.id));
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="${filename}"`); res.setHeader('Cache-Control', 'no-store');
+  res.send(csv);
+}));

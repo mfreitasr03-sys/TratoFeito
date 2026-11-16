@@ -79,6 +79,14 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
 - Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
 
+### Radar de Mercado (análise aprofundada e exportação)
+- **Análise** = relatório de UM modelo (opcionalmente UF e ano-modelo), gerado a pedido e **salvo como retrato**: reabrir não cobra e não muda os números. Cada pedido novo é uma nova análise.
+- **Sem amostra suficiente, não há análise nem cobrança** (422 com a contagem e o mínimo). O crédito só é consumido após essa verificação; se a geração falhar depois, a cobrança é estornada.
+- **Cobrança só por pedido novo e uma vez por chave de idempotência** (duplo clique, retry ou recarregar não cobra de novo). **Exportação:** cobra uma única vez por análise; novo download é grátis.
+- Conteúdo: faixa de preço, ano-modelo, região, quilometragem (só com amostra por faixa), distribuição, evolução (apenas retratos reais), variação, interesse na plataforma (k-anonimato), oportunidades (contagem), conclusões e **limitações explícitas**. Preço anunciado ≠ negociado; **permanência observada ≠ tempo de venda**; anúncio que some ≠ venda; preço baixo ≠ fraude.
+- Tudo agregado: nenhuma loja, vendedor, comprador ou identificador de anúncio entra no resultado ou no CSV.
+- Modo atual dos créditos: ilimitado (só registra o uso). Radar geral, oportunidades e alertas continuam gratuitos.
+
 ### Créditos (política)
 - **Nenhum preço, limite ou modo no código.** Tudo vem de `credit_settings`, `credit_actions` e `credit_plan_grants`, editáveis pelo admin da plataforma (auditado). O código só define o catálogo de ações (código + rótulo): hoje `radar.deep_analysis` e `radar.export`.
 - **Modo `unlimited` (padrão, fase de validação):** o uso nunca é cobrado nem bloqueado; cada uso grava um lançamento `metered` (valor 0) com o custo que teria (`would_cost`). O relatório `/admin/credits/usage` mostra o consumo real (usos, lojas, mediana/P90 por loja) para calibrar custos e concessões antes de cobrar.

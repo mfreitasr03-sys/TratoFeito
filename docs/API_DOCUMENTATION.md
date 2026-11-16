@@ -167,6 +167,15 @@ Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâ
 
 Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`.
 
+### Análises aprofundadas e exportação (PR 5) — usam créditos conforme a política vigente
+| Método | Rota | Descrição |
+|---|---|---|
+| POST | `/radar/analyses` | `{category, brandKey, modelKey, state?, modelYear?, idempotencyKey?}` (ou cabeçalho `Idempotency-Key`, 8–120 caracteres). Consome `radar.deep_analysis` **só se houver amostra suficiente**; sem amostra: **422 `insufficient_data`** e nenhum crédito usado. 201 com `{id, title, region, result, credits{mode,charged,wouldCost,balance,replayed}}`; repetir a mesma chave devolve 200 `replayed` sem nova cobrança. Sem saldo (modo cobrado): 402 `insufficient_credits`; ação desativada: 403 |
+| GET | `/radar/analyses` · `/radar/analyses/:id` | Lista (sem `result`) e abre uma análise salva. **Grátis**; o retrato não muda. Outra loja = 404 |
+| GET | `/radar/analyses/:id/export?format=csv` | CSV (UTF-8 com BOM, separador `;`, valores em reais com vírgula). Consome `radar.export` **uma vez por análise**; baixar de novo é grátis. Células neutralizadas contra injeção de fórmula |
+
+`result` (schemaVersion 1): `scope`, `headline` (indicador completo: faixa, amostra, fontes, período, confiabilidade), `findings[]`, `limitations[]`, `distribution` (histograma), `byModelYear[]`, `byRegion[]`, `byMileage[]` (mediana só com amostra suficiente por faixa), `permanence`, `trend` (retratos reais dos últimos 90 dias), `variation`, `demand`, `opportunities`.
+
 ## Créditos (`/credits`, `/admin/credits`)
 Política configurável; **hoje em modo `unlimited`** (validação): ninguém é cobrado nem bloqueado e cada uso é só registrado.
 | Método | Rota | Quem | Descrição |
