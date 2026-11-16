@@ -1,4 +1,5 @@
 import { pool } from './db/pool.js';
+import { registerCreditHandlers, registerCreditSchedules } from './modules/credits/jobs.js';
 import { registerMarketHandlers, registerMarketSchedules } from './modules/market-radar/jobs.js';
 import { registerCoreHandlers, registerCoreSchedules } from './shared/job-handlers.js';
 import { startWorker } from './shared/jobs.js';
@@ -10,6 +11,8 @@ async function main() {
   await registerCoreSchedules();
   registerMarketHandlers();
   await registerMarketSchedules();
+  registerCreditHandlers();
+  await registerCreditSchedules();
   const w = startWorker();
   logger.info('worker iniciado');
   const stop = async (sig: string) => {

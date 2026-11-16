@@ -167,6 +167,20 @@ Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâ
 
 Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`.
 
+## Créditos (`/credits`, `/admin/credits`)
+Política configurável; **hoje em modo `unlimited`** (validação): ninguém é cobrado nem bloqueado e cada uso é só registrado.
+| Método | Rota | Quem | Descrição |
+|---|---|---|---|
+| GET | `/credits` | membro da loja (`X-Store-Id`) | `{mode, unlimited, balance, monthlyGrant{credits,plan}, actions[{code,label,cost,enabled}], usageThisMonth[], ledger[], note}`. Não existe rota para a loja creditar/debitar a si mesma |
+| GET / PATCH | `/admin/credits/policy` | admin da plataforma | `{mode: unlimited\|enforced, monthlyGrant}` (parcial); responde política, padrões e ações; auditado (`credits.policy_updated`) |
+| PUT | `/admin/credits/actions/:code` | admin | `{cost?, enabled?}`; 404 ação desconhecida; auditado |
+| GET / PUT / DELETE | `/admin/credits/plan-grants[/:planId]` | admin | Créditos por período de assinatura por plano (DELETE volta ao padrão) |
+| POST | `/admin/credits/adjust` | admin | `{storeId, amount (±), reason (obrigatório), idempotencyKey?}`; 409 se deixaria o saldo negativo; auditado |
+| GET | `/admin/credits/usage?month=YYYY-MM` | admin | Consumo por ação (usos, lojas, usuários, custo de referência, cobrado) e distribuição de usos por loja |
+| POST | `/admin/credits/run-grants` | admin | Executa agora a concessão por período (idempotente) |
+
+Uso interno (para as rotas das próximas fases): `consume`, `withCredits` (estorna se a ação falhar), `refund`, `addCredits`. Recusa por falta de saldo: **402** com `code: "insufficient_credits"` e `details {balance, cost, action}`.
+
 ## Assinatura (`/plans`, `/billing`)
 
 | Método | Rota | Acesso | Descrição |

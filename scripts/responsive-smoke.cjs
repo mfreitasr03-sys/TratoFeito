@@ -8,8 +8,8 @@
 const { chromium } = require('playwright');
 const BASE = process.argv[2] || 'http://localhost:5173';
 const WIDTHS = [375, 390, 414, 768, 1280, 1440, 1920];
-const SELLER = ['/lojista', '/lojista/estoque', '/lojista/leads', '/lojista/pipeline', '/lojista/conversas', '/lojista/mais', '/lojista/equipe', '/lojista/relatorios', '/lojista/indicadores', '/lojista/radar', '/lojista/radar?tab=opportunities', '/lojista/radar?tab=alerts', '/lojista/assinatura', '/lojista/configuracoes'];
-const ADMIN = ['/admin', '/admin/usuarios', '/admin/lojas', '/admin/anuncios', '/admin/planos', '/admin/assinaturas', '/admin/denuncias', '/admin/auditoria'];
+const SELLER = ['/lojista', '/lojista/estoque', '/lojista/leads', '/lojista/pipeline', '/lojista/conversas', '/lojista/mais', '/lojista/equipe', '/lojista/relatorios', '/lojista/indicadores', '/lojista/radar', '/lojista/creditos', '/lojista/radar?tab=opportunities', '/lojista/radar?tab=alerts', '/lojista/assinatura', '/lojista/configuracoes'];
+const ADMIN = ['/admin', '/admin/usuarios', '/admin/lojas', '/admin/anuncios', '/admin/planos', '/admin/assinaturas', '/admin/denuncias', '/admin/creditos', '/admin/auditoria'];
 const PUBLIC = ['/entrar', '/cadastro', '/esqueci-senha', '/redefinir-senha?token=teste'];
 const BUYER = ['/', '/explorar', '/descobrir', '/favoritos', '/conversas', '/perfil'];
 

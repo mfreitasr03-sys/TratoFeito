@@ -79,6 +79,16 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
 - Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
 
+### Créditos (política)
+- **Nenhum preço, limite ou modo no código.** Tudo vem de `credit_settings`, `credit_actions` e `credit_plan_grants`, editáveis pelo admin da plataforma (auditado). O código só define o catálogo de ações (código + rótulo): hoje `radar.deep_analysis` e `radar.export`.
+- **Modo `unlimited` (padrão, fase de validação):** o uso nunca é cobrado nem bloqueado; cada uso grava um lançamento `metered` (valor 0) com o custo que teria (`would_cost`). O relatório `/admin/credits/usage` mostra o consumo real (usos, lojas, mediana/P90 por loja) para calibrar custos e concessões antes de cobrar.
+- **Modo `enforced`:** a ação debita o saldo; sem saldo = 402 `insufficient_credits`. Ação com custo 0 só registra. Ação **desabilitada** é recusada (403) em qualquer modo.
+- **Troca de modo ou de valores = só configuração**, sem deploy nem migration. Trocar para `enforced` pede confirmação na tela e fica na auditoria.
+- **Integridade:** saldo nunca negativo; débito/estorno/ajuste sob bloqueio da carteira (sem corrida); idempotência por chave (repetir não cobra de novo); estorno único por débito; `withCredits` estorna se a ação falha; extrato nunca é alterado, só acrescido.
+- **Concessão por período de assinatura:** créditos do plano (ou concessão padrão da política) uma vez por período de assinatura **ativa ou em teste**; renovação concede de novo; reexecução não duplica (chave `monthly:<assinatura>:<início do período>`). Assinatura cancelada ou em atraso não concede. Padrão atual: 0 (sem concessão).
+- **Independente de créditos de fornecedor** e **não cobra o Radar geral** (visão geral, comparativo, regiões, oportunidades, alertas seguem gratuitos).
+- **Pendente de decisão comercial** (não existe no código por design): preços por ação, concessão por plano, expiração/rollover de saldo, venda de créditos avulsos.
+
 ### IA
 
 Só sugere (resumo, intenção, objeções, próximos passos, respostas, classificação de lead, ranqueamento do feed). `autoSend: false`. Toda saída do provedor `rules` deriva dos dados recebidos.

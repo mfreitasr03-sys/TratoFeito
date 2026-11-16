@@ -4,17 +4,19 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 83 testes em 11 arquivos | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 94 testes em 12 arquivos | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
-| Responsividade | Playwright (script) | 32 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
+| Responsividade | Playwright (script) | 34 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 
 Stripe (`tests/stripe-billing.test.ts`): gateway **simulado** (herda `StripeGateway`) com assinaturas de webhook reais; cobre assinatura inválida/adulterada, idempotência, evento fora de ordem, cancelamento final, faturas, falha→em atraso→recuperação, vínculo de Price validado, permissões. **Não** chama o Stripe de verdade.
 
 Radar de Mercado (`tests/market-radar.test.ts`, anúncios **sintéticos** só nos testes): quantis/Tukey/confiabilidade (puros) e **SQL = referência em JS**; elegibilidade de fontes e dedup; amostra insuficiente sem preço; regra de fonte única; filtro por UF; comparativo e posição; variação só com histórico e fonte ainda autorizada; retrato idempotente; interesse com k-anonimato; resposta sem dado de loja; parâmetros admin e auditoria.
+
+Créditos (`tests/credits.test.ts`): modo ilimitado registra sem cobrar; relatório de consumo; permissões e validação do admin, auditoria; loja sem rota para se creditar; modo cobrado (402, débito, idempotência, corrida com 5 usos simultâneos, estorno único, `withCredits`, custo 0, ação desabilitada); volta ao ilimitado só por configuração; ajuste manual (motivo, idempotência, nunca negativo); isolamento entre lojas; concessão por período (plano, padrão, renovação, reexecução, cancelada/atraso/zero).
 
 Oportunidades e alertas (`tests/market-opportunities.test.ts`, dados sintéticos só nos testes): abaixo da faixa com margem e cautela, sem dado de loja; amostra insuficiente, fonte interna e fonte sem `display` nunca aparecem; quedas relevantes dentro da janela; RBAC e duplicidade das regras; isolamento entre lojas; avaliação idempotente, notificação, regra pausada; variação só com histórico real; interesse com k-anonimato; relação interesse/oferta.
 
