@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (armazenamento S3)
+- `STORAGE_DRIVER=s3` (S3/R2/MinIO + CDN) ao lado do driver local; validação de variáveis no boot; sem migration. Local continua padrão.
 ### Adicionado (confirmação de e-mail)
 - Link de confirmação no cadastro, reenvio, aviso no perfil e `REQUIRE_VERIFIED_EMAIL` opcional (migration 004, aditiva). Login e sessões inalterados.
 ### Adicionado

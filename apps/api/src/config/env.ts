@@ -17,8 +17,16 @@ const schema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa ter pelo menos 32 caracteres'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
-  STORAGE_DRIVER: z.enum(['local']).default('local'),
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./storage'),
+  // Driver s3: serve AWS S3, Cloudflare R2, MinIO etc. (qualquer API compatível com S3).
+  S3_BUCKET: z.string().optional(),
+  S3_REGION: z.string().default('auto'),
+  S3_ENDPOINT: z.string().optional(),                 // vazio = AWS S3
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
+  S3_PUBLIC_URL: z.string().optional(),               // base pública/CDN das imagens, ex.: https://cdn.tratofeito.com.br
+  S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   PUBLIC_API_URL: z.string().default('http://localhost:4000'),
   AI_PROVIDER: z.string().default('rules'),
   // E-mail transacional. log = só imprime no log (dev); memory = caixa em memória (testes); smtp = envio real.
@@ -46,6 +54,12 @@ if (parsed.data.NODE_ENV === 'production' && (parsed.data.MAIL_DRIVER !== 'smtp'
   // Em produção, sem e-mail real a recuperação de senha não funcionaria — falha rápido em vez de silenciar.
   console.error('Em produção é obrigatório MAIL_DRIVER=smtp e SMTP_URL (recuperação de senha por e-mail).');
   process.exit(1);
+}
+
+if (parsed.data.STORAGE_DRIVER === 's3') {
+  const d = parsed.data;
+  const missing = (['S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_PUBLIC_URL'] as const).filter((k) => !d[k]);
+  if (missing.length) { console.error(`STORAGE_DRIVER=s3 exige: ${missing.join(', ')}`); process.exit(1); }
 }
 
 export const env = parsed.data;
