@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (confirmação de e-mail)
+- Link de confirmação no cadastro, reenvio, aviso no perfil e `REQUIRE_VERIFIED_EMAIL` opcional (migration 004, aditiva). Login e sessões inalterados.
 ### Adicionado
 - Pagamentos com Stripe: Checkout (assinatura), Customer Portal e webhooks (migration 003). Planos ganham `stripePriceId` validado contra o Stripe. Cancelamento de renovação propaga ao Stripe. Telas de Assinatura e Admin > Planos atualizadas.
 ### Alterado
