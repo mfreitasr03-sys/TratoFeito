@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 2: indicadores e telas)
+- Migration 007 (reversível): `market_settings`, `market_aggregates`, índice em `interest_events`. API `/radar/*` (visão geral, catálogo, comparativo, regiões) e `/admin/market/settings|aggregate`; job diário de retrato. Telas `/lojista/radar` (em "Mais") com fonte, período, região e confiabilidade em todo indicador. Smoke de responsividade passa a cobrir 30 telas.
 ### Adicionado (Radar de Mercado, PR 1: camada de dados)
 - Migration 006 (reversível): fontes com trava de termos, catálogo/apelidos, coletas, anúncios observados e histórico append-only. Pipeline de coleta com normalização, deduplicação provável, proteção contra remoção falsa, fonte interna, rotas admin `/admin/market/*` e agendamento no worker. Sem telas nem rotas para lojistas.
 ### Adicionado (fundação do Radar de Mercado, PR 0)

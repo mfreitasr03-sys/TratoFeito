@@ -37,6 +37,9 @@ Azul-marinho = base; branco = superfícies e elementos; vermelho e verde = ident
 
 Alvos de toque ≥ 44 px (botões) e foco visível (`:focus-visible` 3 px).
 
+## Indicadores de mercado (`components/Indicator.tsx`)
+Todo número do Radar usa `PriceBand` (faixa P25–P75, mediana e marcador do preço informado), `IndicatorMeta` (confiabilidade, **fonte, período, região e amostra** sempre visíveis), `Variation` e `Demand`. Amostra insuficiente vira um bloco tracejado com a barra "X de N anúncios necessários": nunca um número estimado.
+
 ## Dois ambientes, uma identidade
 
 | | Comprador | Lojista | Admin |

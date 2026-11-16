@@ -142,6 +142,19 @@ Só aparecem veículos `published`/`reserved` de lojas `active`.
 
 `GET /me` e as respostas de login/cadastro incluem `user.emailVerified`. Com `REQUIRE_VERIFIED_EMAIL=true`, `POST /stores` e `POST /market/vehicles/:id/contact` respondem **403** a e-mail não confirmado.
 
+## Radar de Mercado (`/radar`) — `loja:seller`; gratuito (nenhum crédito é cobrado por visualização)
+Enviar `X-Store-Id`. Só indicadores **agregados**: nenhuma resposta traz loja, vendedor ou comprador. Todo indicador segue o mesmo contrato: `sample {n, observed, excludedOutliers, minRequired}`, `price {medianCents,p25Cents,p75Cents,minCents,maxCents}` (**`null` com amostra insuficiente**), `sources[]`, `period {from,to}`, `region`, `confidence {level: high|medium|low|insufficient, score, reasons[]}` e `message` quando insuficiente. `n` = amostra usada no cálculo; `observed` = anúncios observados (inclui valores extremos excluídos).
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/radar/overview?category=&state=&limit=` | Totais e destaques por modelo (volume, faixa, `variation`, `demand`); `insufficientData` quando nenhum modelo atinge a amostra mínima |
+| GET | `/radar/catalog?category=` | Marcas/modelos com anúncios observados (alimenta os seletores) |
+| GET | `/radar/compare?category=&brandKey=&modelKey=` + `modelYear, versionKey, fuel, transmission, state, mileageMin, mileageMax, price` | Faixa do recorte, quebra por ano-modelo e, com `price` (centavos), a posição do preço informado (`below_band`/`within_band`/`above_band`); 404 se o modelo não existe no catálogo; `position` é `null` sem faixa |
+| GET | `/radar/regions?category=&brandKey=&modelKey=` | Indicador nacional e por UF |
+
+`variation`: `{available, pct, fromCents, toCents, windowDays, relevant, baselineDate}` ou `{available:false, reason}`. `demand`: `{available, users, strongUsers, previousUsers, changePct, usersPerListing, label}` ou `{available:false, reason}` (contagens só com ≥ `privacyMinUsers` usuários distintos).
+
+Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâmetros, validados e auditados) · `POST /admin/market/aggregate` (202; força o retrato diário).
+
 ## Assinatura (`/plans`, `/billing`)
 
 | Método | Rota | Acesso | Descrição |

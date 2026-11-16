@@ -7,6 +7,7 @@ import { useSession } from '../../lib/session';
 const links: { to: string; label: string; icon: IconName; min?: 'manager' }[] = [
   { to: '/lojista/equipe', label: 'Equipe', icon: 'users' },
   { to: '/lojista/relatorios', label: 'Relatórios', icon: 'file' },
+  { to: '/lojista/radar', label: 'Radar de Mercado', icon: 'search' },
   { to: '/lojista/indicadores', label: 'Indicadores', icon: 'trend' },
   { to: '/lojista/assinatura', label: 'Assinatura', icon: 'card', min: 'manager' },
   { to: '/lojista/configuracoes', label: 'Configurações', icon: 'settings' },

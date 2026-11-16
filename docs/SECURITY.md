@@ -53,6 +53,9 @@ Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; n
 ## Radar de Mercado (coleta)
 Fonte externa só roda com termos aprovados por administrador da plataforma (referência do contrato, quem aprovou e quando ficam registrados; toda alteração e tentativa bloqueada vai para `audit_events`). A trava é reaplicada na execução do job. Não se armazenam telefone, nome de vendedor, loja nem fotos de terceiros. Credenciais de fornecedores ficarão só em variáveis de ambiente do backend. Rotas de mercado são exclusivas do admin da plataforma; as tabelas `market_*` não têm `store_id`, e a fonte interna não carrega a identidade da loja.
 
+## Radar de Mercado (indicadores)
+Rotas `/radar` exigem login e vínculo com loja, mas devolvem somente agregados de mercado: sem `store_id`, vendedor, comprador ou contato (coberto por teste). O interesse de usuários é agregado com k-anonimato (`privacyMinUsers`, padrão 5): abaixo do limite, nem a contagem é divulgada. Parâmetros só mudam por admin da plataforma, com auditoria.
+
 ## Confirmação de e-mail
 Token de 256 bits, só o hash no banco, 48 h, uso único, novo envio invalida o anterior, intervalo mínimo de 60 s e rate limit. O link só vale para o e-mail para o qual foi emitido. Redefinir a senha pelo link do e-mail também marca o e-mail como verificado. O cadastro nunca falha por erro de envio. `REQUIRE_VERIFIED_EMAIL=true` (padrão `false`) bloqueia criação de loja e pedido de contato; ao ativar, contas antigas ficam não verificadas e precisarão confirmar.
 
