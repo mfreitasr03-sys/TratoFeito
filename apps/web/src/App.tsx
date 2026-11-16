@@ -13,6 +13,7 @@ const Login = page(() => import('./pages/Login'));
 const Register = page(() => import('./pages/Register'));
 const ForgotPassword = page(() => import('./pages/ForgotPassword'));
 const ResetPassword = page(() => import('./pages/ResetPassword'));
+const ConfirmEmail = page(() => import('./pages/ConfirmEmail'));
 const Notifications = page(() => import('./pages/Notifications'));
 
 // Comprador (B2C)
@@ -84,6 +85,7 @@ export function App() {
         <Route path="/cadastro" element={<Register />} />
         <Route path="/esqueci-senha" element={<ForgotPassword />} />
         <Route path="/redefinir-senha" element={<ResetPassword />} />
+        <Route path="/confirmar-email" element={<ConfirmEmail />} />
 
         {/* Comprador: navegação pública; ações exigem login dentro das telas */}
         <Route element={<BuyerLayout />}>

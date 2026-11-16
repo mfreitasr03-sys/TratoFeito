@@ -1,3 +1,4 @@
+import { markVerified, sendVerification } from './verification.service.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { z } from 'zod';
@@ -45,6 +46,7 @@ export const publicUser = (u: any) => ({
   city: u.city,
   state: u.state,
   isPlatformAdmin: u.is_platform_admin,
+  emailVerified: Boolean(u.email_verified_at),
 });
 
 export async function register(input: z.infer<typeof registerSchema>, meta: { ip?: string; userAgent?: string }) {
@@ -62,6 +64,8 @@ export async function register(input: z.infer<typeof registerSchema>, meta: { ip
     await audit({ actorId: u.id, action: 'user.register', entityType: 'user', entityId: u.id, ip: meta.ip }, db);
     return u;
   });
+  // Envio fora da transação e sem bloquear o cadastro: falha de e-mail não impede a conta de existir.
+  await sendVerification(user.id);
   return { user: publicUser(user), ...(await issueSession(user.id, meta)) };
 }
 
@@ -154,6 +158,7 @@ export async function resetPassword(token: string, password: string, meta: { ip?
     if (!r) throw badRequest('Link inválido ou expirado. Peça uma nova redefinição de senha.');
     await query('UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1', [r.user_id, hash], db);
     await query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [r.user_id], db);
+    await markVerified(r.user_id, db);
     await audit({ actorId: r.user_id, action: 'user.password_reset', ip: meta.ip }, db);
     return r.user_id as string;
   });

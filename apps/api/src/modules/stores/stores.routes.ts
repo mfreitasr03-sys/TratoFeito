@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate, requireStore } from '../../shared/auth.js';
 import { ah, clientIp, parse } from '../../shared/http.js';
+import { requireVerifiedEmail } from '../auth/verification.service.js';
 import * as svc from './stores.service.js';
 
 export const storesRouter = Router();
@@ -10,7 +11,7 @@ export const storesRouter = Router();
 storesRouter.use(['/stores', '/invitations'], authenticate);
 
 // Criar empresa + primeira loja (o usuário vira proprietário — ganha o ambiente Lojista na mesma conta).
-storesRouter.post('/stores', ah(async (req, res) => {
+storesRouter.post('/stores', requireVerifiedEmail, ah(async (req, res) => {
   const out = await svc.createCompanyAndStore(req.user!.id, parse(svc.createStoreSchema, req.body), clientIp(req));
   res.status(201).json(out);
 }));

@@ -34,7 +34,7 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 | Item | Risco | Ação sugerida |
 |---|---|---|
 | Tokens em `localStorage` | Exposição em caso de XSS | Cookies `HttpOnly` + CSRF (decisão pendente) |
-| Sem verificação de e-mail no cadastro | Contas com e-mail de terceiros | Link de confirmação reaproveitando o `mailer` |
+| Verificação de e-mail só informativa por padrão | Contas com e-mail de terceiros seguem usáveis | Ativar `REQUIRE_VERIFIED_EMAIL=true` em produção após avisar usuários existentes |
 | Armazenamento local de imagens | Não escala horizontalmente | Driver S3 + CDN |
 | Hub SSE e tickets em memória | Uma única instância da API | Redis pub/sub |
 | Sem camada de repositórios | SQL dentro dos services | Extrair se o domínio crescer |

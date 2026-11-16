@@ -101,6 +101,14 @@ export default function Profile() {
       a.download = 'meus-dados-trato-feito.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     } catch (e) { toast(errMsg(e), 'error'); }
   };
+  const resend = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ result: string }>('/auth/resend-verification', { method: 'POST' });
+      toast(r.result === 'already_verified' ? 'Seu e-mail já está confirmado' : 'Link enviado. Verifique sua caixa de entrada.', 'success');
+      if (r.result === 'already_verified') await reload();
+    } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
+  };
   const remove = async () => {
     setBusy(true);
     try { await api('/me', { method: 'DELETE' }); await logout(); toast('Conta excluída', 'success'); nav('/'); }
@@ -109,6 +117,11 @@ export default function Profile() {
 
   return (
     <div className="col">
+      {me.user.emailVerified === false && (
+        <div className="alert info" role="note">
+          <b>Confirme seu e-mail.</b> Enviamos um link para {me.user.email}.{' '}
+          <button className="link-btn" disabled={busy} onClick={resend}>Reenviar link</button>
+        </div>)}
       <section className="card profile-head">
         <Avatar name={me.user.name} src={me.user.avatarUrl} size="lg" />
         <div className="grow" style={{ minWidth: 0 }}>

@@ -15,6 +15,7 @@ describe('recuperação de senha', () => {
 
   it('responde igual para e-mail existente e inexistente (não vaza contas) e só envia para conta real', async () => {
     const s = await register();
+    outbox.length = 0; // descarta o e-mail de confirmação do cadastro
     const known = await api().post('/api/auth/forgot-password').send({ email: s.email });
     const ghost = await api().post('/api/auth/forgot-password').send({ email: 'ninguem@nao-existe.dev' });
     expect(known.status).toBe(202);

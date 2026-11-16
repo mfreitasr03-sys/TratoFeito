@@ -26,6 +26,8 @@ const schema = z.object({
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().default('Trato Feito <nao-responda@tratofeito.com.br>'),
   WEB_URL: z.string().default('http://localhost:5173'),
+  // Quando true, criar loja e pedir contato exigem e-mail confirmado. Padrão false (o aviso aparece, nada é bloqueado).
+  REQUIRE_VERIFIED_EMAIL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   // Pagamentos (Stripe). Sem chaves, a plataforma opera no modo manual (somente dev/homologação).
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),

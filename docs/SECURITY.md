@@ -50,6 +50,9 @@ Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; n
 - Minimização: o e-mail do usuário não é exposto a lojas fora de lead/seguidor autorizado.
 - Pendentes: política de retenção (expurgo de `interest_events`, `audit_events`), canal formal de DPO, registro granular de consentimentos, Termos/Política de Privacidade publicados.
 
+## Confirmação de e-mail
+Token de 256 bits, só o hash no banco, 48 h, uso único, novo envio invalida o anterior, intervalo mínimo de 60 s e rate limit. O link só vale para o e-mail para o qual foi emitido. Redefinir a senha pelo link do e-mail também marca o e-mail como verificado. O cadastro nunca falha por erro de envio. `REQUIRE_VERIFIED_EMAIL=true` (padrão `false`) bloqueia criação de loja e pedido de contato; ao ativar, contas antigas ficam não verificadas e precisarão confirmar.
+
 ## Pagamentos (Stripe)
 - Dados de cartão **nunca** tocam a plataforma: Checkout e Portal são hospedados pelo Stripe.
 - O webhook é a fonte da verdade da assinatura: assinatura verificada sobre o corpo bruto; inválida → 400 sem tocar no banco. Idempotente por `stripe_events.id`; eventos antigos não sobrescrevem estado mais novo; assinatura cancelada é estado final.

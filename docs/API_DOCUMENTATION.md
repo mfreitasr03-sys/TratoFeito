@@ -35,6 +35,8 @@ Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `
 | POST | `/auth/logout` | público | `{refreshToken}` → 204 |
 | POST | `/auth/forgot-password` | público | `{email}` → **202** com a mesma mensagem exista ou não a conta (não revela contas). Envia link de 60 min, uso único. Limite: 8 req/15 min por IP |
 | POST | `/auth/reset-password` | público | `{token, password}` → 204; **400** se o link for inválido, expirado ou já usado. Revoga todas as sessões |
+| POST | `/auth/verify-email` | público | `{token}` → 204; **400** se inválido, expirado, já usado ou se o e-mail da conta mudou desde a emissão |
+| POST | `/auth/resend-verification` | login | 202 `{result: sent\|already_verified}`; **429** se pedido há menos de 60 s |
 | POST | `/auth/change-password` | login | `{currentPassword, newPassword}` → 204 (revoga todas as sessões) |
 
 ## Conta e comprador (`/me`, `/stream`) — todos `login`
@@ -137,6 +139,8 @@ Só aparecem veículos `published`/`reserved` de lojas `active`.
 | GET | `/crm/reports` | Filtros: `from,to,sellerId,vehicleId,source,stage,outcome(won\|lost\|open)` |
 | GET | `/crm/reports/export.csv` | Mesmo filtro, `text/csv` (células com fórmula são neutralizadas) |
 | GET | `/crm/matches` | **loja:manager.** Compradores compatíveis com o estoque |
+
+`GET /me` e as respostas de login/cadastro incluem `user.emailVerified`. Com `REQUIRE_VERIFIED_EMAIL=true`, `POST /stores` e `POST /market/vehicles/:id/contact` respondem **403** a e-mail não confirmado.
 
 ## Assinatura (`/plans`, `/billing`)
 

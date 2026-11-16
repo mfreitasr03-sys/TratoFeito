@@ -9,7 +9,7 @@ export interface Vehicle {
   priceChangeCents?: number; available?: boolean; priceAtFavoriteCents?: number;
 }
 export interface Me {
-  user: { id: string; name: string; email: string; phone?: string | null; avatarUrl?: string | null; city?: string | null; state?: string | null; isPlatformAdmin: boolean };
+  user: { id: string; name: string; email: string; phone?: string | null; avatarUrl?: string | null; city?: string | null; state?: string | null; isPlatformAdmin: boolean; emailVerified?: boolean };
   buyerProfile: { preferredCategories: string[]; preferredBrands: string[]; priceMinCents: number | null; priceMaxCents: number | null };
   environments: { buyer: boolean; seller: boolean; admin: boolean };
   stores: { id: string; name: string; slug: string; logoUrl?: string | null; role: 'owner' | 'manager' | 'seller'; status: string }[];
