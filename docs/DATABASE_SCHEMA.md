@@ -43,6 +43,8 @@ erDiagram
 | Tabela | Campos-chave | Observações |
 |---|---|---|
 | `users` | `email`, `password_hash`, `name`, `phone`, `avatar_url`, `city`, `state`, `is_platform_admin`, `status` (`active`/`blocked`), `lgpd_consent_at`, `deleted_at` | Índice único em `lower(email)`. Exclusão é **anonimização** (`deleted_at`) |
+| `jobs` | `type`, `payload`, `status` (`queued`,`running`,`succeeded`,`failed`,`dead`), `run_at`, `attempts`/`max_attempts`, `locked_at/by`, `dedup_key`, `last_error` | Índice único parcial em `dedup_key` para jobs ativos |
+| `job_schedules` | `name`, `type`, `interval_seconds`, `enabled`, `last_enqueued_at` | Agendamentos recorrentes |
 | `email_verifications` | `user_id`, `email`, `token_hash` (único), `expires_at` (48 h), `used_at` | Só o **hash**; uso único; valem só se o e-mail da conta não mudou. `users.email_verified_at` (nulo = não verificado; contas anteriores à migration 004 ficam nulas) |
 | `password_resets` | `user_id`, `token_hash` (único), `expires_at`, `used_at`, `ip` | Só o **hash** SHA-256 do token; uso único; um novo pedido invalida os anteriores |
 | `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |

@@ -76,6 +76,9 @@ Interface `AiProvider` (`provider.ts`): `rankVehicles`, `analyzeConversation`, `
 - **Roadmap:** provedor LLM externo — basta implementar `AiProvider` e registrar no `switch`. Chaves ficam só no backend.
 - Regra de negócio: a IA **sugere**; `GET /crm/conversations/:id/ai` retorna `autoSend: false` e nenhuma mensagem é enviada sem o vendedor.
 
+## Jobs e worker
+Fila no próprio PostgreSQL (`jobs`, `job_schedules`; migration 005), sem tecnologia nova. O processo **`worker`** (`npm run worker -w @tratofeito/api`, `dev:worker` em desenvolvimento) é separado da API e consome a fila com `FOR UPDATE SKIP LOCKED`, então pode haver mais de um. Recursos: `dedupKey` (um job ativo por chave), tentativas com *backoff* exponencial, estado `dead` ao esgotar tentativas, recuperação de jobs órfãos (timeout de visibilidade de 15 min) e agendamentos recorrentes. Módulos registram handlers em `src/worker.ts`; o único handler atual é `jobs.cleanup` (remove jobs concluídos com mais de 14 dias). Os jobs são **pelo menos uma vez**: handlers precisam ser idempotentes.
+
 ## Tempo real
 
 SSE em `realtime/hub.ts`. O cliente troca o access token por um **ticket de uso único (30 s)** em `POST /stream/ticket` e abre `GET /stream?ticket=…`; o JWT nunca vai na URL. Eventos: `message`, `read`, `conversation`. Instância única em memória — para múltiplas instâncias é preciso trocar `publishToUsers` por Redis pub/sub (roadmap).

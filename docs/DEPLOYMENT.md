@@ -25,6 +25,10 @@ npm run start -w @tratofeito/api    # porta PORT (padrão 4000)
 ```
 Remova `PLATFORM_ADMIN_*` do ambiente depois de criar o admin.
 
+## Worker (jobs em segundo plano)
+Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api` (usa `dist/worker.js`; mesmas variáveis de ambiente da API). Sem ele, jobs enfileirados não executam (hoje só a limpeza de jobs antigos; os módulos de coleta do Radar dependerão dele). Pode haver mais de uma réplica. Encerra de forma limpa em SIGTERM.
+Reverter migrations: `npm run migrate:down -w @tratofeito/api`. Faça backup antes; migrations 001–004 não são reversíveis.
+
 ## Proxy reverso
 Servir `apps/web/dist` como estático (fallback para `index.html`, é SPA) e encaminhar `/api` e `/uploads` para a API. Para o tempo real (`/api/stream`, SSE) **desative o buffering** (nginx: `proxy_buffering off; proxy_read_timeout 1h;`). A API usa `trust proxy = 1`.
 

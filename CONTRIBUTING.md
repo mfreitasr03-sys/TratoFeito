@@ -15,7 +15,7 @@ Os três precisam passar. Para mudanças de interface, rode também `node script
 
 ## Convenções
 - **API**: um módulo por pasta em `apps/api/src/modules/<nome>/` com `*.routes.ts` (HTTP + validação Zod) e `*.service.ts` (regras + SQL parametrizado). Erros via `HttpError`; nunca concatene SQL.
-- **Banco**: migrations numeradas e imutáveis em `apps/api/src/db/migrations` — corrija com uma nova migration. Exclusão respeita integridade histórica (preferir status/arquivamento).
+- **Banco**: migrations numeradas e imutáveis em `apps/api/src/db/migrations` — corrija com uma nova migration. A partir da 005 toda migration tem um `NNN_nome.down.sql`; `npm run migrate:down -w @tratofeito/api` (opção `-- --steps=N`) desfaz as últimas, tudo ou nada. As 001–004 não têm reversão e o comando recusa. Exclusão respeita integridade histórica (preferir status/arquivamento).
 - **Web**: telas por ambiente em `apps/web/src/pages/{buyer,seller,admin}`, componentes compartilhados em `components/`. Reaproveite `ui.tsx` e as classes de `styles/`; em grids use `minmax(0, 1fr)` (evita estourar a largura).
 - **IA**: somente via interface `AiProvider`. A IA **sugere**; envio externo sempre exige ação explícita do usuário. Nunca inventar dados de veículo.
 - **Idioma**: interface e documentação em português do Brasil; identificadores de código em inglês.

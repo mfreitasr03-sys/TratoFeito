@@ -3,6 +3,8 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (fundação do Radar de Mercado, PR 0)
+- Migrations reversíveis (`*.down.sql`, `migrate:down`, tudo ou nada), fila de jobs em PostgreSQL e processo `worker` (migration 005). Nenhuma funcionalidade visível; a API não mudou.
 ### Adicionado (armazenamento S3)
 - `STORAGE_DRIVER=s3` (S3/R2/MinIO + CDN) ao lado do driver local; validação de variáveis no boot; sem migration. Local continua padrão.
 ### Adicionado (confirmação de e-mail)

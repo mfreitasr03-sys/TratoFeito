@@ -9,6 +9,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "migrate": "tsx src/db/migrate.ts",
+    "migrate:down": "tsx src/db/migrate.ts --down",
+    "worker": "node dist/worker.js",
+    "dev:worker": "tsx watch src/worker.ts",
     "seed": "tsx src/db/seed.ts",
     "bootstrap:admin": "tsx src/db/bootstrap-admin.ts",
     "test": "vitest run"
