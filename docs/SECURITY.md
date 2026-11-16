@@ -35,7 +35,7 @@ Estado real da implementação e o que falta para produção.
 
 ## Uploads
 
-Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; nome do arquivo gerado no servidor (UUID); remoção protegida contra *path traversal*; `/uploads` servido com `X-Content-Type-Options: nosniff` e `Content-Security-Policy: default-src 'none'; sandbox`.
+Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; nome do arquivo gerado no servidor (UUID); remoção protegida contra *path traversal*; no driver S3 o bucket deve ser somente leitura pública (sem listagem) e as credenciais da API limitadas a `PutObject`/`DeleteObject` no prefixo; `/uploads` servido com `X-Content-Type-Options: nosniff` e `Content-Security-Policy: default-src 'none'; sandbox`.
 
 ## Cabeçalhos e rede
 

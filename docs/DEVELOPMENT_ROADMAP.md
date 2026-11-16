@@ -35,7 +35,7 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 |---|---|---|
 | Tokens em `localStorage` | Exposição em caso de XSS | Cookies `HttpOnly` + CSRF (decisão pendente) |
 | Verificação de e-mail só informativa por padrão | Contas com e-mail de terceiros seguem usáveis | Ativar `REQUIRE_VERIFIED_EMAIL=true` em produção após avisar usuários existentes |
-| Armazenamento local de imagens | Não escala horizontalmente | Driver S3 + CDN |
+| Imagens: driver S3 existe mas não foi validado contra bucket real; arquivos antigos não migram sozinhos | Falha de configuração só aparece em homologação | Testar em homologação e migrar o acervo local (ver DEPLOYMENT) |
 | Hub SSE e tickets em memória | Uma única instância da API | Redis pub/sub |
 | Sem camada de repositórios | SQL dentro dos services | Extrair se o domínio crescer |
 

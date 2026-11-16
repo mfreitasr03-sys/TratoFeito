@@ -18,7 +18,7 @@ import { storesRouter } from './modules/stores/stores.routes.js';
 import { vehiclesRouter } from './modules/vehicles/vehicles.routes.js';
 import { errorHandler, notFoundHandler } from './shared/errors.js';
 import { logger } from './shared/logger.js';
-import { storage } from './shared/storage.js';
+import { localUploadsRoot } from './shared/storage.js';
 
 export function createApp() {
   const app = express();
@@ -52,7 +52,7 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   // Imagens enviadas (driver local). Em produção, o driver S3/CDN substitui este bloco.
-  app.use('/uploads', express.static(storage.root, {
+  app.use('/uploads', express.static(localUploadsRoot, {
     maxAge: '7d', index: false, dotfiles: 'deny',
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
