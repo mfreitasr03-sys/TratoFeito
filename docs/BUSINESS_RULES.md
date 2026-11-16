@@ -54,6 +54,13 @@ Gerente só convida vendedor; só o proprietário altera papéis; a loja nunca f
 
 Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favorito, anúncio denunciado/moderado, convite de equipe.
 
+### Radar de Mercado (camada de dados)
+- Anúncio "não observado" significa apenas que não apareceu nas últimas coletas completas. **Não é venda**, e preço anunciado **não é** preço negociado.
+- Coleta incompleta, com falha, limitada por quota, vazia (com anúncios existentes) ou com todos os itens rejeitados **nunca** marca anúncios como não observados.
+- Só coleta fonte habilitada, com termos aprovados por um administrador (com referência documental) e `allowedUses.store = true`.
+- Duplicados entre fontes são *prováveis* (mesma impressão digital: marca, modelo, versão, anos, faixa de 5.000 km, cidade/UF); registros nunca são fundidos nem apagados.
+- Valores fora do vocabulário (combustível, câmbio) viram nulos; nada é inventado.
+
 ### IA
 
 Só sugere (resumo, intenção, objeções, próximos passos, respostas, classificação de lead, ranqueamento do feed). `autoSend: false`. Toda saída do provedor `rules` deriva dos dados recebidos.

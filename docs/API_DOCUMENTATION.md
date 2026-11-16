@@ -173,6 +173,15 @@ Só aparecem veículos `published`/`reserved` de lojas `active`.
 | POST | `/admin/reports/:id/resolve` | `{status: resolved\|dismissed, note?, archiveVehicle?}` |
 | GET | `/admin/audit?action&storeId&page&pageSize` | Trilha de auditoria |
 
+### Radar de Mercado — fontes e coletas (`/admin/market`, somente `admin` da plataforma)
+Não existe rota de mercado para lojistas nesta etapa.
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/admin/market/sources` | Fontes com `termsStatus`, `allowedUses`, `enabled`, `runnable`, `adapterAvailable`, contagem de anúncios e última coleta |
+| PATCH | `/admin/market/sources/:id` | `termsStatus` (`unverified`/`approved`/`restricted`), `termsReference`, `allowedUses`, `enabled`, `ingestIntervalSeconds`, `missedRunsThreshold`. 400 se aprovar sem referência documental ou habilitar sem `allowedUses.store`. `restricted`/`unverified` desligam a coleta. Auditado |
+| POST | `/admin/market/sources/:id/run` | 202 `{queued}`; 400 se a fonte não é elegível. A trava é reaplicada na execução |
+| GET | `/admin/market/runs?sourceId=&limit=` | Histórico de coletas (contagens, status, `errorCode`) |
+
 ## Uploads
 
 `GET /uploads/<chave>` serve as imagens do driver local (cabeçalhos `nosniff` e CSP restritiva).

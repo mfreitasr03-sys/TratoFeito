@@ -25,19 +25,25 @@ describe('migrations reversíveis', () => {
     await admin.query(`DROP DATABASE IF EXISTS ${dbName}`); await admin.end();
   });
 
-  it('aplica, reverte a mais recente (jobs) e reaplica; as antigas recusam reversão', async () => {
+  it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     run();
-    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'job_schedules']));
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_listings']));
     run('--down');
-    const after = await tables();
-    expect(after).not.toContain('jobs');
-    expect(after).toContain('users'); // o resto permanece
+    let t = await tables();
+    expect(t).not.toContain('market_sources');
+    expect(t).toContain('jobs');
     run();
-    expect(await tables()).toContain('jobs');
-    // reverter além do limite da convenção deve falhar de forma explícita, sem alterar nada
+    run('--down', '--steps=2');
+    t = await tables();
+    expect(t).not.toEqual(expect.arrayContaining(['jobs']));
+    expect(t).not.toContain('market_sources');
+    expect(t).toContain('users'); // o resto permanece
+    run();
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources']));
+    // 3 passos alcançariam a 004 (sem reversão): recusa e não desfaz nada
     let msg = '';
-    try { run('--down', '--steps=2'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
+    try { run('--down', '--steps=3'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
     expect(msg).toContain('não é reversível');
-    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs'])); // nada foi desfeito pela tentativa recusada
-  }, 120_000);
+    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs', 'market_sources']));
+  }, 180_000);
 });

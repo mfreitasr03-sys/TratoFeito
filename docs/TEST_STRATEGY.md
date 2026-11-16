@@ -4,7 +4,7 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 50 testes em 8 arquivos | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 62 testes em 9 arquivos | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |

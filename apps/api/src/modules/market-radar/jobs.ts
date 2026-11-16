@@ -1,0 +1,38 @@
+import { query } from '../../db/pool.js';
+import { registerHandler, registerSchedule } from '../../shared/jobs.js';
+import { logger } from '../../shared/logger.js';
+import { isRunnable, runSource, type SourceRow } from './ingestion.service.js';
+import { getAdapter } from './sources/registry.js';
+import { TermsNotApprovedError } from './sources/types.js';
+
+export function registerMarketHandlers() {
+  registerHandler('market.ingest', async (payload: { source: string }) => {
+    try { await runSource(payload.source); }
+    // Fonte desabilitada/sem termos aprovados não é erro a repetir: a trava funcionou. Fica registrada em audit_events.
+    catch (e) { if (e instanceof TermsNotApprovedError) { logger.warn({ source: payload.source }, e.message); return; } throw e; }
+  });
+  registerHandler('market.sync_schedules', async () => { await syncMarketSchedules(); });
+}
+
+/**
+ * Mantém um agendamento de coleta por fonte ELEGÍVEL (habilitada, termos aprovados, com adaptador).
+ * Fontes que deixam de ser elegíveis têm o agendamento desligado. Roda no boot do worker e a cada 5 min,
+ * então aprovar/desabilitar uma fonte no admin vale sem reiniciar o worker.
+ */
+export async function syncMarketSchedules() {
+  const sources = await query<SourceRow>('SELECT * FROM market_sources');
+  for (const s of sources) {
+    const name = `market.ingest:${s.code}`;
+    if (isRunnable(s) && getAdapter(s.code)) {
+      await registerSchedule(name, 'market.ingest', s.ingest_interval_seconds, { source: s.code });
+      await query('UPDATE job_schedules SET enabled = true WHERE name = $1', [name]);
+    } else {
+      await query('UPDATE job_schedules SET enabled = false WHERE name = $1', [name]);
+    }
+  }
+}
+
+export async function registerMarketSchedules() {
+  await registerSchedule('market.sync_schedules', 'market.sync_schedules', 300);
+  await syncMarketSchedules();
+}

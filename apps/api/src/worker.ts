@@ -1,4 +1,5 @@
 import { pool } from './db/pool.js';
+import { registerMarketHandlers, registerMarketSchedules } from './modules/market-radar/jobs.js';
 import { registerCoreHandlers, registerCoreSchedules } from './shared/job-handlers.js';
 import { startWorker } from './shared/jobs.js';
 import { logger } from './shared/logger.js';
@@ -7,6 +8,8 @@ import { logger } from './shared/logger.js';
 async function main() {
   registerCoreHandlers();
   await registerCoreSchedules();
+  registerMarketHandlers();
+  await registerMarketSchedules();
   const w = startWorker();
   logger.info('worker iniciado');
   const stop = async (sig: string) => {
