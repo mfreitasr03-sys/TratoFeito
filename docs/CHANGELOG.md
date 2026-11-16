@@ -2,6 +2,12 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
+## [Não lançado]
+### Adicionado
+- Pagamentos com Stripe: Checkout (assinatura), Customer Portal e webhooks (migration 003). Planos ganham `stripePriceId` validado contra o Stripe. Cancelamento de renovação propaga ao Stripe. Telas de Assinatura e Admin > Planos atualizadas.
+### Alterado
+- Com Stripe ativo, plano pago só entra pelo checkout; confirmação manual vale apenas para pagamentos `manual`.
+
 ## [0.1.0] — 2026-11-15
 
 ### Adicionado

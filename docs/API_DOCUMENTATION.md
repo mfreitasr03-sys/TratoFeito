@@ -143,9 +143,12 @@ Só aparecem veículos `published`/`reserved` de lojas `active`.
 | Método | Rota | Acesso | Descrição |
 |---|---|---|---|
 | GET | `/plans` | público | Planos ativos (preço vem do banco) |
-| GET | `/billing/subscription` | loja:manager | `{subscription, limits, usage}` |
+| GET | `/billing/subscription` | loja:manager | `{subscription, limits, usage, paymentProvider: stripe\|manual, managedByStripe}` |
 | POST | `/billing/subscribe` | loja:owner | `{planId}` → 201. Gratuito ativa; pago cria cobrança pendente |
-| POST | `/billing/cancel` | loja:owner | Cancela ao fim do período → 204 |
+| POST | `/billing/checkout` | loja:owner | `{planId}` → 201 `{url}`: redireciona ao Stripe Checkout (cartão). Exige plano com `stripePriceId`; 409 se já há assinatura paga |
+| POST | `/billing/portal` | loja:owner | 201 `{url}`: portal do Stripe (cartão, faturas, troca de plano) |
+| POST | `/billing/cancel` | loja:owner | Cancela ao fim do período → 204 (em assinatura paga, também no Stripe) |
+| POST | `/webhooks/stripe` | assinatura Stripe | Corpo **bruto** + header `stripe-signature`. 400 assinatura inválida; 500 em falha (Stripe reenvia); 200 `{received, result: processed\|duplicate}`. Eventos: `checkout.session.completed`, `customer.subscription.created/updated/deleted`, `invoice.paid`, `invoice.payment_failed` |
 | GET | `/billing/payments` | loja:manager | Histórico |
 
 ## Administração da plataforma (`/admin`) — todos `admin`

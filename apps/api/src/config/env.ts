@@ -26,6 +26,9 @@ const schema = z.object({
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().default('Trato Feito <nao-responda@tratofeito.com.br>'),
   WEB_URL: z.string().default('http://localhost:5173'),
+  // Pagamentos (Stripe). Sem chaves, a plataforma opera no modo manual (somente dev/homologação).
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
   PLATFORM_ADMIN_EMAIL: z.string().optional(),
   PLATFORM_ADMIN_PASSWORD: z.string().optional(),
 });

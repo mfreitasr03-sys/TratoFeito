@@ -4,7 +4,7 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 25 testes em 3 arquivos | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 32 testes em 4 arquivos | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
@@ -12,10 +12,13 @@
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 
+Stripe (`tests/stripe-billing.test.ts`): gateway **simulado** (herda `StripeGateway`) com assinaturas de webhook reais; cobre assinatura inválida/adulterada, idempotência, evento fora de ordem, cancelamento final, faturas, falha→em atraso→recuperação, vínculo de Price validado, permissões. **Não** chama o Stripe de verdade.
+
 ## Verificação manual já realizada (não automatizada)
 Pipeline: arrastar lead entre colunas → recarregar → posição persistida; mover para "Perdido" exige motivo; Conversas do lojista: analisar com IA → sugestão preenche o campo sem enviar; campo de mensagem visível em 1280×720, 1440×900 e 1920×1080.
 
 ## Lacunas (honestas)
+- Checkout/Portal nunca foram exercitados contra o Stripe real (sem chaves no ambiente de desenvolvimento): validar em modo teste antes de produção.
 - Sem testes E2E automatizados nem unitários no front.
 - Sem testes de carga/performance, sem teste de segurança dinâmico (ZAP etc.).
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.

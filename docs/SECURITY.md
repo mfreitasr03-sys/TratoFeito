@@ -50,6 +50,12 @@ Tipo detectado por **magic bytes** (JPG/PNG/WebP), não pelo mimetype enviado; n
 - Minimização: o e-mail do usuário não é exposto a lojas fora de lead/seguidor autorizado.
 - Pendentes: política de retenção (expurgo de `interest_events`, `audit_events`), canal formal de DPO, registro granular de consentimentos, Termos/Política de Privacidade publicados.
 
+## Pagamentos (Stripe)
+- Dados de cartão **nunca** tocam a plataforma: Checkout e Portal são hospedados pelo Stripe.
+- O webhook é a fonte da verdade da assinatura: assinatura verificada sobre o corpo bruto; inválida → 400 sem tocar no banco. Idempotente por `stripe_events.id`; eventos antigos não sobrescrevem estado mais novo; assinatura cancelada é estado final.
+- Valor/moeda/periodicidade do Price são conferidos com o Stripe ao vincular ao plano, para não cobrar diferente do exibido. Chaves só no backend (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`).
+- Plano pago não pode ser ativado por `/billing/subscribe` quando o Stripe está ligado; confirmação manual só vale para pagamentos `manual`.
+
 ## Auditoria
 
 `audit_events` registra: cadastro, login/falha de login, troca de senha, criação de loja, convites e mudanças de equipe, mudança de preço e de status de veículo, exclusão de veículo, atribuição de lead/conversa, mudança de etapa, assinatura/cancelamento/pagamento, ações do administrador (bloqueio, suspensão, moderação, planos, denúncias). Consulta em `GET /admin/audit`. Cada evento guarda ator, loja, entidade, dados e IP.

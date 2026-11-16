@@ -21,7 +21,7 @@ Dashboard, estoque, cadastro com fotos, leads, **pipeline Kanban** (arrastar e s
 - 🟡 IA: provedor `rules` (heurísticas locais). Provedor LLM externo 🔜 — implementar `AiProvider`.
 
 ## Fase 5 — Monetização e administração 🟡
-Planos configuráveis, assinatura, limites, painel admin, moderação, denúncias, auditoria ✅. **Pagamentos reais (gateway) 🔜** — hoje a confirmação de pagamento é manual pelo admin.
+Planos configuráveis, assinatura, limites, painel admin, moderação, denúncias, auditoria ✅. **Pagamentos com Stripe 🟡** (Checkout, Portal, webhooks idempotentes; testado com gateway simulado e assinaturas reais de webhook — **não** testado contra a API real do Stripe). Sem as chaves, mantém-se a confirmação manual. NF-e/recibo fiscal fora do escopo.
 
 ## Fase 6 — QA e produção 🟡
 - ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.

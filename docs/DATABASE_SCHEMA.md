@@ -79,7 +79,11 @@ erDiagram
 |---|---|---|
 | `plans` | `code` (único), `name`, `price_cents`, `currency`, `billing_interval`, `max_vehicles`, `max_members`, `max_photos_per_vehicle`, `features jsonb`, `is_active` | **Preços são dados**, nunca constantes. Nenhum plano é criado pelas migrations |
 | `subscriptions` | `store_id`, `plan_id`, `status` (`trialing`,`active`,`past_due`,`canceled`), período, `cancel_at_period_end` | Índice único parcial: **uma assinatura viva por loja** |
-| `payments` | `subscription_id`, `store_id`, `amount_cents`, `status` (`pending`,`paid`,`failed`,`refunded`), `provider` (padrão `manual`), `provider_ref`, `paid_at` | Sem gateway integrado |
+| `payments` | `subscription_id`, `store_id`, `amount_cents`, `status` (`pending`,`paid`,`failed`,`refunded`), `provider` (padrão `manual`), `provider_ref`, `paid_at` | `provider` = `stripe` quando vem de fatura do Stripe (`provider_ref` = id da fatura, único por provedor). Pagamentos manuais seguem em `manual` |
+| `billing_customers` | `store_id` (PK), `stripe_customer_id` (único) | Liga a loja ao cliente no Stripe |
+| `stripe_events` | `id` (evento), `type`, `processed_at` | Idempotência do webhook |
+
+Migration 003 também adiciona `plans.stripe_price_id` (único), `subscriptions.stripe_subscription_id` (único) e `subscriptions.stripe_event_at` (guarda contra eventos fora de ordem).
 | `audit_events` | `actor_id`, `store_id`, `action`, `entity_type`, `entity_id`, `data`, `ip` | Trilha de auditoria |
 | `reports` | `reporter_id`, `vehicle_id`, `store_id`, `reason`, `details`, `status` (`open`,`resolved`,`dismissed`), `resolved_by`, `resolution_note` | Denúncias de anúncios |
 | `schema_migrations` | `name`, `applied_at` | Criada pelo runner |

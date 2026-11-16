@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { one, query, withTransaction } from '../../db/pool.js';
 import { audit } from '../../shared/audit.js';
-import { badRequest, notFound } from '../../shared/errors.js';
+import { badRequest, conflict, notFound } from '../../shared/errors.js';
 import { notifyStore } from '../../shared/notifications.js';
-import { mapPlan, planSchema, markPaymentPaid } from '../billing/billing.service.js';
+import { mapAdminPlan, planSchema, markPaymentPaid } from '../billing/billing.service.js';
+import { assertPriceMatchesPlan } from '../billing/stripe.service.js';
 
 export const pageSchema = z.object({
   q: z.string().trim().max(80).optional(),
@@ -110,25 +111,39 @@ export async function moderateVehicle(actorId: string, vehicleId: string, reason
 
 // ---- Planos (preços configuráveis) ----
 export async function listPlans() {
-  return (await query('SELECT * FROM plans ORDER BY is_active DESC, price_cents')).map(mapPlan);
+  return (await query('SELECT * FROM plans ORDER BY is_active DESC, price_cents')).map(mapAdminPlan);
 }
 
 export async function createPlan(actorId: string, input: z.infer<typeof planSchema>) {
+  if (input.stripePriceId) await assertPriceMatchesPlan(input.stripePriceId, input);
+  const dupe = input.stripePriceId && await one('SELECT 1 FROM plans WHERE stripe_price_id = $1', [input.stripePriceId]);
+  if (dupe) throw conflict('Este Price do Stripe já está vinculado a outro plano');
   const p = await one<any>(
-    `INSERT INTO plans (code, name, description, price_cents, currency, billing_interval, max_vehicles, max_members, max_photos_per_vehicle, features, is_active)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    `INSERT INTO plans (code, name, description, price_cents, currency, billing_interval, max_vehicles, max_members, max_photos_per_vehicle, features, is_active, stripe_price_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [input.code, input.name, input.description ?? null, input.priceCents, input.currency, input.billingInterval,
-      input.maxVehicles ?? null, input.maxMembers ?? null, input.maxPhotosPerVehicle ?? null, JSON.stringify(input.features), input.isActive]);
+      input.maxVehicles ?? null, input.maxMembers ?? null, input.maxPhotosPerVehicle ?? null, JSON.stringify(input.features), input.isActive, input.stripePriceId ?? null]);
   await audit({ actorId, action: 'admin.plan_create', entityType: 'plan', entityId: p.id, data: { code: input.code, priceCents: input.priceCents } });
-  return mapPlan(p);
+  return mapAdminPlan(p);
 }
 
 export const planUpdateSchema = planSchema.omit({ code: true }).partial();
 export async function updatePlan(actorId: string, id: string, input: z.infer<typeof planUpdateSchema>) {
   const map: Record<string, string> = {
     name: 'name', description: 'description', priceCents: 'price_cents', currency: 'currency', billingInterval: 'billing_interval',
-    maxVehicles: 'max_vehicles', maxMembers: 'max_members', maxPhotosPerVehicle: 'max_photos_per_vehicle', features: 'features', isActive: 'is_active',
+    maxVehicles: 'max_vehicles', maxMembers: 'max_members', maxPhotosPerVehicle: 'max_photos_per_vehicle', features: 'features', isActive: 'is_active', stripePriceId: 'stripe_price_id',
   };
+  const current = await one<any>('SELECT * FROM plans WHERE id = $1', [id]);
+  if (!current) throw notFound('Plano não encontrado');
+  // Revalida com o Stripe sempre que o vínculo existir e valor/moeda/periodicidade ou o próprio Price mudarem.
+  const merged = {
+    priceCents: input.priceCents ?? Number(current.price_cents), currency: input.currency ?? current.currency,
+    billingInterval: input.billingInterval ?? current.billing_interval,
+  };
+  const priceId = input.stripePriceId === undefined ? current.stripe_price_id : input.stripePriceId;
+  const touchesPrice = input.stripePriceId !== undefined || input.priceCents !== undefined || input.currency !== undefined || input.billingInterval !== undefined;
+  if (priceId && touchesPrice) await assertPriceMatchesPlan(priceId, merged);
+  if (input.stripePriceId && input.stripePriceId !== current.stripe_price_id && await one('SELECT 1 FROM plans WHERE stripe_price_id = $1 AND id <> $2', [input.stripePriceId, id])) throw conflict('Este Price do Stripe já está vinculado a outro plano');
   const sets: string[] = [];
   const p: unknown[] = [id];
   for (const [k, col] of Object.entries(map)) {
@@ -141,7 +156,7 @@ export async function updatePlan(actorId: string, id: string, input: z.infer<typ
   const row = await one<any>(`UPDATE plans SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`, p);
   if (!row) throw notFound('Plano não encontrado');
   await audit({ actorId, action: 'admin.plan_update', entityType: 'plan', entityId: id, data: input as Record<string, unknown> });
-  return mapPlan(row);
+  return mapAdminPlan(row);
 }
 
 export async function listSubscriptions(f: Page) {

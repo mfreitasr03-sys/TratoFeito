@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Empty, ErrorBox, Kpi, Modal, PageLoading, errMsg, useFetch, useToast } from '../../components/ui';
 import { api } from '../../lib/api';
 import { L, brl, dateShort } from '../../lib/format';
 import { useSession } from '../../lib/session';
 
-interface Plan { id: string; code: string; name: string; description?: string; priceCents: number; billingInterval: 'month' | 'year'; maxVehicles: number | null; maxMembers: number | null; maxPhotosPerVehicle: number | null; features: string[] }
+interface Plan { id: string; code: string; name: string; description?: string; priceCents: number; billingInterval: 'month' | 'year'; maxVehicles: number | null; maxMembers: number | null; maxPhotosPerVehicle: number | null; features: string[]; checkoutAvailable?: boolean }
 const per = (i: string) => (i === 'year' ? 'ano' : 'mês');
 
 function Meter({ label, used, max }: { label: string; used: number; max: number | null }) {
@@ -29,6 +29,31 @@ export default function Billing() {
   const [busy, setBusy] = useState(false);
 
   const reloadAll = () => { sub.reload(); pays.reload(); };
+  const stripeOn = sub.data?.paymentProvider === 'stripe';
+  const managed = Boolean(sub.data?.managedByStripe);
+
+  // Retorno do checkout: o webhook pode levar alguns segundos; recarrega algumas vezes.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('checkout');
+    if (!q) return;
+    window.history.replaceState({}, '', window.location.pathname);
+    if (q === 'cancel') { toast('Checkout cancelado — nenhuma cobrança foi feita.', 'info'); return; }
+    toast('Pagamento recebido. Confirmando a assinatura…', 'success');
+    let n = 0; const t = setInterval(() => { reloadAll(); if (++n >= 5) clearInterval(t); }, 3000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const checkout = async (planId: string) => {
+    setBusy(true);
+    try { const r = await api<{ url: string }>('/billing/checkout', { body: { planId } }); window.location.assign(r.url); }
+    catch (e) { toast(errMsg(e), 'error'); setBusy(false); }
+  };
+  const portal = async () => {
+    setBusy(true);
+    try { const r = await api<{ url: string }>('/billing/portal', { method: 'POST' }); window.location.assign(r.url); }
+    catch (e) { toast(errMsg(e), 'error'); setBusy(false); }
+  };
   const subscribe = async () => {
     if (!pick) return; setBusy(true);
     try { await api('/billing/subscribe', { body: { planId: pick.id } }); toast(pick.priceCents ? 'Plano contratado — cobrança pendente de confirmação' : 'Plano ativado', 'success'); setPick(null); reloadAll(); }
@@ -48,9 +73,13 @@ export default function Billing() {
   return (
     <div className="col" style={{ gap: 18 }}>
       <div className="page-head"><h1>Assinatura</h1></div>
+      {stripeOn ? (
+        <div className="alert info" role="note">Pagamentos processados com segurança pelo <b>Stripe</b>. Os dados do cartão nunca passam pela Trato Feito.</div>
+      ) : (
       <div className="alert info" role="note">
         <b>Como o pagamento funciona hoje:</b> a plataforma ainda não tem gateway de pagamento integrado. Planos gratuitos ativam na hora; planos pagos geram uma cobrança <b>pendente</b> e a assinatura só fica ativa após a confirmação do pagamento pela equipe da plataforma. Nenhuma cobrança é feita automaticamente.
       </div>
+      )}
 
       <section className="card" aria-label="Plano atual">
         {s ? (
@@ -67,7 +96,10 @@ export default function Billing() {
             <div className="col"><Meter label="Veículos ativos" used={use.vehicles} max={lim?.vehicles ?? null} /><Meter label="Usuários da equipe" used={use.members} max={lim?.members ?? null} />
               <p className="small muted">Fotos por veículo: {lim?.photosPerVehicle ? `até ${lim.photosPerVehicle}` : 'sem limite'}</p></div>
             {s.features?.length > 0 && <ul className="small muted" style={{ margin: '10px 0 0', paddingLeft: 18 }}>{s.features.map((f: string) => <li key={f}>{f}</li>)}</ul>}
-            {isOwner && !s.cancelAtPeriodEnd && <button className="btn btn-ghost btn-sm" style={{ marginTop: 14 }} onClick={() => setCancel(true)}>Cancelar renovação</button>}
+            <div className="row" style={{ marginTop: 14, gap: 8, flexWrap: 'wrap' }}>
+              {isOwner && managed && <button className="btn btn-primary btn-sm" disabled={busy} onClick={portal}>Gerenciar pagamento</button>}
+              {isOwner && !s.cancelAtPeriodEnd && <button className="btn btn-ghost btn-sm" onClick={() => setCancel(true)}>Cancelar renovação</button>}
+            </div>
           </>
         ) : (
           <>
@@ -91,7 +123,11 @@ export default function Billing() {
                 <li>{p.maxVehicles ? `Até ${p.maxVehicles} veículos` : 'Veículos ilimitados'}</li><li>{p.maxMembers ? `Até ${p.maxMembers} usuários` : 'Usuários ilimitados'}</li>
                 <li>{p.maxPhotosPerVehicle ? `Até ${p.maxPhotosPerVehicle} fotos por veículo` : 'Fotos ilimitadas'}</li>{p.features.map((f) => <li key={f}>{f}</li>)}
               </ul>
-              {isOwner && <button className="btn btn-primary btn-block" disabled={current || hasPending} onClick={() => setPick(p)}>{current ? 'Plano atual' : s ? 'Trocar para este plano' : 'Contratar'}</button>}
+              {isOwner && (stripeOn && p.priceCents > 0
+                ? (p.checkoutAvailable
+                  ? <button className="btn btn-primary btn-block" disabled={current || busy || managed} onClick={() => checkout(p.id)}>{current ? 'Plano atual' : managed ? 'Troca pelo portal de pagamento' : 'Assinar com cartão'}</button>
+                  : <button className="btn btn-block" disabled>Indisponível no momento</button>)
+                : <button className="btn btn-primary btn-block" disabled={current || hasPending || managed} onClick={() => setPick(p)}>{current ? 'Plano atual' : s ? 'Trocar para este plano' : 'Contratar'}</button>)}
             </div>);
         })}</div> : <Empty icon="card" title="Nenhum plano disponível" />}
         {hasPending && isOwner && <p className="small muted" style={{ marginTop: 8 }}>Há uma cobrança pendente: aguarde a confirmação antes de trocar de plano novamente.</p>}
