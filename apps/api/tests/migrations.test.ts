@@ -27,23 +27,27 @@ describe('migrations reversíveis', () => {
 
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     run();
-    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_listings']));
-    run('--down');
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_listings', 'market_aggregates', 'market_settings']));
+    run('--down'); // 007
     let t = await tables();
+    expect(t).not.toContain('market_aggregates');
+    expect(t).toContain('market_sources');
+    run();
+    run('--down', '--steps=2'); // 007 e 006
+    t = await tables();
+    expect(t).not.toContain('market_aggregates');
     expect(t).not.toContain('market_sources');
     expect(t).toContain('jobs');
-    run();
-    run('--down', '--steps=2');
-    t = await tables();
-    expect(t).not.toEqual(expect.arrayContaining(['jobs']));
-    expect(t).not.toContain('market_sources');
     expect(t).toContain('users'); // o resto permanece
     run();
-    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources']));
-    // 3 passos alcançariam a 004 (sem reversão): recusa e não desfaz nada
+    run('--down', '--steps=3'); // 007, 006 e 005
+    expect(await tables()).not.toContain('jobs');
+    run();
+    expect(await tables()).toEqual(expect.arrayContaining(['jobs', 'market_sources', 'market_aggregates']));
+    // 4 passos alcançariam a 004 (sem reversão): recusa e não desfaz nada
     let msg = '';
-    try { run('--down', '--steps=3'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
+    try { run('--down', '--steps=4'); } catch (e: any) { msg = String(e.stderr ?? e.message); }
     expect(msg).toContain('não é reversível');
-    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs', 'market_sources']));
-  }, 180_000);
+    expect(await tables()).toEqual(expect.arrayContaining(['users', 'jobs', 'market_sources', 'market_aggregates']));
+  }, 240_000);
 });

@@ -1,0 +1,86 @@
+import { query } from '../../db/pool.js';
+import type { Queryable } from '../../db/pool.js';
+import type { MarketSettings } from './settings.js';
+
+export interface SegmentFilters {
+  category?: 'car' | 'motorcycle'; brandKey?: string; modelKey?: string; modelYear?: number; versionKey?: string;
+  fuel?: string; transmission?: string; state?: string; mileageMin?: number; mileageMax?: number;
+}
+export type GroupBy = 'model' | 'model_region' | 'model_year' | 'all';
+
+export interface SegmentRow {
+  category: string; brand_key: string; model_key: string; brand: string; model: string; state?: string; model_year?: number;
+  n: number; excluded: number; median: number; p25: number; p75: number; min: number; max: number;
+  source_ids: string[]; first_seen: Date; last_seen: Date;
+}
+
+const GROUP_COLS: Record<GroupBy, string[]> = {
+  model: ['category', 'brand_key', 'model_key'],
+  model_region: ['category', 'brand_key', 'model_key', 'state'],
+  model_year: ['model_year'],
+  all: [],
+};
+
+/**
+ * Estatísticas por segmento calculadas ao vivo. Regras aplicadas AQUI, para valerem em toda a API:
+ *  - só anúncios atualmente OBSERVADOS (observed_status = 'observed');
+ *  - só fontes com termos aprovados E uso agregado permitido (allowed_uses.aggregate);
+ *  - um anúncio por grupo de prováveis duplicados (o observado mais recentemente);
+ *  - valores extremos removidos por cercas de Tukey quando a amostra permite (o n devolvido já é o amostra usada).
+ * Não lê nem devolve nada de loja, vendedor ou comprador.
+ */
+export async function segmentStats(group: GroupBy, f: SegmentFilters, s: MarketSettings, db?: Queryable): Promise<SegmentRow[]> {
+  const where: string[] = [`l.observed_status = 'observed'`, `s.terms_status = 'approved'`, `(s.allowed_uses->>'aggregate')::boolean IS TRUE`];
+  const p: unknown[] = [];
+  const add = (cond: string, v: unknown) => { p.push(v); where.push(cond.replace('?', `$${p.length}`)); };
+  if (f.category) add('l.category = ?', f.category);
+  if (f.brandKey) add('l.brand_key = ?', f.brandKey);
+  if (f.modelKey) add('l.model_key = ?', f.modelKey);
+  if (f.modelYear) add('l.model_year = ?', f.modelYear);
+  if (f.versionKey) add('l.version_key = ?', f.versionKey);
+  if (f.fuel) add('l.fuel = ?', f.fuel);
+  if (f.transmission) add('l.transmission = ?', f.transmission);
+  if (f.state) add('l.state = ?', f.state);
+  if (f.mileageMin != null) add('l.mileage >= ?', f.mileageMin);
+  if (f.mileageMax != null) add('l.mileage <= ?', f.mileageMax);
+  if (group === 'model_region') where.push('l.state IS NOT NULL');
+  p.push(s.outlierMinN, s.outlierFence);
+  const minN = `$${p.length - 1}`; const fence = `$${p.length}`;
+
+  const g = GROUP_COLS[group];
+  const gList = g.join(', ');
+  const groupBy = g.length ? `GROUP BY ${gList}` : '';
+  const joinOn = g.length ? `JOIN q USING (${gList})` : 'CROSS JOIN q';
+  const selG = g.length ? `${gList},` : '';
+  const grpOut = g.length ? `${gList}, q.n0` : 'q.n0';
+  const modelCols = group === 'model_year' || group === 'all' ? '' : 'MIN(brand) AS brand, MIN(model) AS model,';
+
+  const sql = `
+    WITH elig AS (
+      SELECT DISTINCT ON (COALESCE(l.duplicate_group_id, l.id))
+             l.source_id, l.category, l.brand_key, l.model_key, l.brand, l.model, l.model_year, l.state, l.price_cents, l.last_seen_at
+        FROM market_listings l JOIN market_sources s ON s.id = l.source_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY COALESCE(l.duplicate_group_id, l.id), l.last_seen_at DESC
+    ), q AS (
+      SELECT ${selG} count(*) AS n0,
+             percentile_cont(0.25) WITHIN GROUP (ORDER BY price_cents) AS q1,
+             percentile_cont(0.75) WITHIN GROUP (ORDER BY price_cents) AS q3
+        FROM elig ${groupBy}
+    ), kept AS (
+      SELECT e.* FROM elig e ${g.length ? `JOIN q USING (${gList})` : 'CROSS JOIN q'}
+       WHERE q.n0 < ${minN} OR e.price_cents BETWEEN q.q1 - ${fence} * (q.q3 - q.q1) AND q.q3 + ${fence} * (q.q3 - q.q1)
+    )
+    SELECT ${selG} ${modelCols}
+           count(*) AS n, q.n0 - count(*) AS excluded,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY price_cents) AS median,
+           percentile_cont(0.25) WITHIN GROUP (ORDER BY price_cents) AS p25,
+           percentile_cont(0.75) WITHIN GROUP (ORDER BY price_cents) AS p75,
+           min(price_cents) AS min, max(price_cents) AS max,
+           array_agg(DISTINCT source_id) AS source_ids, min(last_seen_at) AS first_seen, max(last_seen_at) AS last_seen
+      FROM kept ${joinOn}
+     ${groupBy ? `GROUP BY ${grpOut}` : 'GROUP BY q.n0'}
+     ORDER BY n DESC`;
+  const rows = await query<any>(sql, p, db);
+  return rows.map((r) => ({ ...r, n: Number(r.n), excluded: Number(r.excluded), median: Math.round(r.median), p25: Math.round(r.p25), p75: Math.round(r.p75), min: Number(r.min), max: Number(r.max) }));
+}

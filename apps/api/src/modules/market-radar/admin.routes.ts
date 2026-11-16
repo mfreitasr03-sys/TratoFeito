@@ -17,3 +17,7 @@ marketAdminRouter.get('/admin/market/runs', ah(async (req, res) => {
   const q = parse(z.object({ sourceId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }), req.query);
   res.json(await svc.listRuns(q.sourceId, q.limit));
 }));
+
+marketAdminRouter.get('/admin/market/settings', ah(async (_req, res) => { res.json(await svc.readSettings()); }));
+marketAdminRouter.patch('/admin/market/settings', ah(async (req, res) => { res.json(await svc.updateSettings(req.user!.id, req.body)); }));
+marketAdminRouter.post('/admin/market/aggregate', ah(async (req, res) => { res.status(202).json(await svc.triggerAggregate(req.user!.id)); }));

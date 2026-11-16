@@ -50,6 +50,8 @@ erDiagram
 | `market_listings` | único `(source_id, external_id)`; chaves normalizadas, atributos, região, `price_cents`, `observed_status` (`observed`/`not_seen`), `missed_runs`, `fingerprint`, `duplicate_group_id`, `ref_vehicle_id` | Sem dado de vendedor, contato, loja nem fotos de terceiros |
 | `market_listing_changes` | `type` (`first_seen`/`price`/`availability`/`attributes`), `old_value`, `new_value` | **Append-only** (trigger recusa UPDATE) |
 | `vehicle_catalog`, `catalog_aliases` | marca/modelo canônicos; apelidos → chave canônica | Catálogo se forma dos dados observados; apelidos começam vazios (preencher com dados reais, por SQL por enquanto) |
+| `market_settings` | `key`, `value` (jsonb), `updated_by` | Parâmetros do Radar ajustáveis pelo admin; sem linha = padrão do código |
+| `market_aggregates` | único `(snapshot_date, category, brand_key, model_key, region)`; `n`, `median/p25/p75/min/max_cents` (nulos se amostra insuficiente), `source_ids` | Retrato diário (`region` = `BR` ou UF) usado **só** como base de comparação das variações; indicadores atuais são calculados ao vivo |
 | `email_verifications` | `user_id`, `email`, `token_hash` (único), `expires_at` (48 h), `used_at` | Só o **hash**; uso único; valem só se o e-mail da conta não mudou. `users.email_verified_at` (nulo = não verificado; contas anteriores à migration 004 ficam nulas) |
 | `password_resets` | `user_id`, `token_hash` (único), `expires_at`, `used_at`, `ip` | Só o **hash** SHA-256 do token; uso único; um novo pedido invalida os anteriores |
 | `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |

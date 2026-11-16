@@ -61,6 +61,16 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - Duplicados entre fontes são *prováveis* (mesma impressão digital: marca, modelo, versão, anos, faixa de 5.000 km, cidade/UF); registros nunca são fundidos nem apagados.
 - Valores fora do vocabulário (combustível, câmbio) viram nulos; nada é inventado.
 
+### Radar de Mercado (indicadores) — metodologia
+- **Universo:** apenas anúncios *observados* (`observed_status = observed`) de fontes com termos aprovados **e** `allowedUses.aggregate`. Um anúncio por grupo de prováveis duplicados (o observado mais recentemente). Revogar uma fonte a remove dos indicadores imediatamente; histórico que a inclua deixa de servir de base de variação.
+- **Faixa de referência:** mediana e intervalo P25–P75 (quantis com interpolação linear) após remover valores extremos pelas cercas de Tukey (1,5×IQR) quando há amostra (≥ 8). O número de extremos excluídos é sempre informado.
+- **Amostra insuficiente** (n < `minSampleForStats`, padrão 10): sem faixa, sem mediana, sem posição de preço, sem variação; só o volume e a explicação.
+- **Confiabilidade** (0–5 pontos): amostra (≥ mínimo: 1; ≥ `minSampleForHighConfidence`: 2) + 2 ou mais fontes (1) + dados recentes (1) + preços coesos, (P75−P25)/mediana ≤ 0,35 (1). ≥ 4 alta · ≥ 2 média · senão baixa. **Fonte única nunca passa de "média".**
+- **Posição do preço:** "abaixo / dentro / acima da faixa observada". Nunca "barato", "caro" ou "suspeito": preço anunciado ≠ preço negociado, e versão, quilometragem e estado do veículo não estão refletidos. Baixo preço não é fraude.
+- **Variação:** mediana atual contra o retrato de ~`trendWindowDays` (7) atrás (tolerância de 3 dias), só se ambos tiverem amostra suficiente; marcada *relevante* a partir de `relevantVariationPct` (3%). Sem histórico real → "indisponível", nunca estimada.
+- **Interesse na plataforma:** usuários distintos que interagiram com anúncios do Trato Feito (visualizar, favoritar, contato, chat, swipe, compartilhar) por modelo. **Não é a procura do mercado nem venda.** Buscas ainda não entram. Contagens só com ≥ `privacyMinUsers` (5) usuários distintos; abaixo disso nada é divulgado. "Usuários por anúncio" só aparece com oferta suficiente.
+- **Valores iniciais** dos parâmetros são conservadores e **sem validação estatística com dados reais**; ajuste em `/admin/market/settings`.
+
 ### IA
 
 Só sugere (resumo, intenção, objeções, próximos passos, respostas, classificação de lead, ranqueamento do feed). `autoSend: false`. Toda saída do provedor `rules` deriva dos dados recebidos.

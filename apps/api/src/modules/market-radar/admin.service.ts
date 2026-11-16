@@ -4,6 +4,7 @@ import { audit } from '../../shared/audit.js';
 import { badRequest, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { isRunnable, type SourceRow } from './ingestion.service.js';
+import { getSettings, SETTING_DEFAULTS, settingsSchema } from './settings.js';
 import { getAdapter } from './sources/registry.js';
 
 const mapSource = (s: any) => ({
@@ -74,4 +75,27 @@ export async function listRuns(sourceId?: string, limit = 30) {
       WHERE ($1::uuid IS NULL OR r.source_id = $1) ORDER BY r.started_at DESC LIMIT $2`, [sourceId ?? null, Math.min(limit, 100)]);
   return { runs: rows.map((r) => ({ id: r.id, source: r.code, status: r.status, complete: r.complete, startedAt: r.started_at, finishedAt: r.finished_at,
     seen: r.seen_count, created: r.created_count, updated: r.updated_count, priceChanges: r.price_changes, rejected: r.rejected_count, errorCode: r.error_code, errorMessage: r.error_message })) };
+}
+
+export async function readSettings() {
+  return { settings: await getSettings(), defaults: SETTING_DEFAULTS, note: 'Valores iniciais conservadores, sem validação estatística com dados reais.' };
+}
+
+export async function updateSettings(actorId: string, raw: unknown) {
+  const input = settingsSchema.refine((v) => Object.keys(v).length > 0, { message: 'Nada para alterar' }).parse(raw);
+  const before = await getSettings();
+  const next = { ...before, ...input };
+  if (next.minSampleForHighConfidence < next.minSampleForStats) throw badRequest('minSampleForHighConfidence não pode ser menor que minSampleForStats.');
+  for (const [k, v] of Object.entries(input)) {
+    await query(`INSERT INTO market_settings (key, value, updated_by, updated_at) VALUES ($1,$2,$3,now())
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`, [k, JSON.stringify(v), actorId]);
+  }
+  await audit({ actorId, action: 'market.settings_updated', entityType: 'market_settings', data: { before: Object.fromEntries(Object.keys(input).map((k) => [k, (before as any)[k]])), after: input } });
+  return readSettings();
+}
+
+export async function triggerAggregate(actorId: string) {
+  const jobId = await enqueue('market.aggregate', {}, { dedupKey: 'market.aggregate:manual' });
+  await audit({ actorId, action: 'market.aggregate_requested', entityType: 'market_aggregates' });
+  return { queued: Boolean(jobId) };
 }
