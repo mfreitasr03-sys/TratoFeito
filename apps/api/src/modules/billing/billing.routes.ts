@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate, requireStore } from '../../shared/auth.js';
 import { ah, parse } from '../../shared/http.js';
 import * as svc from './billing.service.js';
+import * as stripeSvc from './stripe.service.js';
 
 export const billingRouter = Router();
 
@@ -21,6 +22,15 @@ billingRouter.post('/billing/subscribe', requireStore('owner'), ah(async (req, r
   const { planId } = parse(z.object({ planId: z.string().uuid() }), req.body);
   const out = await svc.subscribe(req.store!.id, planId, req.user!.id);
   res.status(201).json(out);
+}));
+
+billingRouter.post('/billing/checkout', requireStore('owner'), ah(async (req, res) => {
+  const { planId } = parse(z.object({ planId: z.string().uuid() }), req.body);
+  res.status(201).json(await stripeSvc.createCheckout(req.store!.id, planId, req.user!.id));
+}));
+
+billingRouter.post('/billing/portal', requireStore('owner'), ah(async (req, res) => {
+  res.status(201).json(await stripeSvc.createPortal(req.store!.id, req.user!.id));
 }));
 
 billingRouter.post('/billing/cancel', requireStore('owner'), ah(async (req, res) => {

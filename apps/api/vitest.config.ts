@@ -20,6 +20,8 @@ export default defineConfig({
       STORAGE_LOCAL_DIR: './storage-test',
       LOG_LEVEL: 'silent',
       MAIL_DRIVER: 'memory',
+      STRIPE_SECRET_KEY: '',
+      STRIPE_WEBHOOK_SECRET: '',
     },
   },
 });

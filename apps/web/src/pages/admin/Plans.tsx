@@ -3,7 +3,7 @@ import { Badge, Empty, ErrorBox, Field, Modal, PageLoading, errMsg, useFetch, us
 import { api } from '../../lib/api';
 import { brl, centsToReais, reaisToCents } from '../../lib/format';
 
-interface Plan { id: string; code: string; name: string; description?: string | null; priceCents: number; currency: string; billingInterval: 'month' | 'year'; maxVehicles: number | null; maxMembers: number | null; maxPhotosPerVehicle: number | null; features: string[]; isActive: boolean }
+interface Plan { id: string; code: string; name: string; description?: string | null; priceCents: number; currency: string; billingInterval: 'month' | 'year'; maxVehicles: number | null; maxMembers: number | null; maxPhotosPerVehicle: number | null; features: string[]; isActive: boolean; stripePriceId?: string | null }
 
 const lim = (v: number | null) => (v == null ? 'Ilimitado' : String(v));
 const toLimit = (s: string) => (s.trim() === '' ? null : Math.max(1, parseInt(s, 10) || 1));
@@ -13,7 +13,7 @@ function PlanForm({ plan, onClose, onDone }: { plan: Plan | null; onClose: () =>
   const [f, setF] = useState({
     code: plan?.code ?? '', name: plan?.name ?? '', description: plan?.description ?? '', price: centsToReais(plan?.priceCents ?? 0) || '0',
     interval: plan?.billingInterval ?? 'month', maxVehicles: plan?.maxVehicles?.toString() ?? '', maxMembers: plan?.maxMembers?.toString() ?? '',
-    maxPhotos: plan?.maxPhotosPerVehicle?.toString() ?? '', features: (plan?.features ?? []).join('\n'), isActive: plan?.isActive ?? true,
+    maxPhotos: plan?.maxPhotosPerVehicle?.toString() ?? '', features: (plan?.features ?? []).join('\n'), isActive: plan?.isActive ?? true, stripePriceId: plan?.stripePriceId ?? '',
   });
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f, v: string | boolean) => setF((p) => ({ ...p, [k]: v }));
@@ -25,6 +25,7 @@ function PlanForm({ plan, onClose, onDone }: { plan: Plan | null; onClose: () =>
       name: f.name.trim(), description: f.description.trim() || undefined, priceCents, billingInterval: f.interval,
       maxVehicles: toLimit(f.maxVehicles), maxMembers: toLimit(f.maxMembers), maxPhotosPerVehicle: toLimit(f.maxPhotos),
       features: f.features.split('\n').map((s) => s.trim()).filter(Boolean), isActive: f.isActive,
+      stripePriceId: f.stripePriceId.trim() || null,
     };
     setBusy(true); setErr('');
     try {
@@ -46,6 +47,7 @@ function PlanForm({ plan, onClose, onDone }: { plan: Plan | null; onClose: () =>
         <Field label="Máx. fotos por veículo" hint="Vazio = ilimitado"><input className="input" inputMode="numeric" value={f.maxPhotos} onChange={(e) => set('maxPhotos', e.target.value.replace(/\D/g, ''))} /></Field>
         <Field label="Disponível para contratação"><select className="select" value={f.isActive ? '1' : '0'} onChange={(e) => set('isActive', e.target.value === '1')}><option value="1">Ativo</option><option value="0">Inativo</option></select></Field>
       </div>
+      <Field label="Price ID do Stripe" hint="Opcional. Cole o ID (price_...) do Stripe; valor, moeda e periodicidade são conferidos ao salvar. Sem vínculo, o plano não pode ser pago online."><input className="input" placeholder="price_..." value={f.stripePriceId} onChange={(e) => set('stripePriceId', e.target.value)} /></Field>
       <Field label="Descrição"><textarea className="textarea" rows={2} maxLength={500} value={f.description} onChange={(e) => set('description', e.target.value)} /></Field>
       <Field label="Recursos (um por linha)"><textarea className="textarea" rows={4} value={f.features} onChange={(e) => set('features', e.target.value)} /></Field>
       {err && <div className="alert" role="alert">{err}</div>}
@@ -75,6 +77,7 @@ export default function Plans() {
             <div className="card-title"><h3>{p.name}</h3><Badge tone={p.isActive ? 'green' : 'gray'}>{p.isActive ? 'Ativo' : 'Inativo'}</Badge></div>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{brl(p.priceCents)}<span className="muted small"> / {p.billingInterval === 'year' ? 'ano' : 'mês'}</span></div>
             <p className="small muted">{p.code}{p.description ? ` · ${p.description}` : ''}</p>
+            {p.stripePriceId && <p className="small"><Badge tone="green">Stripe vinculado</Badge></p>}
             <ul className="small" style={{ paddingLeft: 18 }}>
               <li>Veículos: {lim(p.maxVehicles)}</li><li>Membros: {lim(p.maxMembers)}</li><li>Fotos por veículo: {lim(p.maxPhotosPerVehicle)}</li>
               {p.features.map((x) => <li key={x}>{x}</li>)}

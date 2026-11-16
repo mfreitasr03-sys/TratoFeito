@@ -36,7 +36,7 @@ Servir `apps/web/dist` como estático (fallback para `index.html`, é SPA) e enc
 ## ⚠️ Antes de produção
 1. **Imagens**: o driver é disco local (`STORAGE_DRIVER=local`) — não escala e se perde em containers efêmeros. Implementar driver S3 + CDN ou montar volume persistente.
 2. **Tempo real**: hub SSE e tickets em memória → apenas **1 instância** da API até migrar para Redis.
-3. **Pagamentos**: sem gateway; confirmação manual pelo admin.
+3. **Pagamentos (Stripe)**: defina `STRIPE_SECRET_KEY` e `STRIPE_WEBHOOK_SECRET`. No painel do Stripe: (a) crie Produto + Price recorrente (BRL) por plano pago, em modo **teste** primeiro; (b) ative o Customer Portal; (c) crie o endpoint de webhook `https://SUA_API/api/webhooks/stripe` com os eventos `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`; (d) em Admin > Planos cole o `price_...` em cada plano (o sistema confere o valor). Local: `stripe listen --forward-to localhost:4000/api/webhooks/stripe`. Chave de teste e de produção não se misturam. Sem as variáveis, vale a confirmação manual.
 4. **E-mail**: a recuperação de senha exige envio real. Em produção a API **não sobe** sem `MAIL_DRIVER=smtp` e `SMTP_URL` (use um provedor transacional com SPF/DKIM configurados no domínio do `MAIL_FROM`); defina `WEB_URL` com a URL pública do front, usada no link.
 5. **Segurança**: verificação de e-mail não existe; tokens em `localStorage`; dependências sem advisories no momento (`npm audit` limpo).
 6. **LGPD**: publicar Termos/Política, definir retenção de `interest_events` e `audit_events`.

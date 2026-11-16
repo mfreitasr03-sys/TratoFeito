@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { one, query, withTransaction } from '../../db/pool.js';
 import { audit } from '../../shared/audit.js';
 import { badRequest, conflict, notFound, paymentRequired } from '../../shared/errors.js';
+import { gateway } from '../../shared/payment-gateway.js';
 
 export const planSchema = z.object({
   code: z.string().trim().min(2).max(40).regex(/^[a-z0-9_-]+$/, 'Use apenas letras minúsculas, números, - e _'),
@@ -15,6 +16,8 @@ export const planSchema = z.object({
   maxPhotosPerVehicle: z.number().int().positive().nullable().optional(),
   features: z.array(z.string().max(120)).max(30).default([]),
   isActive: z.boolean().default(true),
+  // ID do Price no Stripe (price_...). Valor/moeda/periodicidade são conferidos com o Stripe ao salvar.
+  stripePriceId: z.string().trim().regex(/^price_[A-Za-z0-9]+$/, 'ID de preço do Stripe inválido (começa com price_)').nullable().optional(),
 });
 
 export const mapPlan = (p: any) => ({
@@ -30,7 +33,12 @@ export const mapPlan = (p: any) => ({
   maxPhotosPerVehicle: p.max_photos_per_vehicle,
   features: p.features,
   isActive: p.is_active,
+  // true quando o plano pago pode ser contratado pelo checkout do Stripe
+  checkoutAvailable: Boolean(p.stripe_price_id) && gateway().enabled,
 });
+
+/** Visão do administrador da plataforma: inclui o vínculo com o Stripe. */
+export const mapAdminPlan = (p: any) => ({ ...mapPlan(p), stripePriceId: p.stripe_price_id ?? null });
 
 export async function listActivePlans() {
   return (await query('SELECT * FROM plans WHERE is_active ORDER BY price_cents')).map(mapPlan);
@@ -77,6 +85,8 @@ export async function usage(storeId: string) {
   const v = await one<{ n: number }>(`SELECT count(*)::int AS n FROM vehicles WHERE store_id=$1 AND status NOT IN ('sold','archived')`, [storeId]);
   const m = await one<{ n: number }>(`SELECT count(*)::int AS n FROM store_members WHERE store_id=$1 AND status='active'`, [storeId]);
   return {
+    paymentProvider: gateway().enabled ? 'stripe' : 'manual',
+    managedByStripe: Boolean(sub?.stripe_subscription_id),
     subscription: sub && {
       id: sub.id,
       status: sub.status,
@@ -109,6 +119,10 @@ function addInterval(from: Date, interval: string) {
 export async function subscribe(storeId: string, planId: string, actorId: string) {
   const plan = await one<any>('SELECT * FROM plans WHERE id = $1 AND is_active', [planId]);
   if (!plan) throw notFound('Plano não encontrado');
+  // Com Stripe ativo, plano pago só entra pelo checkout (nunca por "contratação" direta sem pagamento).
+  if (plan.price_cents > 0 && gateway().enabled) throw badRequest('Planos pagos são contratados pelo checkout seguro.');
+  const stripeManaged = await one(`SELECT 1 FROM subscriptions WHERE store_id = $1 AND status <> 'canceled' AND stripe_subscription_id IS NOT NULL`, [storeId]);
+  if (stripeManaged) throw conflict('Há uma assinatura paga ativa. Cancele a renovação em "Gerenciar pagamento"; a troca para outro plano fica disponível ao fim do período.');
   return withTransaction(async (db) => {
     await query(`UPDATE subscriptions SET status='canceled', updated_at=now() WHERE store_id=$1 AND status <> 'canceled'`, [storeId], db);
     const free = plan.price_cents === 0;
@@ -133,6 +147,8 @@ export async function subscribe(storeId: string, planId: string, actorId: string
 export async function cancel(storeId: string, actorId: string) {
   const sub = await currentSubscription(storeId);
   if (!sub) throw notFound('Nenhuma assinatura ativa');
+  // Assinatura paga: o cancelamento precisa acontecer no Stripe, senão a cobrança continuaria.
+  if (sub.stripe_subscription_id) await gateway().setCancelAtPeriodEnd(sub.stripe_subscription_id, true);
   await query('UPDATE subscriptions SET cancel_at_period_end = true, updated_at = now() WHERE id = $1', [sub.id]);
   await audit({ actorId, storeId, action: 'subscription.cancel_requested', entityType: 'subscription', entityId: sub.id });
 }
@@ -148,6 +164,7 @@ export async function listPayments(storeId: string) {
 export async function markPaymentPaid(paymentId: string, actorId: string) {
   const p = await one<any>('SELECT * FROM payments WHERE id = $1', [paymentId]);
   if (!p) throw notFound('Pagamento não encontrado');
+  if (p.provider !== 'manual') throw badRequest('Pagamentos online são confirmados automaticamente pelo provedor.');
   if (p.status === 'paid') throw conflict('Pagamento já confirmado');
   if (p.status !== 'pending') throw badRequest('Apenas pagamentos pendentes podem ser confirmados');
   await withTransaction(async (db) => {

@@ -8,6 +8,8 @@ import { adminRouter } from './modules/admin/admin.routes.js';
 import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { billingRouter } from './modules/billing/billing.routes.js';
+import { handleStripeEvent } from './modules/billing/stripe.service.js';
+import { gateway } from './shared/payment-gateway.js';
 import { chatRouter } from './modules/chat/chat.routes.js';
 import { leadsRouter } from './modules/leads/leads.routes.js';
 import { marketRouter } from './modules/market/market.routes.js';
@@ -25,6 +27,28 @@ export function createApp() {
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((s) => s.trim()), credentials: false }));
   app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+  // Webhook do Stripe: precisa do corpo BRUTO para validar a assinatura, por isso vem antes do express.json.
+  app.post('/api/webhooks/stripe', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
+    const signature = req.headers['stripe-signature'];
+    let event;
+    try {
+      if (!gateway().enabled || typeof signature !== 'string' || !Buffer.isBuffer(req.body)) throw new Error('requisição inválida');
+      event = gateway().verifyWebhook(req.body, signature);
+    } catch (e) {
+      logger.warn({ err: (e as Error).message }, 'webhook Stripe rejeitado (assinatura inválida)');
+      res.status(400).json({ error: { code: 'invalid_signature', message: 'Assinatura inválida' } });
+      return;
+    }
+    try {
+      const result = await handleStripeEvent(event);
+      res.json({ received: true, result });
+    } catch (e) {
+      // 500 faz o Stripe reenviar o evento com backoff.
+      logger.error({ err: (e as Error).message, eventId: event.id, type: event.type }, 'falha ao processar webhook Stripe');
+      res.status(500).json({ error: { code: 'webhook_failed', message: 'Falha ao processar o evento' } });
+    }
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   // Imagens enviadas (driver local). Em produção, o driver S3/CDN substitui este bloco.

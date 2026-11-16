@@ -6,3 +6,4 @@ apps/api/storage
 *.log
 .DS_Store
 apps/api/storage-test
+storage-test
