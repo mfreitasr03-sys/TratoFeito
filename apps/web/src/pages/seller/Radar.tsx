@@ -4,27 +4,29 @@ import { Badge, Empty, ErrorBox, Field, Kpi, PageLoading, Tabs, useFetch } from 
 import { ConfidenceBadge, Demand, IndicatorMeta, PriceBand, Variation, plural, type DemandData, type IndicatorData, type VariationData } from '../../components/Indicator';
 import { brl, dateShort, num, reaisToCents } from '../../lib/format';
 import { Alerts, Opportunities } from './RadarOpportunities';
+import { Analyses } from './RadarAnalysis';
 import { ModelPicker, STORE, UFS, type Selected } from './radar-common';
 
-type Tab = 'overview' | 'opportunities' | 'alerts' | 'compare' | 'regions';
+type Tab = 'overview' | 'opportunities' | 'alerts' | 'analyses' | 'compare' | 'regions';
 const POSITION = { below_band: 'abaixo da faixa observada', within_band: 'dentro da faixa observada', above_band: 'acima da faixa observada' } as const;
 
 export default function Radar() {
   const [sp] = useSearchParams();
   const initial = sp.get('tab') as Tab | null; // permite abrir direto uma aba (ex.: /lojista/radar?tab=alerts)
-  const [tab, setTab] = useState<Tab>(initial && ['overview', 'opportunities', 'alerts', 'compare', 'regions'].includes(initial) ? initial : 'overview');
+  const [tab, setTab] = useState<Tab>(initial && ['overview', 'opportunities', 'alerts', 'analyses', 'compare', 'regions'].includes(initial) ? initial : 'overview');
   const [sel, setSel] = useState<Selected | null>(null);
   const open = (s: Selected, t: Tab) => { setSel(s); setTab(t); };
   return (
     <div className="col" style={{ gap: 16 }}>
-      <div className="page-head"><h1>Radar de Mercado</h1><Badge tone="green">Sem custo de créditos</Badge></div>
+      <div className="page-head"><h1>Radar de Mercado</h1><Badge tone="green">Radar geral sem custo</Badge></div>
       <div className="alert info" role="note">
         Os indicadores usam <b>preços anunciados</b>, não preços negociados. Anúncio que deixa de aparecer <b>não</b> significa venda. Cada número mostra fonte, período, região e grau de confiabilidade; com amostra pequena, não há estimativa.
       </div>
-      <Tabs value={tab} onChange={setTab} items={[{ id: 'overview', label: 'Visão geral' }, { id: 'opportunities', label: 'Oportunidades' }, { id: 'alerts', label: 'Alertas' }, { id: 'compare', label: 'Comparativo' }, { id: 'regions', label: 'Regiões' }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ id: 'overview', label: 'Visão geral' }, { id: 'opportunities', label: 'Oportunidades' }, { id: 'alerts', label: 'Alertas' }, { id: 'analyses', label: 'Análises' }, { id: 'compare', label: 'Comparativo' }, { id: 'regions', label: 'Regiões' }]} />
       {tab === 'overview' && <Overview onOpen={open} />}
       {tab === 'opportunities' && <Opportunities />}
       {tab === 'alerts' && <Alerts />}
+      {tab === 'analyses' && <Analyses />}
       {tab === 'compare' && <Compare sel={sel} setSel={setSel} />}
       {tab === 'regions' && <Regions sel={sel} setSel={setSel} />}
     </div>

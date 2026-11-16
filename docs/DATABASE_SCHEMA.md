@@ -59,6 +59,7 @@ erDiagram
 | `credit_plan_grants` | `plan_id`, `credits` | Créditos por período de assinatura, por plano |
 | `credit_wallets` | `store_id`, `balance` (≥ 0) | Saldo atual (cache do extrato), com bloqueio de linha nas movimentações |
 | `credit_ledger` | `kind` (`grant`,`adjustment`,`consume`,`refund`,`metered`), `amount`, `would_cost`, `action`, `idempotency_key`, `refund_of`, `balance_after`; único `(store_id, idempotency_key)` e um estorno por débito | Extrato imutável (fonte da verdade). `metered` = uso registrado sem cobrança (modo ilimitado) |
+| `market_analyses` | `store_id`, `created_by`, `params`, `result` (jsonb), `credit_entry_id` → `credit_ledger`, `idempotency_key`; único `(store_id, idempotency_key)` | Análises aprofundadas salvas (retrato no momento do pedido), por loja |
 | `email_verifications` | `user_id`, `email`, `token_hash` (único), `expires_at` (48 h), `used_at` | Só o **hash**; uso único; valem só se o e-mail da conta não mudou. `users.email_verified_at` (nulo = não verificado; contas anteriores à migration 004 ficam nulas) |
 | `password_resets` | `user_id`, `token_hash` (único), `expires_at`, `used_at`, `ip` | Só o **hash** SHA-256 do token; uso único; um novo pedido invalida os anteriores |
 | `sessions` | `user_id`, `refresh_hash` (único), `user_agent`, `ip`, `expires_at`, `revoked_at` | Só o **hash** SHA-256 do refresh token é guardado |
