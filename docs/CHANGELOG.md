@@ -3,6 +3,13 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 6: feeds de parceiros)
+- Camada GENÉRICA para qualquer parceiro que envie um arquivo de estoque (CSV): cada parceiro é uma fonte `partner_feed` com mapeamento de colunas próprio (campo canônico → coluna do arquivo), separador (detecção automática), unidade do preço e valores padrão. Nenhum parceiro tem tratamento especial no código; Localiza, Movida ou qualquer outro entram só por cadastro.
+- Migration 011 (reversível): `market_feed_configs`, `market_feed_uploads`, `market_feed_rows`.
+- Admin (`/admin/mercado`): cadastrar parceiro (nasce sem termos e desabilitado), aprovar contrato e usos permitidos, mapear colunas, validar arquivo sem gravar e enviar. Rotas `POST /admin/market/sources`, `GET|PUT /admin/market/sources/:id/feed`, `POST /admin/market/sources/:id/feed/uploads`.
+- Regras: nada é gravado antes da aprovação dos termos; cada arquivo é um retrato completo e processado UMA vez (reprocessar renovaria o "visto em"); arquivo mais novo substitui o pendente anterior; arquivo com data antiga é recusado; colunas não mapeadas nunca são guardadas; linhas brutas são apagadas após a coleta; leitura de UTF-8 ou Windows-1252.
+- 10 testes novos (120 no total); smoke com 37 telas.
+
 ### Adicionado (Radar de Mercado, PR 8: radar do estoque)
 - `GET /radar/stock` (gratuito, escopo da loja): compara cada veículo publicado/reservado da loja com a faixa P25–P75 do mercado (mesmo modelo e ano-modelo; se faltar amostra, modelo inteiro; sem amostra suficiente, sem comparação). Os anúncios da própria loja são excluídos da base. Mostra contagens de interesse nos próprios veículos, dica neutra (revisão sugerida para anúncio antigo acima da faixa) e "modelos com interesse que você não tem" (agregado, com k-anonimato). Nenhum preço é alterado automaticamente.
 - Nova configuração `stockStaleDays` (30, valor provisório, editável em `/admin/market/settings`). Aba "Meu estoque" no Radar; smoke com 36 telas; 6 testes novos.

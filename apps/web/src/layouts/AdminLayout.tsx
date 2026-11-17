@@ -10,6 +10,7 @@ export const adminNav: NavItem[] = [
   { to: '/admin/denuncias', label: 'Denúncias', icon: 'alert' },
   { to: '/admin/planos', label: 'Planos', icon: 'tag' },
   { to: '/admin/assinaturas', label: 'Assinaturas', icon: 'card' },
+  { to: '/admin/mercado', label: 'Fontes de mercado', icon: 'trend' },
   { to: '/admin/creditos', label: 'Créditos', icon: 'tag' },
   { to: '/admin/auditoria', label: 'Auditoria', icon: 'history' },
 ];

@@ -31,7 +31,7 @@ async function tryRefresh(): Promise<boolean> {
   return refreshing;
 }
 
-type Opts = { method?: string; body?: unknown; query?: Record<string, unknown>; store?: boolean | string; form?: FormData; raw?: boolean };
+type Opts = { method?: string; body?: unknown; query?: Record<string, unknown>; store?: boolean | string; form?: FormData; raw?: boolean; file?: Blob /* corpo binário (ex.: CSV) */ };
 
 export async function api<T = any>(path: string, o: Opts = {}, retry = true): Promise<T> {
   const qs = o.query ? Object.entries(o.query).filter(([, v]) => v !== undefined && v !== '' && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&') : '';
@@ -40,6 +40,7 @@ export async function api<T = any>(path: string, o: Opts = {}, retry = true): Pr
   if (o.store !== false) { const s = typeof o.store === 'string' ? o.store : storeSel.get(); if (s && (o.store || path.match(/^\/(inventory|crm|billing|stores\/current)/))) headers['X-Store-Id'] = s; }
   let body: BodyInit | undefined;
   if (o.form) body = o.form;
+  else if (o.file) { headers['Content-Type'] = o.file.type || 'text/csv'; body = o.file; }
   else if (o.body !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(o.body); }
   const res = await fetch(`${BASE}${path}${qs ? `?${qs}` : ''}`, { method: o.method ?? (body ? 'POST' : 'GET'), headers, body });
   if (res.status === 401 && retry && tokens.refresh && (await tryRefresh())) return api<T>(path, o, false);
