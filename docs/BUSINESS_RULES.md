@@ -79,6 +79,12 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
 - Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
 
+### Radar de Mercado (radar do estoque)
+- Compara o preço ANUNCIADO do estoque publicado/reservado da loja com a faixa observada (P25–P75) do mesmo modelo e ano-modelo; sem amostra mínima no ano, usa o modelo inteiro; sem amostra suficiente, não compara.
+- Anúncios da própria loja ficam fora da base de comparação. A comparação é nacional.
+- Linguagem neutra: "abaixo/dentro/acima da faixa observada", nunca "barato" ou "caro demais". Sugestão de revisão só para anúncio acima da faixa há `stockStaleDays` ou mais. Nenhum preço é alterado automaticamente.
+- Lacunas de estoque usam interesse agregado com k-anonimato (`privacyMinUsers`) e não representam procura do mercado nem vendas.
+
 ### Radar de Mercado (análise aprofundada e exportação)
 - **Análise** = relatório de UM modelo (opcionalmente UF e ano-modelo), gerado a pedido e **salvo como retrato**: reabrir não cobra e não muda os números. Cada pedido novo é uma nova análise.
 - **Sem amostra suficiente, não há análise nem cobrança** (422 com a contagem e o mínimo). O crédito só é consumido após essa verificação; se a geração falhar depois, a cobrança é estornada.

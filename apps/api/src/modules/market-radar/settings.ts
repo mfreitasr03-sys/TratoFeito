@@ -18,6 +18,7 @@ export const SETTING_DEFAULTS = {
   highlightLimit: 20,
   relevantVariationPct: 3,        // |variação| a partir da qual a mudança é marcada como relevante
   alertDemandChangePct: 25,       // variação do interesse (ou da relação interesse/oferta) a partir da qual um alerta é gerado
+  stockStaleDays: 30,             // dias de anúncio a partir dos quais o estoque é sinalizado para revisão quando o preço está acima da faixa
   opportunityBelowBandPct: 3,     // quanto abaixo do limite inferior da faixa (P25) o preço precisa estar para virar oportunidade
   opportunityLimit: 30,           // máximo de oportunidades devolvidas por consulta
   maxAlertRulesPerStore: 30,      // limite de regras de alerta por loja
@@ -38,6 +39,7 @@ export const settingsSchema = z.object({
   highlightLimit: z.number().int().min(5).max(100),
   relevantVariationPct: z.number().min(0.5).max(50),
   alertDemandChangePct: z.number().min(5).max(500),
+  stockStaleDays: z.number().int().min(1).max(365),
   opportunityBelowBandPct: z.number().min(0).max(50),
   opportunityLimit: z.number().int().min(5).max(100),
   maxAlertRulesPerStore: z.number().int().min(1).max(200),

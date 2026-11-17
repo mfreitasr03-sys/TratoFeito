@@ -60,6 +60,9 @@ Oportunidades e alertas: regras e alertas têm `store_id` e toda consulta/altera
 
 Análises e exportações: pertencem à loja (`store_id`; outra loja = 404), só carregam agregados, não aceitam parâmetros livres de SQL (filtros validados e parametrizados), e o CSV neutraliza injeção de fórmula (`=`, `+`, `-`, `@`). O consumo de crédito é idempotente e estornado em caso de falha.
 
+## Radar do estoque
+`/radar/stock` exige papel `seller` na loja do `X-Store-Id`; só lê veículos dessa loja e métricas agregadas. Interesse nos próprios veículos vem como contagens, sem identificar compradores; lacunas de estoque respeitam o k-anonimato. Coberto por testes de isolamento entre lojas e acesso.
+
 ## Créditos
 Somente o admin da plataforma altera política, custos, concessões e saldo (todas as ações auditadas); a loja só **lê** a própria carteira (isolada por `store_id`; não-membro recebe 403). Saldo e extrato mudam apenas dentro de transação com bloqueio da linha da carteira, com chave de idempotência e restrições no banco (saldo ≥ 0, um estorno por débito). O extrato não é editável.
 

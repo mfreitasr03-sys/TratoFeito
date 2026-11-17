@@ -167,6 +167,9 @@ Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâ
 
 Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`.
 
+### Radar do estoque (PR 8) — gratuito
+`GET /radar/stock?category=&status=published|reserved` (papel `seller`, loja via `X-Store-Id`). Devolve `summary` (total, abaixo/dentro/acima da faixa, sem amostra, valor em estoque, revisões sugeridas), `items[]` (veículo, `market` com posição, variação vs. mediana, faixa P25–P75, amostra, confiabilidade, fontes e base de comparação, ou `null` sem amostra suficiente; `interest` dos próprios veículos; `hint`), `gaps[]` (modelos com interesse agregado k-anônimo que a loja não tem), `settings` e `notes`. Nunca expõe vendedores, leads ou compradores.
+
 ### Análises aprofundadas e exportação (PR 5) — usam créditos conforme a política vigente
 | Método | Rota | Descrição |
 |---|---|---|
