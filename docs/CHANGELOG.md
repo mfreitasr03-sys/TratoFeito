@@ -3,6 +3,10 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR 8: radar do estoque)
+- `GET /radar/stock` (gratuito, escopo da loja): compara cada veículo publicado/reservado da loja com a faixa P25–P75 do mercado (mesmo modelo e ano-modelo; se faltar amostra, modelo inteiro; sem amostra suficiente, sem comparação). Os anúncios da própria loja são excluídos da base. Mostra contagens de interesse nos próprios veículos, dica neutra (revisão sugerida para anúncio antigo acima da faixa) e "modelos com interesse que você não tem" (agregado, com k-anonimato). Nenhum preço é alterado automaticamente.
+- Nova configuração `stockStaleDays` (30, valor provisório, editável em `/admin/market/settings`). Aba "Meu estoque" no Radar; smoke com 36 telas; 6 testes novos.
+
 ### Adicionado (Radar de Mercado, PR 5: análise aprofundada e exportação)
 - Migration 010 (reversível): `market_analyses`. API `/radar/analyses` (criar, listar, abrir) e exportação CSV; primeiro consumo real de créditos (`radar.deep_analysis`, `radar.export`), sem cobrar quando falta amostra. Aba "Análises" no Radar; smoke com 35 telas. Filtro de elegibilidade do Radar extraído para uma função única.
 ### Adicionado (Créditos, PR 3: política configurável)

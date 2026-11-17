@@ -21,7 +21,7 @@ export const isRunnable = (s: SourceRow) => s.enabled && s.terms_status === 'app
 const MAX_PAGES = 2000;
 const STALE_RUN_MINUTES = 60;
 
-async function loadAliases(): Promise<Aliases> {
+export async function loadAliases(): Promise<Aliases> {
   const rows = await query<{ kind: string; brand_key: string; alias_key: string; canonical_key: string }>('SELECT kind, brand_key, alias_key, canonical_key FROM catalog_aliases');
   const a: Aliases = { brand: new Map(), model: new Map() };
   for (const r of rows) {

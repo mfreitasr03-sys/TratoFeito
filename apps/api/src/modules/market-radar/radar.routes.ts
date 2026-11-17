@@ -5,6 +5,7 @@ import { ah, parse } from '../../shared/http.js';
 import * as alerts from './alerts.service.js';
 import * as analysis from './analysis.service.js';
 import * as opps from './opportunities.service.js';
+import * as stock from './stock.service.js';
 import * as svc from './radar.service.js';
 
 /**
@@ -55,3 +56,6 @@ radarRouter.get('/radar/analyses/:id/export', ah(async (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="${filename}"`); res.setHeader('Cache-Control', 'no-store');
   res.send(csv);
 }));
+
+// Radar do estoque: o estoque da PRÓPRIA loja contra o mercado agregado. Gratuito.
+radarRouter.get('/radar/stock', ah(async (req, res) => { res.json(await stock.stockRadar(req.store!.id, parse(stock.stockSchema, req.query))); }));

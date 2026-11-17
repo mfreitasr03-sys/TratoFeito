@@ -5,6 +5,8 @@ import type { MarketSettings } from './settings.js';
 export interface SegmentFilters {
   category?: 'car' | 'motorcycle'; brandKey?: string; modelKey?: string; modelYear?: number; versionKey?: string;
   fuel?: string; transmission?: string; state?: string; mileageMin?: number; mileageMax?: number;
+  /** Exclui da base os anúncios internos desta loja (usado ao comparar o estoque dela com o mercado: ela não entra na própria referência). */
+  excludeStoreId?: string;
 }
 export type GroupBy = 'model' | 'model_region' | 'model_year' | 'model_model_year' | 'all';
 
@@ -45,6 +47,7 @@ export function eligibleFilter(f: SegmentFilters): { where: string[]; p: unknown
   if (f.state) add('l.state = ?', f.state);
   if (f.mileageMin != null) add('l.mileage >= ?', f.mileageMin);
   if (f.mileageMax != null) add('l.mileage <= ?', f.mileageMax);
+  if (f.excludeStoreId) add('NOT EXISTS (SELECT 1 FROM vehicles xv WHERE xv.id = l.ref_vehicle_id AND xv.store_id = ?)', f.excludeStoreId);
   return { where, p };
 }
 
