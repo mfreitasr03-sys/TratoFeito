@@ -4,6 +4,7 @@ import { authenticate, requirePlatformAdmin } from '../../shared/auth.js';
 import { ah, parse } from '../../shared/http.js';
 import * as svc from './admin.service.js';
 import * as feed from './partner-feed.service.js';
+import { getTelemetry } from './telemetry.service.js';
 
 // Somente administrador da plataforma. Não há rota de mercado para lojistas neste PR.
 export const marketAdminRouter = Router();
@@ -26,6 +27,12 @@ marketAdminRouter.post('/admin/market/sources/:id/feed/uploads', express.raw({ t
 marketAdminRouter.get('/admin/market/runs', ah(async (req, res) => {
   const q = parse(z.object({ sourceId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }), req.query);
   res.json(await svc.listRuns(q.sourceId, q.limit));
+}));
+
+// Telemetria de frescor e coletas (S0): somente leitura. Não é indicador de mercado e nenhum cálculo do Radar lê estes dados.
+marketAdminRouter.get('/admin/market/telemetry', ah(async (req, res) => {
+  const q = parse(z.object({ sourceId: z.string().uuid().optional(), days: z.coerce.number().int().min(1).max(365).default(30), runs: z.coerce.number().int().min(1).max(100).default(30) }), req.query);
+  res.json(await getTelemetry({ sourceId: q.sourceId, snapshotDays: q.days, runs: q.runs }));
 }));
 
 marketAdminRouter.get('/admin/market/settings', ah(async (_req, res) => { res.json(await svc.readSettings()); }));

@@ -1,0 +1,1030 @@
+{
+  "compare": {
+    "vehicle": {
+      "category": "car",
+      "brand": "goldmarca",
+      "model": "goldmodelo",
+      "brandKey": "goldmarca",
+      "modelKey": "goldmodelo"
+    },
+    "filters": {
+      "modelYear": null,
+      "versionKey": null,
+      "fuel": null,
+      "transmission": null,
+      "state": null,
+      "mileageMin": null,
+      "mileageMax": null
+    },
+    "indicator": {
+      "region": "BR",
+      "regionLabel": "Todas as regiões com dados",
+      "sample": {
+        "n": 36,
+        "observed": 36,
+        "excludedOutliers": 0,
+        "minRequired": 10
+      },
+      "price": {
+        "medianCents": 7700000,
+        "p25Cents": 6537500,
+        "p75Cents": 7912500,
+        "minCents": 5000000,
+        "maxCents": 8350000
+      },
+      "sources": [
+        {
+          "code": "<src>",
+          "name": "<src>",
+          "kind": "partner_feed"
+        }
+      ],
+      "period": {
+        "from": "<ts>",
+        "to": "<ts>"
+      },
+      "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+      "confidence": {
+        "level": "medium",
+        "score": 4,
+        "reasons": [
+          "amostra grande (36 anúncios)",
+          "apenas 1 fonte",
+          "dados recentes (últimos 7 dias)",
+          "preços coesos",
+          "fonte única limita a confiabilidade a \"média\""
+        ]
+      }
+    },
+    "byModelYear": [
+      {
+        "modelYear": 2022,
+        "indicator": {
+          "region": "BR",
+          "regionLabel": "Todas as regiões com dados",
+          "sample": {
+            "n": 22,
+            "observed": 24,
+            "excludedOutliers": 2,
+            "minRequired": 10
+          },
+          "price": {
+            "medianCents": 7875000,
+            "p25Cents": 7750000,
+            "p75Cents": 8087500,
+            "minCents": 7600000,
+            "maxCents": 8350000
+          },
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "medium",
+            "score": 3,
+            "reasons": [
+              "amostra pequena (22 anúncios; 30+ para pontuar como grande)",
+              "apenas 1 fonte",
+              "dados recentes (últimos 7 dias)",
+              "preços coesos"
+            ]
+          }
+        }
+      },
+      {
+        "modelYear": 2020,
+        "indicator": {
+          "region": "BR",
+          "regionLabel": "Todas as regiões com dados",
+          "sample": {
+            "n": 12,
+            "observed": 12,
+            "excludedOutliers": 0,
+            "minRequired": 10
+          },
+          "price": {
+            "medianCents": 6475000,
+            "p25Cents": 6337500,
+            "p75Cents": 6612500,
+            "minCents": 6200000,
+            "maxCents": 6750000
+          },
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "medium",
+            "score": 3,
+            "reasons": [
+              "amostra pequena (12 anúncios; 30+ para pontuar como grande)",
+              "apenas 1 fonte",
+              "dados recentes (últimos 7 dias)",
+              "preços coesos"
+            ]
+          }
+        }
+      }
+    ],
+    "position": {
+      "priceCents": 6000000,
+      "position": "below_band",
+      "bandCents": {
+        "p25": 6537500,
+        "p75": 7912500
+      },
+      "note": "Compara o preço informado com a faixa de preços ANUNCIADOS; não é preço negociado, e diferenças de versão, quilometragem e estado do veículo não estão refletidas."
+    },
+    "variation": {
+      "available": true,
+      "pct": 4.1,
+      "fromCents": 7400000,
+      "toCents": 7700000,
+      "baselineDate": "<ts>",
+      "baselineSample": 20,
+      "windowDays": 7,
+      "relevant": true,
+      "basis": "mediana de anúncios observados; não é preço negociado"
+    },
+    "demand": {
+      "available": false,
+      "reason": "menos de 5 usuários distintos no período: não divulgado para proteger a privacidade",
+      "windowDays": 7,
+      "label": "Interesse na plataforma (interações de usuários do Trato Feito); não representa a procura do mercado nem vendas."
+    }
+  },
+  "compareRJ": {
+    "vehicle": {
+      "category": "car",
+      "brand": "goldmarca",
+      "model": "goldmodelo",
+      "brandKey": "goldmarca",
+      "modelKey": "goldmodelo"
+    },
+    "filters": {
+      "modelYear": 2022,
+      "versionKey": null,
+      "fuel": null,
+      "transmission": null,
+      "state": "RJ",
+      "mileageMin": null,
+      "mileageMax": null
+    },
+    "indicator": {
+      "region": "RJ",
+      "regionLabel": "RJ",
+      "sample": {
+        "n": 16,
+        "observed": 18,
+        "excludedOutliers": 2,
+        "minRequired": 10
+      },
+      "price": {
+        "medianCents": 7975000,
+        "p25Cents": 7787500,
+        "p75Cents": 8162500,
+        "minCents": 7600000,
+        "maxCents": 8350000
+      },
+      "sources": [
+        {
+          "code": "<src>",
+          "name": "<src>",
+          "kind": "partner_feed"
+        }
+      ],
+      "period": {
+        "from": "<ts>",
+        "to": "<ts>"
+      },
+      "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+      "confidence": {
+        "level": "medium",
+        "score": 3,
+        "reasons": [
+          "amostra pequena (16 anúncios; 30+ para pontuar como grande)",
+          "apenas 1 fonte",
+          "dados recentes (últimos 7 dias)",
+          "preços coesos"
+        ]
+      }
+    },
+    "byModelYear": [
+      {
+        "modelYear": 2022,
+        "indicator": {
+          "region": "RJ",
+          "regionLabel": "RJ",
+          "sample": {
+            "n": 16,
+            "observed": 18,
+            "excludedOutliers": 2,
+            "minRequired": 10
+          },
+          "price": {
+            "medianCents": 7975000,
+            "p25Cents": 7787500,
+            "p75Cents": 8162500,
+            "minCents": 7600000,
+            "maxCents": 8350000
+          },
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "medium",
+            "score": 3,
+            "reasons": [
+              "amostra pequena (16 anúncios; 30+ para pontuar como grande)",
+              "apenas 1 fonte",
+              "dados recentes (últimos 7 dias)",
+              "preços coesos"
+            ]
+          }
+        }
+      },
+      {
+        "modelYear": 2020,
+        "indicator": {
+          "region": "RJ",
+          "regionLabel": "RJ",
+          "sample": {
+            "n": 12,
+            "observed": 12,
+            "excludedOutliers": 0,
+            "minRequired": 10
+          },
+          "price": {
+            "medianCents": 6475000,
+            "p25Cents": 6337500,
+            "p75Cents": 6612500,
+            "minCents": 6200000,
+            "maxCents": 6750000
+          },
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "medium",
+            "score": 3,
+            "reasons": [
+              "amostra pequena (12 anúncios; 30+ para pontuar como grande)",
+              "apenas 1 fonte",
+              "dados recentes (últimos 7 dias)",
+              "preços coesos"
+            ]
+          }
+        }
+      }
+    ],
+    "position": null,
+    "variation": {
+      "available": false,
+      "reason": "sem histórico de ~7 dias atrás",
+      "windowDays": 7
+    },
+    "demand": {
+      "available": false,
+      "reason": "menos de 5 usuários distintos no período: não divulgado para proteger a privacidade",
+      "windowDays": 7,
+      "label": "Interesse na plataforma (interações de usuários do Trato Feito); não representa a procura do mercado nem vendas."
+    }
+  },
+  "regions": {
+    "vehicle": {
+      "category": "car",
+      "brandKey": "goldmarca",
+      "modelKey": "goldmodelo"
+    },
+    "national": {
+      "region": "BR",
+      "regionLabel": "Todas as regiões com dados",
+      "sample": {
+        "n": 36,
+        "observed": 36,
+        "excludedOutliers": 0,
+        "minRequired": 10
+      },
+      "price": {
+        "medianCents": 7700000,
+        "p25Cents": 6537500,
+        "p75Cents": 7912500,
+        "minCents": 5000000,
+        "maxCents": 8350000
+      },
+      "sources": [
+        {
+          "code": "<src>",
+          "name": "<src>",
+          "kind": "partner_feed"
+        }
+      ],
+      "period": {
+        "from": "<ts>",
+        "to": "<ts>"
+      },
+      "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+      "confidence": {
+        "level": "medium",
+        "score": 4,
+        "reasons": [
+          "amostra grande (36 anúncios)",
+          "apenas 1 fonte",
+          "dados recentes (últimos 7 dias)",
+          "preços coesos",
+          "fonte única limita a confiabilidade a \"média\""
+        ]
+      }
+    },
+    "regions": [
+      {
+        "state": "RJ",
+        "indicator": {
+          "region": "RJ",
+          "regionLabel": "RJ",
+          "sample": {
+            "n": 30,
+            "observed": 30,
+            "excludedOutliers": 0,
+            "minRequired": 10
+          },
+          "price": {
+            "medianCents": 7625000,
+            "p25Cents": 6462500,
+            "p75Cents": 7987500,
+            "minCents": 5000000,
+            "maxCents": 8350000
+          },
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "medium",
+            "score": 4,
+            "reasons": [
+              "amostra grande (30 anúncios)",
+              "apenas 1 fonte",
+              "dados recentes (últimos 7 dias)",
+              "preços coesos",
+              "fonte única limita a confiabilidade a \"média\""
+            ]
+          }
+        },
+        "variation": {
+          "available": false,
+          "reason": "sem histórico de ~7 dias atrás",
+          "windowDays": 7
+        }
+      },
+      {
+        "state": "SP",
+        "indicator": {
+          "region": "SP",
+          "regionLabel": "SP",
+          "sample": {
+            "n": 6,
+            "observed": 6,
+            "excludedOutliers": 0,
+            "minRequired": 10
+          },
+          "price": null,
+          "sources": [
+            {
+              "code": "<src>",
+              "name": "<src>",
+              "kind": "partner_feed"
+            }
+          ],
+          "period": {
+            "from": "<ts>",
+            "to": "<ts>"
+          },
+          "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+          "confidence": {
+            "level": "insufficient",
+            "score": 0,
+            "reasons": [
+              "amostra de 6 anúncio(s); mínimo de 10 para estimar faixa de preço"
+            ]
+          },
+          "message": "Amostra insuficiente: 6 anúncio(s) observado(s); mínimo de 10 para estimar a faixa de preço."
+        },
+        "variation": {
+          "available": false,
+          "reason": "amostra atual insuficiente",
+          "windowDays": 7
+        }
+      }
+    ]
+  },
+  "opportunities": {
+    "belowBand": [
+      {
+        "listingId": "<id>",
+        "vehicle": {
+          "category": "car",
+          "brand": "goldmarca",
+          "model": "goldmodelo",
+          "version": null,
+          "modelYear": 2022,
+          "manufactureYear": 2021,
+          "mileage": 40000,
+          "state": "RJ",
+          "city": null,
+          "sellerType": "unknown"
+        },
+        "priceCents": 5000000,
+        "position": "below_band",
+        "band": {
+          "p25Cents": 7750000,
+          "p75Cents": 8087500,
+          "medianCents": 7875000
+        },
+        "belowMedianPct": -36.5,
+        "caution": "Preço muito abaixo do padrão do segmento: pode indicar erro de cadastro, condição diferente ou anúncio incompleto. Isto não é indício de fraude nem de boa oportunidade confirmada; verifique.",
+        "segment": {
+          "sample": 22,
+          "confidence": "medium",
+          "region": "BR"
+        },
+        "source": {
+          "code": "<src>",
+          "name": "<src>",
+          "kind": "partner_feed"
+        },
+        "firstSeenAt": "<ts>",
+        "lastSeenAt": "<ts>"
+      },
+      {
+        "listingId": "<id>",
+        "vehicle": {
+          "category": "car",
+          "brand": "goldmarca",
+          "model": "goldmodelo",
+          "version": null,
+          "modelYear": 2022,
+          "manufactureYear": 2021,
+          "mileage": 40000,
+          "state": "RJ",
+          "city": null,
+          "sellerType": "unknown"
+        },
+        "priceCents": 5100000,
+        "position": "below_band",
+        "band": {
+          "p25Cents": 7750000,
+          "p75Cents": 8087500,
+          "medianCents": 7875000
+        },
+        "belowMedianPct": -35.2,
+        "caution": "Preço muito abaixo do padrão do segmento: pode indicar erro de cadastro, condição diferente ou anúncio incompleto. Isto não é indício de fraude nem de boa oportunidade confirmada; verifique.",
+        "segment": {
+          "sample": 22,
+          "confidence": "medium",
+          "region": "BR"
+        },
+        "source": {
+          "code": "<src>",
+          "name": "<src>",
+          "kind": "partner_feed"
+        },
+        "firstSeenAt": "<ts>",
+        "lastSeenAt": "<ts>"
+      }
+    ],
+    "priceDrops": []
+  },
+  "stock": {
+    "summary": {
+      "total": 3,
+      "belowBand": 1,
+      "withinBand": 1,
+      "aboveBand": 1,
+      "insufficient": 0,
+      "stockValueCents": 25000000,
+      "reviewSuggested": 0
+    },
+    "items": [
+      {
+        "vehicleId": "<id>",
+        "category": "car",
+        "brand": "goldmarca",
+        "model": "goldmodelo",
+        "version": "XEi",
+        "manufactureYear": 2021,
+        "modelYear": 2022,
+        "mileage": 30000,
+        "state": "RJ",
+        "status": "published",
+        "priceCents": 11500000,
+        "daysPublished": 0,
+        "market": {
+          "basis": "model_year",
+          "position": "above_band",
+          "vsMedianPct": 46,
+          "band": {
+            "p25Cents": 7750000,
+            "p75Cents": 8087500,
+            "medianCents": 7875000
+          },
+          "sample": 22,
+          "confidence": "medium",
+          "sources": [
+            "<src>"
+          ],
+          "region": "BR",
+          "comparedWith": "mesmo modelo e ano-modelo 2022"
+        },
+        "interest": {
+          "windowDays": 7,
+          "views": 0,
+          "favorites": 0,
+          "contacts": 0
+        },
+        "hint": "Preço acima da faixa observada: acompanhe o interesse antes de decidir."
+      },
+      {
+        "vehicleId": "<id>",
+        "category": "car",
+        "brand": "goldmarca",
+        "model": "goldmodelo",
+        "version": "XEi",
+        "manufactureYear": 2021,
+        "modelYear": 2022,
+        "mileage": 30000,
+        "state": "RJ",
+        "status": "published",
+        "priceCents": 8000000,
+        "daysPublished": 0,
+        "market": {
+          "basis": "model_year",
+          "position": "within_band",
+          "vsMedianPct": 1.6,
+          "band": {
+            "p25Cents": 7750000,
+            "p75Cents": 8087500,
+            "medianCents": 7875000
+          },
+          "sample": 22,
+          "confidence": "medium",
+          "sources": [
+            "<src>"
+          ],
+          "region": "BR",
+          "comparedWith": "mesmo modelo e ano-modelo 2022"
+        },
+        "interest": {
+          "windowDays": 7,
+          "views": 0,
+          "favorites": 0,
+          "contacts": 0
+        },
+        "hint": "Preço dentro da faixa observada."
+      },
+      {
+        "vehicleId": "<id>",
+        "category": "car",
+        "brand": "goldmarca",
+        "model": "goldmodelo",
+        "version": "XEi",
+        "manufactureYear": 2021,
+        "modelYear": 2022,
+        "mileage": 30000,
+        "state": "RJ",
+        "status": "published",
+        "priceCents": 5500000,
+        "daysPublished": 0,
+        "market": {
+          "basis": "model_year",
+          "position": "below_band",
+          "vsMedianPct": -30.2,
+          "band": {
+            "p25Cents": 7750000,
+            "p75Cents": 8087500,
+            "medianCents": 7875000
+          },
+          "sample": 22,
+          "confidence": "medium",
+          "sources": [
+            "<src>"
+          ],
+          "region": "BR",
+          "comparedWith": "mesmo modelo e ano-modelo 2022"
+        },
+        "interest": {
+          "windowDays": 7,
+          "views": 0,
+          "favorites": 0,
+          "contacts": 0
+        },
+        "hint": "Preço abaixo da faixa observada: confira se o valor reflete versão e estado do veículo."
+      }
+    ]
+  },
+  "analysis": {
+    "scope": {
+      "brand": "goldmarca",
+      "model": "goldmodelo",
+      "region": "BR",
+      "category": "car",
+      "modelYear": null
+    },
+    "trend": {
+      "reason": "Histórico diário insuficiente (menos de 2 retratos com amostra suficiente nos últimos 90 dias).",
+      "available": false
+    },
+    "demand": {
+      "label": "Interesse na plataforma (interações de usuários do Trato Feito); não representa a procura do mercado nem vendas.",
+      "reason": "menos de 5 usuários distintos no período: não divulgado para proteger a privacidade",
+      "available": false,
+      "windowDays": 7
+    },
+    "byRegion": [
+      {
+        "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+        "price": {
+          "maxCents": 8350000,
+          "minCents": 5000000,
+          "p25Cents": 6462500,
+          "p75Cents": 7987500,
+          "medianCents": 7625000
+        },
+        "state": "RJ",
+        "period": {
+          "to": "<ts>",
+          "from": "<ts>"
+        },
+        "region": "RJ",
+        "sample": {
+          "n": 30,
+          "observed": 30,
+          "minRequired": 10,
+          "excludedOutliers": 0
+        },
+        "sources": [
+          {
+            "code": "<src>",
+            "kind": "partner_feed",
+            "name": "<src>"
+          }
+        ],
+        "confidence": {
+          "level": "medium",
+          "score": 4,
+          "reasons": [
+            "amostra grande (30 anúncios)",
+            "apenas 1 fonte",
+            "dados recentes (últimos 7 dias)",
+            "preços coesos",
+            "fonte única limita a confiabilidade a \"média\""
+          ]
+        },
+        "regionLabel": "RJ"
+      },
+      {
+        "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+        "price": null,
+        "state": "SP",
+        "period": {
+          "to": "<ts>",
+          "from": "<ts>"
+        },
+        "region": "SP",
+        "sample": {
+          "n": 6,
+          "observed": 6,
+          "minRequired": 10,
+          "excludedOutliers": 0
+        },
+        "message": "Amostra insuficiente: 6 anúncio(s) observado(s); mínimo de 10 para estimar a faixa de preço.",
+        "sources": [
+          {
+            "code": "<src>",
+            "kind": "partner_feed",
+            "name": "<src>"
+          }
+        ],
+        "confidence": {
+          "level": "insufficient",
+          "score": 0,
+          "reasons": [
+            "amostra de 6 anúncio(s); mínimo de 10 para estimar faixa de preço"
+          ]
+        },
+        "regionLabel": "SP"
+      }
+    ],
+    "findings": [
+      "Mediana anunciada R$ 77.000, faixa observada (P25–P75) R$ 65.375 a R$ 79.125, com 36 anúncios.",
+      "Variação da mediana: +4,1% em 7 dias.",
+      "2 anúncios de fontes externas estão abaixo da faixa observada deste modelo (preço anunciado)."
+    ],
+    "headline": {
+      "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+      "price": {
+        "maxCents": 8350000,
+        "minCents": 5000000,
+        "p25Cents": 6537500,
+        "p75Cents": 7912500,
+        "medianCents": 7700000
+      },
+      "period": {
+        "to": "<ts>",
+        "from": "<ts>"
+      },
+      "region": "BR",
+      "sample": {
+        "n": 36,
+        "observed": 36,
+        "minRequired": 10,
+        "excludedOutliers": 0
+      },
+      "sources": [
+        {
+          "code": "<src>",
+          "kind": "partner_feed",
+          "name": "<src>"
+        }
+      ],
+      "confidence": {
+        "level": "medium",
+        "score": 4,
+        "reasons": [
+          "amostra grande (36 anúncios)",
+          "apenas 1 fonte",
+          "dados recentes (últimos 7 dias)",
+          "preços coesos",
+          "fonte única limita a confiabilidade a \"média\""
+        ]
+      },
+      "regionLabel": "Todas as regiões com dados"
+    },
+    "byMileage": [
+      {
+        "n": 0,
+        "toKm": 20000,
+        "fromKm": 0,
+        "sufficient": false,
+        "medianCents": null
+      },
+      {
+        "n": 18,
+        "toKm": 50000,
+        "fromKm": 20000,
+        "sufficient": true,
+        "medianCents": 7925000
+      },
+      {
+        "n": 6,
+        "toKm": 80000,
+        "fromKm": 50000,
+        "sufficient": false,
+        "medianCents": null
+      },
+      {
+        "n": 12,
+        "toKm": 120000,
+        "fromKm": 80000,
+        "sufficient": true,
+        "medianCents": 6475000
+      },
+      {
+        "n": 0,
+        "toKm": null,
+        "fromKm": 120000,
+        "sufficient": false,
+        "medianCents": null
+      }
+    ],
+    "variation": {
+      "pct": 4.1,
+      "basis": "mediana de anúncios observados; não é preço negociado",
+      "toCents": 7700000,
+      "relevant": true,
+      "available": true,
+      "fromCents": 7400000,
+      "windowDays": 7,
+      "baselineDate": "<ts>",
+      "baselineSample": 20
+    },
+    "permanence": {
+      "note": "Há quantos dias os anúncios atuais vêm sendo observados. Não é tempo de venda: um anúncio pode ter sido observado só recentemente ou ser reaproveitado pelo anunciante.",
+      "newListings7d": 24,
+      "observedListings": 36,
+      "medianDaysObserved": 5
+    },
+    "byModelYear": [
+      {
+        "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+        "price": {
+          "maxCents": 8350000,
+          "minCents": 7600000,
+          "p25Cents": 7750000,
+          "p75Cents": 8087500,
+          "medianCents": 7875000
+        },
+        "period": {
+          "to": "<ts>",
+          "from": "<ts>"
+        },
+        "region": "BR",
+        "sample": {
+          "n": 22,
+          "observed": 24,
+          "minRequired": 10,
+          "excludedOutliers": 2
+        },
+        "sources": [
+          {
+            "code": "<src>",
+            "kind": "partner_feed",
+            "name": "<src>"
+          }
+        ],
+        "modelYear": 2022,
+        "confidence": {
+          "level": "medium",
+          "score": 3,
+          "reasons": [
+            "amostra pequena (22 anúncios; 30+ para pontuar como grande)",
+            "apenas 1 fonte",
+            "dados recentes (últimos 7 dias)",
+            "preços coesos"
+          ]
+        },
+        "regionLabel": "Todas as regiões com dados"
+      },
+      {
+        "basis": "anúncios observados no momento; a última observação de cada anúncio define o período",
+        "price": {
+          "maxCents": 6750000,
+          "minCents": 6200000,
+          "p25Cents": 6337500,
+          "p75Cents": 6612500,
+          "medianCents": 6475000
+        },
+        "period": {
+          "to": "<ts>",
+          "from": "<ts>"
+        },
+        "region": "BR",
+        "sample": {
+          "n": 12,
+          "observed": 12,
+          "minRequired": 10,
+          "excludedOutliers": 0
+        },
+        "sources": [
+          {
+            "code": "<src>",
+            "kind": "partner_feed",
+            "name": "<src>"
+          }
+        ],
+        "modelYear": 2020,
+        "confidence": {
+          "level": "medium",
+          "score": 3,
+          "reasons": [
+            "amostra pequena (12 anúncios; 30+ para pontuar como grande)",
+            "apenas 1 fonte",
+            "dados recentes (últimos 7 dias)",
+            "preços coesos"
+          ]
+        },
+        "regionLabel": "Todas as regiões com dados"
+      }
+    ],
+    "generatedAt": "<ts>",
+    "limitations": [
+      "Preços são ANUNCIADOS, não negociados. Quilometragem, versão e estado do veículo influenciam o valor e só estão refletidos nas quebras abaixo quando a amostra permite.",
+      "Anúncios que deixam de ser observados não indicam venda.",
+      "Resultado baseado em uma única fonte; a confiabilidade fica limitada a \"média\".",
+      "Histórico diário insuficiente (menos de 2 retratos com amostra suficiente nos últimos 90 dias).",
+      "Interesse na plataforma indisponível: menos de 5 usuários distintos no período: não divulgado para proteger a privacidade."
+    ],
+    "distribution": {
+      "bins": [
+        {
+          "count": 2,
+          "toCents": 5418750,
+          "fromCents": 5000000
+        },
+        {
+          "count": 0,
+          "toCents": 5837500,
+          "fromCents": 5418750
+        },
+        {
+          "count": 2,
+          "toCents": 6256250,
+          "fromCents": 5837500
+        },
+        {
+          "count": 8,
+          "toCents": 6675000,
+          "fromCents": 6256250
+        },
+        {
+          "count": 2,
+          "toCents": 7093750,
+          "fromCents": 6675000
+        },
+        {
+          "count": 0,
+          "toCents": 7512500,
+          "fromCents": 7093750
+        },
+        {
+          "count": 13,
+          "toCents": 7931250,
+          "fromCents": 7512500
+        },
+        {
+          "count": 9,
+          "toCents": 8350000,
+          "fromCents": 7931250
+        }
+      ],
+      "basis": "Preços anunciados após exclusão de valores extremos"
+    },
+    "opportunities": {
+      "newLast24h": 2,
+      "belowBandCount": 2
+    },
+    "schemaVersion": 1
+  },
+  "alerts": {
+    "price_variation": {
+      "title": "Preço de goldmarca goldmodelo: +4,1% em 7 dias",
+      "body": "A mediana dos preços anunciados passou de R$ 74.000 para R$ 77.000 (36 anúncios observados). É preço anunciado, não negociado.",
+      "dedupKey": "price:<date>",
+      "payload": {
+        "kind": "price_variation",
+        "region": "BR",
+        "sample": 36,
+        "pct": 4.1,
+        "fromCents": 7400000,
+        "toCents": 7700000,
+        "baselineDate": "<ts>",
+        "windowDays": 7
+      }
+    },
+    "new_opportunities": {
+      "title": "2 novos anúncios abaixo da faixa: goldmarca goldmodelo",
+      "body": "2 anúncios apareceram nas últimas 24 h com preço anunciado abaixo da faixa observada (2 no total). Confira versão, quilometragem e estado antes de qualquer decisão.",
+      "dedupKey": "opps:<date>",
+      "payload": {
+        "kind": "new_opportunities",
+        "region": "BR",
+        "newCount": 2,
+        "total": 2,
+        "windowHours": 24
+      }
+    },
+    "supply_demand": null
+  }
+}

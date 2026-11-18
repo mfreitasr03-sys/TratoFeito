@@ -6,8 +6,10 @@ import { conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { normalizeCandidate, type Aliases, type NormalizedListing } from './normalize.js';
-import { getAdapterFor } from './sources/registry.js';
+import { getAdapterFor, isFileFeed } from './sources/registry.js';
 import { RateLimitedError, TermsNotApprovedError, type SourceCoverage } from './sources/types.js';
+import { saveRunMetrics } from './telemetry.service.js';
+import { RunProbe, coverageOf, type RunOutcome } from './telemetry.js';
 
 export interface SourceRow {
   id: string; code: string; name: string; kind: string; terms_status: string; enabled: boolean;
@@ -48,7 +50,8 @@ const attrOf = (n: NormalizedListing): Record<(typeof ATTRS)[number], unknown> =
   seller_type: n.sellerType, manufacture_year: n.manufactureYear, model_year: n.modelYear,
 });
 
-async function processBatch(db: Queryable, source: SourceRow, runId: string, items: NormalizedListing[], c: Counters) {
+/** `probe` é só observação (telemetria S0): métodos que nunca lançam e nunca influenciam a lógica abaixo. */
+async function processBatch(db: Queryable, source: SourceRow, runId: string, items: NormalizedListing[], c: Counters, probe?: RunProbe) {
   if (!items.length) return;
   const existing = new Map<string, any>();
   for (const r of await query<any>('SELECT * FROM market_listings WHERE source_id = $1 AND external_id = ANY($2::text[])', [source.id, items.map((i) => i.externalId)], db)) existing.set(r.external_id, r);
@@ -70,9 +73,12 @@ async function processBatch(db: Queryable, source: SourceRow, runId: string, ite
         [row!.id, runId, JSON.stringify({ priceCents: n.priceCents, observedStatus: status })], db);
       await assignGroup(db, row!.id, source.id, n.fingerprint);
       c.created++;
+      probe?.newListing();
       continue;
     }
 
+    // Telemetria: o estado ANTERIOR (cur) ainda não foi atualizado aqui; o intervalo desde a última observação é medido agora.
+    probe?.existing(cur, n.available !== false);
     let changed = false;
     if (Number(cur.price_cents) !== n.priceCents) {
       await query(`INSERT INTO market_listing_changes (listing_id, run_id, type, old_value, new_value) VALUES ($1,$2,'price',$3,$4)`,
@@ -114,7 +120,7 @@ export interface RunResult { runId: string; status: 'succeeded' | 'partial' | 'f
  *  - "não observado" ≠ vendido; remoção de anúncio nunca é tratada como venda;
  *  - fonte de AMOSTRA (`coverage: 'sample'`) nunca conta ausência: `complete` fica falso mesmo com a coleta concluída sem erro.
  */
-export async function runSource(code: string, opts: { maxPages?: number; actorId?: string } = {}): Promise<RunResult> {
+export async function runSource(code: string, opts: { maxPages?: number; actorId?: string; telemetry?: boolean } = {}): Promise<RunResult> {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const c: Counters = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 };
@@ -142,20 +148,31 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
     throw e;
   }
 
+  // Telemetria (S0): observação pura. Desligável por `telemetry: false` (usado para provar equivalência); nunca altera a coleta.
+  const probe = opts.telemetry === false ? undefined : new RunProbe(run.started_at);
+  // Base ANTES da coleta (o `observedBefore` mais abaixo é calculado depois do laço e serve só à proteção de resposta vazia).
+  if (probe) { try { probe.observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n; } catch { /* fica nulo: desconhecido, não inventado */ } }
+  // Grava as métricas ao final de qualquer desfecho; nunca lança (saveRunMetrics trata o próprio erro).
+  const record = async (outcome: RunOutcome, succeeded: boolean) => {
+    if (!probe) return;
+    try { await saveRunMetrics({ runId: run.id, coverage: coverageOf(outcome, coverage), probe, pages: pagesDone, intervalSeconds: isFileFeed(source) ? null : source.ingest_interval_seconds, succeeded }); }
+    catch (e) { logger.warn({ runId: run.id, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha inesperada (a coleta não foi afetada)'); }
+  };
+
   const aliases = await loadAliases();
   const maxPages = opts.maxPages ?? MAX_PAGES;
-  let cursor: string | null = null; let pages = 0; let exhausted = false;
+  let cursor: string | null = null; let pages = 0; let exhausted = false; let pagesDone = 0;
   try {
     while (pages < maxPages) {
       const page = await adapter.fetchPage(cursor);
-      pages++;
+      pages++; pagesDone = pages;
       const valid = new Map<string, NormalizedListing>();
       for (const raw of page.items) {
         c.seen++;
-        try { const n = normalizeCandidate(adapter.normalize(raw), aliases); valid.set(n.externalId, n); }
+        try { const n = normalizeCandidate(adapter.normalize(raw), aliases); if (valid.has(n.externalId)) probe?.duplicateInPage(); valid.set(n.externalId, n); }
         catch (e) { c.rejected++; logger.warn({ source: code, err: (e as Error).message.slice(0, 200) }, 'item rejeitado na normalização'); }
       }
-      await withTransaction((db) => processBatch(db, source, run.id, [...valid.values()], c));
+      await withTransaction((db) => processBatch(db, source, run.id, [...valid.values()], c, probe));
       cursor = page.nextCursor;
       if (cursor === null) { exhausted = true; break; }
     }
@@ -164,16 +181,18 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
       await query(`UPDATE market_ingestion_runs SET status='partial', complete=false, finished_at=now(), error_code='rate_limited', error_message=$2, seen_count=$3, created_count=$4, updated_count=$5, price_changes=$6, rejected_count=$7 WHERE id=$1`,
         [run.id, e.message.slice(0, 500), c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
       await enqueue('market.ingest', { source: code }, { runAt: new Date(Date.now() + e.retryAfterSeconds * 1000), dedupKey: `market.ingest:${code}:retry` });
+      await record('stopped_early', false);
       return { runId: run.id, status: 'partial', complete: false, counters: c, requeued: true };
     }
     await fail(run.id, (e as Error).name === 'SourceUnavailableError' ? 'unavailable' : 'error', (e as Error).message);
+    await record('stopped_early', false);
     throw e;
   }
 
   // Proteções contra "remoção em massa" por falha silenciosa da fonte.
   const observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n;
-  if (exhausted && c.seen > 0 && c.rejected === c.seen) { await fail(run.id, 'all_rejected', 'todos os itens foram rejeitados (formato mudou?)'); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
-  if (exhausted && c.seen === 0 && observedBefore > 0) { await fail(run.id, 'empty_response', 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção'); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
+  if (exhausted && c.seen > 0 && c.rejected === c.seen) { await fail(run.id, 'all_rejected', 'todos os itens foram rejeitados (formato mudou?)'); await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
+  if (exhausted && c.seen === 0 && observedBefore > 0) { await fail(run.id, 'empty_response', 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção'); await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
 
   // Só uma fonte de cobertura COMPLETA, percorrida até o fim sem falha, é um retrato completo. Amostra nunca é.
   const complete = exhausted && coverage === 'full';
@@ -198,5 +217,7 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
   await query(`UPDATE market_ingestion_runs SET status=$2, complete=$3, finished_at=now(), error_code=$4, seen_count=$5, created_count=$6, updated_count=$7, price_changes=$8, rejected_count=$9 WHERE id=$1`,
     [run.id, status, complete, exhausted ? null : 'page_limit', c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
   logger.info({ source: code, runId: run.id, status, coverage, complete, ...c }, 'coleta de mercado concluída');
+  // exhausted → percorreu a fonte inteira (full/sample); senão parou no limite de páginas (incomplete). Nunca "completa" se parou antes.
+  await record(exhausted ? 'exhausted' : 'stopped_early', exhausted);
   return { runId: run.id, status, complete, coverage, counters: c };
 }

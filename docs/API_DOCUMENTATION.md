@@ -173,6 +173,13 @@ Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, 
 - `POST /admin/market/sources/:id/feed/uploads?filename=&asOf=AAAA-MM-DD&dryRun=true|false` com o CSV como corpo bruto (até 10 MB, 50.000 linhas). `dryRun` valida sem gravar (amostra e linhas rejeitadas com motivo; funciona antes da aprovação dos termos). Envio real exige termos aprovados e habilitação; responde 202 e enfileira a coleta. Erros: colunas mapeadas ausentes (400), nenhuma linha válida (400), arquivo antigo/futuro (400), mesmo arquivo já pendente (409).
 - `POST /admin/market/sources/:id/run` em parceiro de arquivo só aceita se houver arquivo pendente.
 
+### Telemetria de frescor e coleta (S0) — administrador da plataforma
+`GET /admin/market/telemetry?sourceId=&days=30&runs=30` (somente leitura; usuário B2B recebe 403, sem login 401; `days` 1–365, `runs` 1–100, `sourceId` uuid; parâmetro inválido = 400). **Não é indicador de mercado**: nenhum cálculo do Radar lê estes dados e a resposta traz uma `note` com as ressalvas (idade = tempo desde a última observação pelo sistema; não encontrado ≠ vendido).
+- `bucketScheme`: escala log2 em horas (`version`, `labels`, `lowerEdgesHours`).
+- `sources[]`: `coverage` declarada pelo adaptador instalado (ou "não determinada"), `listings` (`stored`, `observed`, sem data, data futura), `shareOfObserved` (sobre todos os observados, sem filtro de elegibilidade), `freshness` (`within/outside` e percentuais de `freshnessDays`), `age` (faixas e P25/P50/P75/P90/P95/máx em horas, ou `available:false` com `reason`), `runs` (totais por status, última bem-sucedida/parcial/com falha, falhas por `error_code`) e `sufficiency` (mínimos lógicos, sem limiar numérico).
+- `snapshots[]`: retratos diários por fonte. `runs[]`: execuções com `metrics` (cobertura registrada, `matched`, reaparecimentos, intervalos por faixa, páginas) ou `metrics:null` com `metricsUnavailableReason`.
+- Não altera o contrato de `GET /admin/market/sources`. Sem dados pessoais de compradores, vendedores ou lojistas.
+
 ### Radar do estoque (PR 8) — gratuito
 `GET /radar/stock?category=&status=published|reserved` (papel `seller`, loja via `X-Store-Id`). Devolve `summary` (total, abaixo/dentro/acima da faixa, sem amostra, valor em estoque, revisões sugeridas), `items[]` (veículo, `market` com posição, variação vs. mediana, faixa P25–P75, amostra, confiabilidade, fontes e base de comparação, ou `null` sem amostra suficiente; `interest` dos próprios veículos; `hint`), `gaps[]` (modelos com interesse agregado k-anônimo que a loja não tem), `settings` e `notes`. Nunca expõe vendedores, leads ou compradores.
 
