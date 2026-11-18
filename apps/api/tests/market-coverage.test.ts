@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
+import { listRuns } from '../src/modules/market-radar/admin.service.js';
 import { runSource } from '../src/modules/market-radar/ingestion.service.js';
 import { getAdapterFor, registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import { RateLimitedError, SourceUnavailableError, type CandidateListing, type MarketSourceAdapter, type Page, type SourceCoverage } from '../src/modules/market-radar/sources/types.js';
@@ -159,4 +160,46 @@ describe('falhas, interrupções e respostas parciais nunca geram ausência (ful
       await untouched(s.code);
     });
   }
+});
+
+describe('resposta vazia e invariantes da amostra (revisão pré-merge)', () => {
+  const snap = async (code: string) => (await pool.query(
+    `SELECT l.external_id, l.observed_status, l.missed_runs, l.last_seen_at, l.updated_at FROM market_listings l JOIN market_sources x ON x.id = l.source_id WHERE x.code = $1 ORDER BY 1`, [code])).rows;
+  const changeCount = async (code: string) => (await pool.query(
+    `SELECT count(*)::int AS n FROM market_listing_changes c JOIN market_listings l ON l.id = c.listing_id JOIN market_sources x ON x.id = l.source_id WHERE x.code = $1`, [code])).rows[0].n;
+
+  it('amostra vazia COM anúncios observados: falha registrada; nenhum anúncio e nenhum histórico mudam', async () => {
+    const s = await seeded('sample', 1);
+    const before = await snap(s.code); const changesBefore = await changeCount(s.code);
+    s.adapter.pages = [[]];
+    const r = await runSource(s.code);
+    expect(r).toMatchObject({ status: 'failed', complete: false });
+    expect(await runRow(r.runId)).toMatchObject({ status: 'failed', complete: false, error_code: 'empty_response' });
+    expect(await snap(s.code)).toEqual(before);
+    expect(await changeCount(s.code)).toBe(changesBefore);
+  });
+
+  it('amostra vazia SEM anúncios observados: conclui sem nenhum efeito', async () => {
+    const s = await makeSource('sample', 1);
+    s.adapter.pages = [[]];
+    const r = await runSource(s.code);
+    expect(r).toMatchObject({ status: 'succeeded', complete: false, counters: { seen: 0, created: 0, updated: 0 } });
+    expect(await snap(s.code)).toEqual([]);
+  });
+
+  it('invariante: após uma sequência de coletas de amostra (parcial, falha, 429, vazia), nunca há ausência contada nem histórico "not_seen_in_complete_runs"; as execuções expõem complete = false', async () => {
+    const s = await seeded('sample', 1);
+    s.adapter.pages = [[{ externalId: 'A' }]]; await runSource(s.code);
+    s.adapter.pages = [[{ externalId: 'A' }], [{ externalId: 'B' }]]; await runSource(s.code, { maxPages: 1 });
+    s.adapter.failAt = { page: 0, error: new RateLimitedError(60) }; await runSource(s.code); s.adapter.failAt = null;
+    s.adapter.failAt = { page: 0, error: new SourceUnavailableError() }; await expect(runSource(s.code)).rejects.toThrow(); s.adapter.failAt = null;
+    s.adapter.pages = [[]]; await runSource(s.code);
+    const src = (await pool.query('SELECT id FROM market_sources WHERE code = $1', [s.code])).rows[0].id;
+    expect((await pool.query("SELECT count(*)::int AS n FROM market_listing_changes c JOIN market_listings l ON l.id = c.listing_id WHERE l.source_id = $1 AND c.new_value->>'reason' = 'not_seen_in_complete_runs'", [src])).rows[0].n).toBe(0);
+    expect((await pool.query('SELECT max(missed_runs)::int AS m FROM market_listings WHERE source_id = $1', [src])).rows[0].m).toBe(0);
+    expect((await pool.query("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'not_seen'", [src])).rows[0].n).toBe(0);
+    const { runs } = await listRuns(src);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.every((r) => r.complete === false)).toBe(true); // nenhuma execução de amostra é exposta como completa
+  });
 });
