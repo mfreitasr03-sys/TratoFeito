@@ -167,6 +167,12 @@ Admin (somente `admin` da plataforma): `GET/PATCH /admin/market/settings` (parâ
 
 Admin: `PATCH /admin/market/settings` aceita também `opportunityBelowBandPct`, `opportunityLimit`, `alertDemandChangePct`, `maxAlertRulesPerStore`.
 
+### Feeds de parceiros (PR 6) — administrador da plataforma
+- `POST /admin/market/sources` `{code, name}` cadastra um parceiro (`partner_feed`), sem termos aprovados e desabilitado.
+- `GET /admin/market/sources/:id/feed` devolve mapeamento atual, últimos envios e a descrição dos campos. `PUT` salva `{delimiter, mapping, defaults, priceUnit}`. Obrigatórios no mapeamento: `externalId`, `brand`, `model`, `mileage`, `price`, anos (`manufactureYear`+`modelYear` ou `years` como "fab/modelo") e categoria (coluna ou padrão).
+- `POST /admin/market/sources/:id/feed/uploads?filename=&asOf=AAAA-MM-DD&dryRun=true|false` com o CSV como corpo bruto (até 10 MB, 50.000 linhas). `dryRun` valida sem gravar (amostra e linhas rejeitadas com motivo; funciona antes da aprovação dos termos). Envio real exige termos aprovados e habilitação; responde 202 e enfileira a coleta. Erros: colunas mapeadas ausentes (400), nenhuma linha válida (400), arquivo antigo/futuro (400), mesmo arquivo já pendente (409).
+- `POST /admin/market/sources/:id/run` em parceiro de arquivo só aceita se houver arquivo pendente.
+
 ### Radar do estoque (PR 8) — gratuito
 `GET /radar/stock?category=&status=published|reserved` (papel `seller`, loja via `X-Store-Id`). Devolve `summary` (total, abaixo/dentro/acima da faixa, sem amostra, valor em estoque, revisões sugeridas), `items[]` (veículo, `market` com posição, variação vs. mediana, faixa P25–P75, amostra, confiabilidade, fontes e base de comparação, ou `null` sem amostra suficiente; `interest` dos próprios veículos; `hint`), `gaps[]` (modelos com interesse agregado k-anônimo que a loja não tem), `settings` e `notes`. Nunca expõe vendedores, leads ou compradores.
 

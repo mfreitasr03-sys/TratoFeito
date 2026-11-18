@@ -79,6 +79,12 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
 - Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
 
+### Radar de Mercado (feeds de parceiros)
+- A camada é aberta a qualquer parceiro: o que muda entre parceiros é só o mapeamento de colunas, cadastrado no admin. Todos passam pela mesma trava de termos, normalização, deduplicação e regras de confiabilidade das demais fontes.
+- Cada arquivo é um retrato COMPLETO do estoque do parceiro. Anúncios ausentes deixam de ser "observados" só após o número configurado de coletas completas seguidas; isso nunca é tratado como venda.
+- Valores não confiáveis não são adivinhados: preço, quilometragem, anos ou categoria inválidos descartam a linha (com o motivo); UF inválida vira "sem estado"; combustível/câmbio desconhecidos ficam vazios; tipo de vendedor desconhecido vira "não informado".
+- Um arquivo é processado uma única vez; arquivo com mais dias que `freshnessDays` é recusado para que dado antigo não seja exibido como atual.
+
 ### Radar de Mercado (radar do estoque)
 - Compara o preço ANUNCIADO do estoque publicado/reservado da loja com a faixa observada (P25–P75) do mesmo modelo e ano-modelo; sem amostra mínima no ano, usa o modelo inteiro; sem amostra suficiente, não compara.
 - Anúncios da própria loja ficam fora da base de comparação. A comparação é nacional.

@@ -4,14 +4,15 @@ import { audit } from '../../shared/audit.js';
 import { badRequest, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { isRunnable, type SourceRow } from './ingestion.service.js';
+import { hasPendingUpload } from './partner-feed.service.js';
 import { getSettings, SETTING_DEFAULTS, settingsSchema } from './settings.js';
-import { getAdapter } from './sources/registry.js';
+import { getAdapterFor, isFileFeed } from './sources/registry.js';
 
 const mapSource = (s: any) => ({
   id: s.id, code: s.code, name: s.name, kind: s.kind, termsStatus: s.terms_status, termsReference: s.terms_reference,
   termsApprovedAt: s.terms_approved_at, allowedUses: s.allowed_uses, enabled: s.enabled,
   ingestIntervalSeconds: s.ingest_interval_seconds, missedRunsThreshold: s.missed_runs_threshold,
-  runnable: isRunnable(s), adapterAvailable: Boolean(getAdapter(s.code)),
+  runnable: isRunnable(s), adapterAvailable: Boolean(getAdapterFor(s)),
 });
 
 export async function listSources() {
@@ -63,7 +64,8 @@ export async function triggerRun(actorId: string, id: string) {
   const s = await one<SourceRow>('SELECT * FROM market_sources WHERE id = $1', [id]);
   if (!s) throw notFound('Fonte não encontrada');
   if (!isRunnable(s)) throw badRequest('Fonte desabilitada ou sem termos aprovados para armazenamento.');
-  if (!getAdapter(s.code)) throw badRequest('Esta fonte não possui adaptador instalado.');
+  if (!getAdapterFor(s)) throw badRequest('Esta fonte não possui adaptador instalado.');
+  if (isFileFeed(s) && !(await hasPendingUpload(s.id))) throw badRequest('Não há arquivo pendente: envie um arquivo novo do parceiro para coletar.');
   const jobId = await enqueue('market.ingest', { source: s.code }, { dedupKey: `market.ingest:${s.code}:manual` });
   await audit({ actorId, action: 'market.run_requested', entityType: 'market_source', entityId: id, data: { code: s.code } });
   return { queued: Boolean(jobId) };

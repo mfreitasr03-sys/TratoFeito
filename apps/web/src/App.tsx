@@ -54,6 +54,7 @@ const AdminSubscriptions = page(() => import('./pages/admin/Subscriptions'));
 const AdminReports = page(() => import('./pages/admin/Reports'));
 const AdminAudit = page(() => import('./pages/admin/Audit'));
 const AdminCredits = page(() => import('./pages/admin/Credits'));
+const AdminMarket = page(() => import('./pages/admin/MarketSources'));
 
 /** Exige login; guarda para onde o usuário queria ir. */
 function RequireAuth({ children }: { children?: ReactNode }) {
@@ -139,6 +140,7 @@ export function App() {
           <Route path="/admin/planos" element={<AdminPlans />} />
           <Route path="/admin/assinaturas" element={<AdminSubscriptions />} />
           <Route path="/admin/denuncias" element={<AdminReports />} />
+          <Route path="/admin/mercado" element={<AdminMarket />} />
           <Route path="/admin/creditos" element={<AdminCredits />} />
           <Route path="/admin/auditoria" element={<AdminAudit />} />
         </Route>

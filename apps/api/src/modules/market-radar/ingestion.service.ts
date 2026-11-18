@@ -6,7 +6,7 @@ import { conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { normalizeCandidate, type Aliases, type NormalizedListing } from './normalize.js';
-import { getAdapter } from './sources/registry.js';
+import { getAdapterFor } from './sources/registry.js';
 import { RateLimitedError, TermsNotApprovedError } from './sources/types.js';
 
 export interface SourceRow {
@@ -127,7 +127,7 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
     await audit({ actorId: opts.actorId, action: 'market.ingest_blocked', entityType: 'market_source', entityId: source.id, data: { code, terms: source.terms_status, enabled: source.enabled } });
     throw new TermsNotApprovedError(`A fonte "${code}" não está habilitada com termos aprovados para armazenamento.`);
   }
-  const adapter = getAdapter(code);
+  const adapter = getAdapterFor(source);
   if (!adapter) throw new Error(`Nenhum adaptador registrado para a fonte "${code}".`);
 
   // Coleta que ficou "running" por um worker que morreu não pode travar a fonte para sempre.

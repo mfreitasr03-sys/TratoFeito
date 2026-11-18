@@ -2,14 +2,19 @@ import { query } from '../../db/pool.js';
 import { registerHandler, registerSchedule } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { isRunnable, runSource, type SourceRow } from './ingestion.service.js';
+import { ingestPartnerFeed } from './partner-feed.service.js';
 import { evaluateAllRules } from './alerts.service.js';
 import { snapshotAggregates } from './snapshot.js';
-import { getAdapter } from './sources/registry.js';
+import { getAdapterFor, isFileFeed } from './sources/registry.js';
 import { TermsNotApprovedError } from './sources/types.js';
 
 export function registerMarketHandlers() {
   registerHandler('market.ingest', async (payload: { source: string }) => {
-    try { await runSource(payload.source); }
+    try {
+      const src = await query<{ code: string; kind: string }>('SELECT code, kind FROM market_sources WHERE code = $1', [payload.source]);
+      // Parceiros de arquivo só coletam quando há arquivo novo; as demais fontes seguem o agendamento.
+      if (src[0] && isFileFeed(src[0])) await ingestPartnerFeed(payload.source); else await runSource(payload.source);
+    }
     // Fonte desabilitada/sem termos aprovados não é erro a repetir: a trava funcionou. Fica registrada em audit_events.
     catch (e) { if (e instanceof TermsNotApprovedError) { logger.warn({ source: payload.source }, e.message); return; } throw e; }
   });
@@ -27,7 +32,8 @@ export async function syncMarketSchedules() {
   const sources = await query<SourceRow>('SELECT * FROM market_sources');
   for (const s of sources) {
     const name = `market.ingest:${s.code}`;
-    if (isRunnable(s) && getAdapter(s.code)) {
+    // Feeds de parceiros (arquivo) não têm agendamento: cada envio de arquivo dispara a sua própria coleta.
+    if (isRunnable(s) && !isFileFeed(s) && getAdapterFor(s)) {
       await registerSchedule(name, 'market.ingest', s.ingest_interval_seconds, { source: s.code });
       await query('UPDATE job_schedules SET enabled = true WHERE name = $1', [name]);
     } else {

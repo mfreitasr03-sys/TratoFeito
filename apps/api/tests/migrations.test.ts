@@ -28,6 +28,7 @@ describe('migrations reversíveis', () => {
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     // da mais recente para a mais antiga; ao criar uma migration reversível, acrescente UMA linha aqui
     const CHAIN: [string, string[]][] = [
+      ['011', ['market_feed_rows', 'market_feed_uploads', 'market_feed_configs']],
       ['010', ['market_analyses']],
       ['009', ['credit_ledger', 'credit_wallets', 'credit_settings', 'credit_actions', 'credit_plan_grants']],
       ['008', ['market_alerts', 'market_alert_rules']],
