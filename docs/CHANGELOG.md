@@ -3,6 +3,12 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, PR A: suporte a fontes de amostragem)
+- Propriedade opcional `coverage: 'full' | 'sample'` no contrato do adaptador (padrão `full`; nenhuma fonte atual muda de comportamento).
+- `runSource`: fonte `sample` nunca incrementa ausências nem altera disponibilidade por "não encontrado"; a coleta concluída registra `complete = false`. Falhas, 429, teto de páginas, resposta vazia e toda rejeitada continuam sem gerar ausência em qualquer cobertura.
+- Documentadas as definições de coleta completa, amostragem, ausência confirmada e anúncio desatualizado (este último ainda não implementado). Sem migration, sem adaptador externo, sem alteração em indicadores, Radar de Estoque ou governança.
+- 14 testes novos (134 no total), incluindo regressão das fontes `full`.
+
 ### Adicionado (Radar de Mercado, PR 6: feeds de parceiros)
 - Camada GENÉRICA para qualquer parceiro que envie um arquivo de estoque (CSV): cada parceiro é uma fonte `partner_feed` com mapeamento de colunas próprio (campo canônico → coluna do arquivo), separador (detecção automática), unidade do preço e valores padrão. Nenhum parceiro tem tratamento especial no código; Localiza, Movida ou qualquer outro entram só por cadastro.
 - Migration 011 (reversível): `market_feed_configs`, `market_feed_uploads`, `market_feed_rows`.

@@ -79,6 +79,15 @@ Novo lead, mensagem, lead atribuído, mudança de preço/disponibilidade de favo
 - **Alertas** (4 tipos: variação de preço, aumento de interesse na plataforma, novos anúncios abaixo da faixa, relação interesse/oferta): regra por loja, criada por gerente/proprietário; avaliados pelo job `market.alerts` (a cada 6 h); um alerta por regra e fato por dia. **Sem amostra suficiente, sem histórico real ou com menos de `privacyMinUsers` usuários, nenhum alerta é emitido.** Quem criou a regra é notificado se ainda for membro ativo. Interesse = interesse na plataforma, nunca procura de mercado ou venda.
 - Sem créditos: oportunidades e alertas são gratuitos nesta fase; a política de créditos será definida em fase própria.
 
+### Radar de Mercado (cobertura da fonte: completa x amostra)
+Quatro conceitos que não se misturam:
+- **Coleta completa (`coverage: 'full'`, padrão):** a fonte foi percorrida inteira, sem erro, e o que ela devolveu é o retrato de todo o seu estoque. Só nesse caso a ausência de um anúncio pode ser contada. A coleta fica registrada com `complete = true`.
+- **Amostragem (`coverage: 'sample'`):** a fonte só permite ver uma parte do estoque (consulta com teto de resultados, partições, filtros). A coleta pode terminar sem erro, mas nunca é um retrato: fica `status = succeeded` com `complete = false`, e **não ver um anúncio não é evidência de nada**. Nenhum contador de ausência é incrementado e nenhuma disponibilidade muda por "não encontrado". Novos anúncios, preços e atributos observados continuam sendo registrados normalmente.
+- **Ausência confirmada:** anúncio de fonte `full` não visto em coletas COMPLETAS seguidas (`missed_runs_threshold`), registrado como `not_seen` com o motivo `not_seen_in_complete_runs`. "Não observado" nunca significa vendido, removido ou indisponível.
+- **Anúncio desatualizado (stale):** anúncio cuja última observação é antiga. **Conceito ainda NÃO implementado**: exigirá estado próprio, independente de `not_seen`, sem alterar o histórico de disponibilidade e sem ser interpretado como venda ou remoção. Hoje a idade só entra no cálculo de confiança (`freshnessDays`). Depende de proposta técnica separada, a ser aprovada antes de qualquer implementação.
+
+Falha, erro no meio da coleta, limite de consultas (429), teto de páginas, resposta vazia e resposta toda rejeitada nunca contam como coleta completa e nunca geram ausência, em qualquer cobertura. Uma indicação EXPLÍCITA da própria fonte de que o anúncio saiu do ar (`available: false`) continua valendo nos dois modos: é evidência da fonte, não "não encontrado".
+
 ### Radar de Mercado (feeds de parceiros)
 - A camada é aberta a qualquer parceiro: o que muda entre parceiros é só o mapeamento de colunas, cadastrado no admin. Todos passam pela mesma trava de termos, normalização, deduplicação e regras de confiabilidade das demais fontes.
 - Cada arquivo é um retrato COMPLETO do estoque do parceiro. Anúncios ausentes deixam de ser "observados" só após o número configurado de coletas completas seguidas; isso nunca é tratado como venda.
