@@ -25,7 +25,7 @@ export default function AdminMarketSources() {
               <p className="small muted">{s.code} · {s.kind === 'partner_feed' ? 'Feed de parceiro' : s.kind === 'internal' ? 'Fonte interna' : 'API de terceiros'} · {s.enabled ? 'coleta habilitada' : 'coleta desabilitada'}</p>
               <div className="radar-meta xs muted">
                 <span>{num(s.listings.observed)} anúncios observados de {num(s.listings.total)}</span>
-                {s.lastRun && <span>Última coleta: {s.lastRun.status === 'succeeded' ? 'concluída' : s.lastRun.status === 'failed' ? 'falhou' : 'parcial'} em {dateTime(s.lastRun.startedAt)}</span>}
+                {s.lastRun && <span>Última coleta: {s.lastRun.status === 'succeeded' ? (s.lastRun.complete ? 'concluída' : 'Concluída — amostra (não representa o mercado completo)') : s.lastRun.status === 'failed' ? 'falhou' : 'parcial'} em {dateTime(s.lastRun.startedAt)}</span>}
               </div>
               {s.kind === 'partner_feed' && <div><button className="btn" onClick={() => setManage(s)}>Gerenciar</button></div>}
             </section>

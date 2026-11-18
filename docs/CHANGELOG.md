@@ -8,7 +8,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - `runSource`: fonte `sample` nunca incrementa ausências nem altera disponibilidade por "não encontrado"; a coleta concluída registra `complete = false`. Falhas, 429, teto de páginas, resposta vazia e toda rejeitada continuam sem gerar ausência em qualquer cobertura.
 - Documentadas as definições de coleta completa, amostragem, ausência confirmada e anúncio desatualizado (este último ainda não implementado). Sem migration, sem adaptador externo, sem alteração em indicadores, Radar de Estoque ou governança.
 - 14 testes novos (134 no total), incluindo regressão das fontes `full`; 3 de comprovação na revisão (137).
-- Revisão pré-merge: documentada a leitura correta de `status`/`complete`, a decisão de tratar resposta vazia como falha nesta fase e que "observado" em fonte de amostra não garante atualização nem disponibilidade.
+- Revisão pré-merge: rótulo da tela de fontes passa a indicar "Concluída — amostra (não representa o mercado completo)" para coleta concluída com `complete = false`; documentada a leitura correta de `status`/`complete`, a decisão de tratar resposta vazia como falha nesta fase e que "observado" em fonte de amostra não garante atualização nem disponibilidade.
 
 ### Adicionado (Radar de Mercado, PR 6: feeds de parceiros)
 - Camada GENÉRICA para qualquer parceiro que envie um arquivo de estoque (CSV): cada parceiro é uma fonte `partner_feed` com mapeamento de colunas próprio (campo canônico → coluna do arquivo), separador (detecção automática), unidade do preço e valores padrão. Nenhum parceiro tem tratamento especial no código; Localiza, Movida ou qualquer outro entram só por cadastro.
