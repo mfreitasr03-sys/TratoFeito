@@ -26,8 +26,16 @@ export interface Page { items: unknown[]; nextCursor: string | null }
  * Contrato de uma fonte de mercado. O núcleo só conhece esta interface: nenhuma fonte externa é importada pelo núcleo.
  * `normalize` pode lançar para itens inválidos; o pipeline os conta como rejeitados e segue.
  */
+export type SourceCoverage = 'full' | 'sample';
+
 export interface MarketSourceAdapter {
   readonly code: string;
+  /**
+   * Cobertura da fonte. `full` (padrão): uma coleta que percorre a fonte inteira é um retrato completo, e só então a AUSÊNCIA de um
+   * anúncio em coletas completas seguidas pode ser contada. `sample`: a fonte só permite ver uma AMOSTRA (consultas limitadas, partições,
+   * tetos de paginação); não ver um anúncio nunca é evidência de que ele saiu, então nenhuma ausência é contada.
+   */
+  readonly coverage?: SourceCoverage;
   fetchPage(cursor: string | null): Promise<Page>;
   normalize(raw: unknown): CandidateListing;
 }

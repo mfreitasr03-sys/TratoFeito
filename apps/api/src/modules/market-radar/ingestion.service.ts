@@ -7,7 +7,7 @@ import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { normalizeCandidate, type Aliases, type NormalizedListing } from './normalize.js';
 import { getAdapterFor } from './sources/registry.js';
-import { RateLimitedError, TermsNotApprovedError } from './sources/types.js';
+import { RateLimitedError, TermsNotApprovedError, type SourceCoverage } from './sources/types.js';
 
 export interface SourceRow {
   id: string; code: string; name: string; kind: string; terms_status: string; enabled: boolean;
@@ -104,14 +104,15 @@ async function processBatch(db: Queryable, source: SourceRow, runId: string, ite
   }
 }
 
-export interface RunResult { runId: string; status: 'succeeded' | 'partial' | 'failed'; complete: boolean; counters: Counters; requeued?: boolean }
+export interface RunResult { runId: string; status: 'succeeded' | 'partial' | 'failed'; complete: boolean; coverage?: SourceCoverage; counters: Counters; requeued?: boolean }
 
 /**
  * Uma coleta completa de uma fonte. Garantias:
  *  - só roda com termos aprovados (isRunnable);
  *  - só UMA coleta ativa por fonte;
  *  - anúncio só vira "não observado" depois de coletas COMPLETAS e bem-sucedidas sem vê-lo (nunca por falha, limite ou resposta vazia);
- *  - "não observado" ≠ vendido; remoção de anúncio nunca é tratada como venda.
+ *  - "não observado" ≠ vendido; remoção de anúncio nunca é tratada como venda;
+ *  - fonte de AMOSTRA (`coverage: 'sample'`) nunca conta ausência: `complete` fica falso mesmo com a coleta concluída sem erro.
  */
 export async function runSource(code: string, opts: { maxPages?: number; actorId?: string } = {}): Promise<RunResult> {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
@@ -129,6 +130,7 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
   }
   const adapter = getAdapterFor(source);
   if (!adapter) throw new Error(`Nenhum adaptador registrado para a fonte "${code}".`);
+  const coverage: SourceCoverage = adapter.coverage ?? 'full';
 
   // Coleta que ficou "running" por um worker que morreu não pode travar a fonte para sempre.
   await query(`UPDATE market_ingestion_runs SET status='failed', finished_at=now(), error_code='stale', error_message='coleta interrompida' WHERE source_id=$1 AND status='running' AND started_at < now() - ($2 || ' minutes')::interval`, [source.id, String(STALE_RUN_MINUTES)]);
@@ -173,7 +175,9 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
   if (exhausted && c.seen > 0 && c.rejected === c.seen) { await fail(run.id, 'all_rejected', 'todos os itens foram rejeitados (formato mudou?)'); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
   if (exhausted && c.seen === 0 && observedBefore > 0) { await fail(run.id, 'empty_response', 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção'); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
 
-  if (exhausted) {
+  // Só uma fonte de cobertura COMPLETA, percorrida até o fim sem falha, é um retrato completo. Amostra nunca é.
+  const complete = exhausted && coverage === 'full';
+  if (complete) {
     // Coleta completa: quem não foi visto acumula uma ausência; só vira "não observado" ao atingir o limite configurado.
     await withTransaction(async (db) => {
       const missed = await query<{ id: string; missed_runs: number }>(
@@ -192,7 +196,7 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
 
   const status = exhausted ? 'succeeded' : 'partial';
   await query(`UPDATE market_ingestion_runs SET status=$2, complete=$3, finished_at=now(), error_code=$4, seen_count=$5, created_count=$6, updated_count=$7, price_changes=$8, rejected_count=$9 WHERE id=$1`,
-    [run.id, status, exhausted, exhausted ? null : 'page_limit', c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
-  logger.info({ source: code, runId: run.id, status, ...c }, 'coleta de mercado concluída');
-  return { runId: run.id, status, complete: exhausted, counters: c };
+    [run.id, status, complete, exhausted ? null : 'page_limit', c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
+  logger.info({ source: code, runId: run.id, status, coverage, complete, ...c }, 'coleta de mercado concluída');
+  return { runId: run.id, status, complete, coverage, counters: c };
 }
