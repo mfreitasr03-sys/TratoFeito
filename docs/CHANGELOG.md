@@ -3,6 +3,16 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, S0: telemetria de frescor e qualidade da coleta)
+- Camada EXCLUSIVAMENTE observacional, para o administrador da plataforma. Não altera elegibilidade, confiança, indicadores, oportunidades, alertas, análises, Radar do Estoque, `last_seen_at` nem a semântica de `as_of`; sem janela de expiração, sem exclusão automática, sem adaptador externo e sem interface visual.
+- Migration 012 (reversível, só `CREATE TABLE`): `market_run_metrics` (uma linha por execução) e `market_freshness_snapshots` (uma por fonte e por dia).
+- Coletor isolado em `runSource`/`processBatch`: mede o intervalo desde o avistamento anterior ANTES de atualizar `last_seen_at`, em 16 faixas log2 em horas; conta reencontrados uma vez por execução (protegido contra `external_id` repetido), reaparecimentos após `not_seen`, anúncios novos, base anterior e páginas; classifica a cobertura em `full`, `sample`, `incomplete` ou `unknown`, separada do sucesso técnico. Memória O(1); a gravação é feita ao final, fora da transação da coleta, com dupla proteção: a telemetria nunca derruba a coleta. `runSource` ganhou a opção `telemetry: false` (usada para provar equivalência).
+- Job diário `market.freshness_snapshot` (inclui fontes desabilitadas; UPSERT idempotente; `syncMarketSchedules` não o toca).
+- `GET /admin/market/telemetry` (somente leitura, só administrador da plataforma; `listSources` inalterado).
+- Retrato e endpoint agregam por fonte antes de juntar (medido na mesma base: ~1030 ms → ~290 ms em 80 mil anúncios; ~3,5 s → ~0,8–1,0 s em 240–280 mil).
+- Testes: 44 novos (181 no total, 18 arquivos), incluindo equivalência com telemetria ligada x desligada e regressão dourada (referência gerada no commit anterior ao S0). `apps/api/scripts/bench-telemetry.ts`: medição reproduzível, só contra banco de teste; incluído no typecheck.
+- Documentado: semântica dos tempos (observação x recebimento x referência), definição de cada métrica, limitações estatísticas e a limitação conhecida de que, nos feeds de arquivo, `last_seen_at` recebe a hora da ingestão e não o `as_of` (correção futura, fora do S0).
+
 ### Adicionado (Radar de Mercado, PR A: suporte a fontes de amostragem)
 - Propriedade opcional `coverage: 'full' | 'sample'` no contrato do adaptador (padrão `full`; nenhuma fonte atual muda de comportamento).
 - `runSource`: fonte `sample` nunca incrementa ausências nem altera disponibilidade por "não encontrado"; a coleta concluída registra `complete = false`. Falhas, 429, teto de páginas, resposta vazia e toda rejeitada continuam sem gerar ausência em qualquer cobertura.

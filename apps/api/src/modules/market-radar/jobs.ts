@@ -7,6 +7,7 @@ import { evaluateAllRules } from './alerts.service.js';
 import { snapshotAggregates } from './snapshot.js';
 import { getAdapterFor, isFileFeed } from './sources/registry.js';
 import { TermsNotApprovedError } from './sources/types.js';
+import { captureFreshnessSnapshots } from './telemetry.service.js';
 
 export function registerMarketHandlers() {
   registerHandler('market.ingest', async (payload: { source: string }) => {
@@ -20,6 +21,8 @@ export function registerMarketHandlers() {
   });
   registerHandler('market.aggregate', async () => { await snapshotAggregates(); });
   registerHandler('market.alerts', async () => { await evaluateAllRules(); });
+  // Telemetria S0: somente leitura sobre os anúncios; a falha propaga para o mecanismo de jobs (retentativa e log) e fica observável.
+  registerHandler('market.freshness_snapshot', async () => { await captureFreshnessSnapshots(); });
   registerHandler('market.sync_schedules', async () => { await syncMarketSchedules(); });
 }
 
@@ -46,5 +49,7 @@ export async function registerMarketSchedules() {
   await registerSchedule('market.sync_schedules', 'market.sync_schedules', 300);
   await registerSchedule('market.aggregate', 'market.aggregate', 24 * 3600);
   await registerSchedule('market.alerts', 'market.alerts', 6 * 3600);
+  // Um retrato por dia (agendamento por intervalo, como market.aggregate); reexecuções no mesmo dia apenas atualizam (UPSERT).
+  await registerSchedule('market.freshness_snapshot', 'market.freshness_snapshot', 24 * 3600);
   await syncMarketSchedules();
 }

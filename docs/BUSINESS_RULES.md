@@ -94,6 +94,48 @@ Quatro conceitos que não se misturam:
 
 Falha, erro no meio da coleta, limite de consultas (429), teto de páginas, resposta vazia e resposta toda rejeitada nunca contam como coleta completa e nunca geram ausência, em qualquer cobertura. Uma indicação EXPLÍCITA da própria fonte de que o anúncio saiu do ar (`available: false`) continua valendo nos dois modos: é evidência da fonte, não "não encontrado".
 
+### Radar de Mercado (telemetria de frescor e coleta — S0)
+**O que é:** uma camada EXCLUSIVAMENTE observacional, para o administrador da plataforma, que acumula evidências sobre a idade dos dados, a recorrência dos anúncios entre coletas e a qualidade de cada coleta, a fim de calibrar o Radar no futuro. **Não é indicador de mercado.** Nenhuma consulta de elegibilidade, exibição, indicador, confiança, oportunidade, alerta, análise ou Radar do Estoque lê estas tabelas (há teste que garante isso), e o S0 **não altera a elegibilidade nem a confiança**. Não existe janela de expiração, exclusão automática nem estado "desatualizado".
+
+**Ausência não significa venda.** Nada aqui classifica um anúncio não encontrado como vendido, removido ou indisponível. A telemetria só mede o tempo desde a última observação e quantos anúncios foram reencontrados.
+
+**Semântica dos tempos (três coisas diferentes):**
+| Tempo | O que é | Onde está hoje |
+|---|---|---|
+| **Observação** | Quando o SISTEMA constatou o anúncio presente numa coleta (tempo de processamento) | `market_listings.last_seen_at` (`now()` do lote, só quando a fonte o apresenta disponível). `first_seen_at` é a primeira ingestão |
+| **Recebimento** | Quando o sistema recebeu a informação | Upload de arquivo: `market_feed_uploads.created_at`. Fonte de API: `market_ingestion_runs.started_at` |
+| **Referência** | A que instante a informação se refere | Só nos feeds de arquivo e só como DATA declarada pelo administrador: `market_feed_uploads.as_of` (opcional) |
+
+`updated_at` do anúncio **não** é avistamento: muda quando o conteúdo muda e também quando a ausência é contada. `market_listing_changes.observed_at` é o momento em que o sistema detectou uma mudança; um reavistamento sem mudança não gera linha. **Limitação conhecida (não corrigida no S0):** nos feeds de arquivo `last_seen_at` recebe a hora da ingestão, e não a data de referência do arquivo (`as_of`); um arquivo aceito com até `freshnessDays` de idade entra como "visto agora", o que superestima o frescor desses dados. A correção (coluna de referência separada, sem trocar um timestamp pelo outro) é uma entrega futura.
+
+**Idade** = `now() − last_seen_at`: tempo desde a última observação pelo sistema. **Não** é a data de publicação nem de atualização do anúncio.
+
+**Escala de medição (versão 1):** 16 faixas logarítmicas de base 2, em HORAS: faixa 0 = [0, 1 h), faixa i = [2^(i−1), 2^i) h para i = 1..14, faixa 15 = 16384 h ou mais (aberta). É uma escala de medição neutra: nenhuma faixa significa "velho", "vencido" ou "indisponível". Intervalo zero cai na faixa 0; intervalo negativo (relógio) e valor inválido são contados à parte e nunca entram nas faixas.
+
+**Por execução (`market_run_metrics`, gravada ao final, fora da transação da coleta):**
+- `coverage`: `full` (fonte de cobertura completa percorrida até o fim com resultado confiável); `sample` (fonte de amostragem percorrida até o fim; nunca sugere ausência); `incomplete` (parou antes de esgotar a fonte: limite de consultas, limite de páginas, erro no meio); `unknown` (terminou, mas a coleta foi recusada pelas proteções: resposta vazia ou toda rejeitada). Cobertura é independente do sucesso técnico (`status`) e nunca é inferida quando não existe.
+- `observed_before`: anúncios observados da fonte ANTES da coleta (nulo se a contagem falhou).
+- `matched`: anúncios já conhecidos reencontrados DISPONÍVEIS, contados uma vez por execução (repetição do mesmo `external_id` na página ou entre páginas vai para `duplicates_in_run`). Reencontro com a fonte informando "indisponível" não conta. Não é `seen − rejected − created`, que é só uma estimativa.
+- `reappeared_after_absence`: subconjunto de `matched` que estava `not_seen` antes.
+- `gap_buckets`: para cada anúncio reencontrado, o intervalo desde o avistamento ANTERIOR (lido antes de `last_seen_at` ser atualizado), nas faixas acima. É o dado que permitirá calibrar uma janela de frescor no futuro.
+- `pages`, `ingest_interval_seconds` (nulo em feed de arquivo, que não tem agendamento), `finished_cleanly` (`true` só se a coleta terminou com sucesso e o coletor não degradou) e `scheme_version`.
+Execuções anteriores ao S0, interrompidas antes de terminar ou cuja gravação falhou ficam sem linha: o endpoint informa isso, não inventa valores.
+
+**Retrato diário (`market_freshness_snapshots`, um por fonte e por dia, inclusive fontes desabilitadas):** `stored` (todos os anúncios guardados) é diferente de `observed` (os atualmente `observed`). Faixas e percentis (P25, P50, P75, P90, P95 e máximo, em horas) usam só anúncios OBSERVADOS com data válida e não futura; anúncios observados sem data ou com data futura são contados à parte. `within_freshness`/`outside_freshness` usam o parâmetro global `freshnessDays` vigente (gravado em `freshness_days_used`). Fonte sem anúncios gera linha com zeros e valores nulos. O dia é o `current_date` do banco, o mesmo do retrato de agregados, e o agendamento é por intervalo de 24 h: reexecuções no mesmo dia apenas atualizam (UPSERT).
+
+**Limitações estatísticas — como NÃO ler:**
+- Em fonte `full`, a idade é limitada por construção (depois de `missed_runs_threshold` coletas completas o anúncio vira `not_seen`): a distribuição de idade pouco informa. Em fonte de amostragem a idade alta é ambígua: pode ser anúncio ainda ativo que a amostra não revisitou, ou anúncio que saiu. O S0 não consegue distinguir isso (exigiria verdade externa).
+- Só consideram anúncios observados (viés de sobrevivência); sempre por fonte (misturar fontes esconde diferenças).
+- O intervalo mínimo é o intervalo de agendamento (registrado por execução); em feed de arquivo o intervalo mede a cadência de envio, não o comportamento do mercado.
+- Anúncio republicado na mesma fonte com outro `external_id` aparece como um que sumiu e outro que nasceu (o agrupamento de duplicatas só atua entre fontes diferentes).
+- Mudanças de quilometragem ou cidade trocam a impressão digital (preço não); não há coluna de URL, então não é possível reverificar um anúncio.
+- Os intervalos usam o relógio da aplicação contra o do banco: desvio entre eles pode gerar intervalos negativos (contados à parte).
+- No início da operação todos os anúncios têm a mesma data de primeira observação; as séries só começam na implantação e não são recuperáveis para trás.
+- "Fonte com dados insuficientes" usa apenas mínimos lógicos (nenhuma execução; nenhuma bem-sucedida; menos de duas bem-sucedidas, que é o mínimo para comparar; nenhum anúncio observado; fonte de amostragem). Não há limiar numérico inventado.
+- Não usar estas faixas para criar janelas de expiração, regras comerciais ou ajustes de confiança sem decisão explícita e evidência do piloto.
+
+**Isolamento de falhas:** a telemetria nunca derruba a coleta. A gravação das métricas é feita depois do desfecho da coleta, fora de qualquer transação dela, com dupla proteção; falha vira log e a coleta segue válida. O coletor mantém memória O(1) (16 contadores) e nunca retém anúncios.
+
 ### Radar de Mercado (feeds de parceiros)
 - A camada é aberta a qualquer parceiro: o que muda entre parceiros é só o mapeamento de colunas, cadastrado no admin. Todos passam pela mesma trava de termos, normalização, deduplicação e regras de confiabilidade das demais fontes.
 - Cada arquivo é um retrato COMPLETO do estoque do parceiro. Anúncios ausentes deixam de ser "observados" só após o número configurado de coletas completas seguidas; isso nunca é tratado como venda.
