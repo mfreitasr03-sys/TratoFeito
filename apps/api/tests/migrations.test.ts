@@ -28,6 +28,7 @@ describe('migrations reversíveis', () => {
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     // da mais recente para a mais antiga; ao criar uma migration reversível, acrescente UMA linha aqui
     const CHAIN: [string, string[]][] = [
+      ['014', []], // só colunas e índice (cobertos no teste da 014 abaixo)
       ['013', []], // só colunas (coberta no teste de colunas abaixo)
       ['012', ['market_freshness_snapshots', 'market_run_metrics']],
       ['011', ['market_feed_rows', 'market_feed_uploads', 'market_feed_configs']],
@@ -75,6 +76,7 @@ describe('migrations reversíveis', () => {
       const r = (await c.query("SELECT source_as_of::text AS d, feed_upload_id FROM market_ingestion_runs WHERE id = $1", [runId])).rows[0];
       expect(r).toEqual({ d: '2026-11-18', feed_upload_id: null });
       // down remove exatamente as seis colunas e nenhuma outra
+      run('--down'); // a mais recente agora é a 014: desfaz-a primeiro; o passo seguinte desfaz a 013, objeto deste teste
       const before = await cols();
       run('--down');
       const after = await cols();
@@ -84,4 +86,78 @@ describe('migrations reversíveis', () => {
       expect(await cols()).toEqual(expect.arrayContaining(COLS));
     } finally { await c.end(); }
   }, 120_000);
+
+  it('014 (S0.2): colunas de lease e vínculo run→job, índice parcial, up/down/up, registros anteriores preservados e legados com campos nulos', async () => {
+    const c = new pg.Client({ connectionString: url }); await c.connect();
+    const defs = async () => (await c.query(
+      "SELECT table_name || '.' || column_name AS n, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='public' AND ((table_name='jobs' AND column_name IN ('lease_token','lease_expires_at','claimed_at')) OR (table_name='market_ingestion_runs' AND column_name IN ('job_id','job_lease_token'))) ORDER BY 1")).rows;
+    const allCols = async () => (await c.query("SELECT table_name || '.' || column_name AS n FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('jobs','market_ingestion_runs')")).rows.map((r) => r.n as string);
+    const index = async () => (await c.query("SELECT i.indexdef, x.indisvalid FROM pg_indexes i JOIN pg_class k ON k.relname = i.indexname JOIN pg_index x ON x.indexrelid = k.oid WHERE i.indexname = 'jobs_lease_expiry_idx'")).rows;
+    // foto das linhas SEM as colunas novas (o operador `-` ignora chaves ausentes): serve antes e depois da 014
+    const NEW_JOBS = "- 'lease_token' - 'lease_expires_at' - 'claimed_at'", NEW_RUNS = "- 'job_id' - 'job_lease_token'";
+    const snapJobs = async () => (await c.query(`SELECT to_jsonb(j) ${NEW_JOBS} AS r FROM jobs j WHERE j.type LIKE 't.legacy%' ORDER BY j.type`)).rows.map((x) => x.r);
+    const snapRuns = async () => (await c.query(`SELECT to_jsonb(r) ${NEW_RUNS} AS r FROM market_ingestion_runs r WHERE r.source_id = (SELECT id FROM market_sources WHERE code = 'lease-test') ORDER BY r.error_code`)).rows.map((x) => x.r);
+    try {
+      run();
+      // definição: cinco colunas, todas anuláveis e sem default
+      const d = await defs();
+      expect(d.map((x) => [x.n, x.data_type, x.is_nullable, x.column_default])).toEqual([
+        ['jobs.claimed_at', 'timestamp with time zone', 'YES', null],
+        ['jobs.lease_expires_at', 'timestamp with time zone', 'YES', null],
+        ['jobs.lease_token', 'uuid', 'YES', null],
+        ['market_ingestion_runs.job_id', 'uuid', 'YES', null],
+        ['market_ingestion_runs.job_lease_token', 'uuid', 'YES', null],
+      ]);
+      // índice parcial: btree em lease_expires_at, apenas status = 'running', válido
+      const ix = await index();
+      expect(ix).toHaveLength(1);
+      expect(ix[0].indisvalid).toBe(true);
+      expect(ix[0].indexdef).toMatch(/ON public\.jobs USING btree \(lease_expires_at\) WHERE \(status = 'running'::text\)/);
+      // sem foreign key nas colunas novas de market_ingestion_runs
+      const fk = (await c.query("SELECT count(*)::int AS n FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) WHERE c.conrelid = 'market_ingestion_runs'::regclass AND a.attname IN ('job_id','job_lease_token')")).rows[0].n;
+      expect(fk).toBe(0);
+
+      // registros ANTERIORES à 014: desfaz a 014 e cria jobs e execuções no esquema antigo
+      const before = await allCols();
+      run('--down');
+      const old = await allCols();
+      expect(old.length).toBe(before.length - 5);
+      expect(await defs()).toEqual([]);
+      expect(await index()).toEqual([]);
+      const src = (await c.query("INSERT INTO market_sources (code, name, kind) VALUES ('lease-test','LT','partner_feed') RETURNING id")).rows[0].id;
+      await c.query(`INSERT INTO jobs (type, status, attempts, locked_at, locked_by) VALUES ('t.legacy-running','running',1, now() - interval '1 hour','morto')`);
+      await c.query(`INSERT INTO jobs (type, status, attempts, dedup_key) VALUES ('t.legacy-queued','queued',0,'legacy-k')`);
+      await c.query(`INSERT INTO jobs (type, status, attempts, max_attempts, finished_at, last_error) VALUES ('t.legacy-dead','dead',5,5, now(),'boom')`);
+      await c.query(`INSERT INTO market_ingestion_runs (source_id, status, error_code) VALUES ($1,'succeeded','a-ok'), ($1,'failed','b-stale'), ($1,'running','c-run')`, [src]);
+      const jobs0 = await snapJobs(); const runs0 = await snapRuns();
+      expect(jobs0).toHaveLength(3); expect(runs0).toHaveLength(3);
+
+      // up: registros preservados idênticos; campos novos NULL (sem backfill)
+      run();
+      expect(await snapJobs()).toEqual(jobs0);
+      expect(await snapRuns()).toEqual(runs0);
+      const nj = (await c.query("SELECT count(*)::int AS n FROM jobs WHERE type LIKE 't.legacy%' AND lease_token IS NULL AND lease_expires_at IS NULL AND claimed_at IS NULL")).rows[0].n;
+      const nr = (await c.query("SELECT count(*)::int AS n FROM market_ingestion_runs WHERE source_id = $1 AND job_id IS NULL AND job_lease_token IS NULL", [src])).rows[0].n;
+      expect(nj).toBe(3); expect(nr).toBe(3);
+      expect(await defs()).toHaveLength(5);
+      expect(await index()).toHaveLength(1);
+      // o índice parcial só contém jobs 'running' (o legado 'running' sem lease entra; os demais não)
+      const inIdx = (await c.query("SELECT count(*)::int AS n FROM jobs WHERE status = 'running'")).rows[0].n;
+      expect(inIdx).toBeGreaterThanOrEqual(1);
+
+      // down de novo: remove só as cinco colunas e o índice; registros intactos; e up outra vez
+      run('--down');
+      expect(await defs()).toEqual([]);
+      expect(await index()).toEqual([]);
+      expect(await allCols()).toEqual(expect.arrayContaining(old));
+      expect((await allCols()).length).toBe(old.length);
+      expect(await snapJobs()).toEqual(jobs0);
+      expect(await snapRuns()).toEqual(runs0);
+      run();
+      expect(await defs()).toHaveLength(5);
+      expect(await index()).toHaveLength(1);
+      expect(await snapJobs()).toEqual(jobs0);
+      expect(await snapRuns()).toEqual(runs0);
+    } finally { await c.end(); }
+  }, 180_000);
 });
