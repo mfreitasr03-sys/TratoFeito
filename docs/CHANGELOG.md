@@ -3,6 +3,14 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Adicionado (Radar de Mercado, S0.1: referência temporal dos feeds CSV)
+- Migration 013 (reversível, só colunas, sem backfill/índice): `source_as_of` e `feed_upload_id` em `market_ingestion_runs`; `source_as_of` e `first_source_as_of` em `market_listings`; `regressive` e `prior_reference` em `market_feed_uploads`. `last_seen_at`/`first_seen_at` mantêm a semântica de recebimento; nenhuma regra (elegibilidade, `confidenceOf`, indicadores, oportunidades, alertas, telemetria S0) lê os campos novos. `as_of` continua opcional e nunca é inferido.
+- Vínculo inequívoco upload → execução: a execução é criada e o upload reivindicado na MESMA transação (`claimFeedRun`); o `as_of` vem só do upload; retries criam nova execução para o mesmo upload; upload substituído antes da reivindicação não gera execução.
+- Upload e reivindicação serializados por `SELECT … FOR NO KEY UPDATE` na fonte; upload com coleta `running` recebe **409** sem efeito colateral (decisão D2). Referência anterior à marca d'água de sucesso (`MAX(source_as_of)` de execuções `succeeded`) é aceita, marcada `regressive` e auditada; F do anúncio é monotônico (`GREATEST`) e a primeira referência é imutável (`COALESCE`).
+- `PartnerFeedAdapter`, `MarketSourceAdapter`, `CandidateListing`, `Page`, `confidenceOf`, indicadores e telemetria S0 sem alteração; a fixture dourada segue byte a byte idêntica. A asserção de colunas de `market_ingestion_runs` no teste do S0 passou a aceitar exatamente as duas colunas novas.
+- Testes: 32 novos (25 temporais/vínculo/409/falhas e 7 de concorrência real em PostgreSQL, com lock mantido por sessão independente e espera comprovada em `pg_stat_activity`) e 1 de migration (colunas, FK circular, `SET NULL`).
+- Documentado: diferença entre referência observada no anúncio e marca d'água de execução bem-sucedida, impacto de execução órfã, lacuna de agendamento/`dedupKey` e janela de finalização do upload (não corrigidas).
+
 ### Adicionado (Radar de Mercado, S0: telemetria de frescor e qualidade da coleta)
 - Camada EXCLUSIVAMENTE observacional, para o administrador da plataforma. Não altera elegibilidade, confiança, indicadores, oportunidades, alertas, análises, Radar do Estoque, `last_seen_at` nem a semântica de `as_of`; sem janela de expiração, sem exclusão automática, sem adaptador externo e sem interface visual.
 - Migration 012 (reversível, só `CREATE TABLE`): `market_run_metrics` (uma linha por execução) e `market_freshness_snapshots` (uma por fonte e por dia).
