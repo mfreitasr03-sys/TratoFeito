@@ -29,6 +29,12 @@ Remova `PLATFORM_ADMIN_*` do ambiente depois de criar o admin.
 Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api` (usa `dist/worker.js`; mesmas variáveis de ambiente da API). Sem ele, nada é coletado, nenhum retrato diário do Radar é gravado, nenhum alerta é avaliado (job `market.alerts`, a cada 6 h), nenhuma concessão de créditos é feita (job `credits.monthly_grant`, a cada 6 h) (as variações de preço dependem dele; levam ~7 dias de histórico para aparecer) e nada é limpo: roda a limpeza de jobs antigos e a coleta da **fonte interna** do Radar de Mercado (outras fontes só coletam após aprovação de termos no admin). Pode haver mais de uma réplica. Encerra de forma limpa em SIGTERM.
 Reverter migrations: `npm run migrate:down -w @tratofeito/api`. Faça backup antes; migrations 001–004 não são reversíveis.
 
+
+### Feeds de arquivo (S0.1): migration 013, bloqueio de uploads e execução órfã
+- **Ordem:** aplique a migration 013 (`npm run migrate -w @tratofeito/api`) **antes** de subir API e worker com o código novo; o código novo grava colunas que só existem depois dela. Ela só adiciona colunas anuláveis (metadados, sem reescrever `market_listings`), mas exige bloqueio exclusivo breve: aplique fora de pico. Rollback: `migrate:down` remove somente as seis colunas (backup antes).
+- **409 em upload:** com uma coleta `running` na fonte, o envio de arquivo recebe 409 e nada é gravado; o parceiro/operador reenvia depois. **Execução órfã** (worker morto no meio da coleta) bloqueia uploads dessa fonte até ser marcada `failed/stale` (execuções com mais de 60 min), o que só acontece na próxima reivindicação: reinicie o worker e dispare a coleta da fonte.
+- **Lacuna de agendamento (não corrigida):** fontes de arquivo não têm agendamento; cada upload enfileira o próprio job com `dedupKey`. Se o job anterior ainda estiver ativo, o do novo upload é descartado e o arquivo fica pendente (`ready`) até novo envio ou execução manual (`POST /admin/market/sources/:id/run`). Monitore uploads `ready` antigos.
+
 ## Proxy reverso
 Servir `apps/web/dist` como estático (fallback para `index.html`, é SPA) e encaminhar `/api` e `/uploads` para a API. Para o tempo real (`/api/stream`, SSE) **desative o buffering** (nginx: `proxy_buffering off; proxy_read_timeout 1h;`). A API usa `trust proxy = 1`.
 

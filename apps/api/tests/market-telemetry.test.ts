@@ -544,7 +544,7 @@ describe('S0 é aditivo e nenhuma regra do Radar lê a telemetria', () => {
 
   it('as colunas das tabelas existentes não ganharam nada com o S0', async () => {
     const cols = async (t: string) => (await pool.query("SELECT column_name FROM information_schema.columns WHERE table_name = $1 ORDER BY ordinal_position", [t])).rows.map((r) => r.column_name);
-    expect(await cols('market_ingestion_runs')).toEqual(['id', 'source_id', 'status', 'complete', 'started_at', 'finished_at', 'seen_count', 'created_count', 'updated_count', 'price_changes', 'rejected_count', 'error_code', 'error_message']);
+    expect(await cols('market_ingestion_runs')).toEqual(['id', 'source_id', 'status', 'complete', 'started_at', 'finished_at', 'seen_count', 'created_count', 'updated_count', 'price_changes', 'rejected_count', 'error_code', 'error_message', 'source_as_of', 'feed_upload_id']);  // S0.1 (migration 013): exatamente estas duas colunas novas, nenhuma outra
     expect(await cols('market_listing_changes')).toEqual(['id', 'listing_id', 'run_id', 'type', 'old_value', 'new_value', 'observed_at']);
   });
 

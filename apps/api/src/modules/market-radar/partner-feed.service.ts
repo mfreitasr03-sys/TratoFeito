@@ -6,7 +6,7 @@ import { badRequest, conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { CsvError, decodeBytes, detectDelimiter, parseCsv, type Delimiter } from './csv.js';
-import { isRunnable, runSource, type SourceRow } from './ingestion.service.js';
+import { UPLOAD_BLOCKED_MESSAGE, UploadNotClaimableError, feedWatermark, hasRunningRun, isRegressive, isRunnable, lockSource, runSource, type SourceRow } from './ingestion.service.js';
 import { configSchema, FIELD_HELP, toCandidate, type Field, type FeedConfig, type StagedRow } from './feed-values.js';
 import { normalizeCandidate, normalizeKey } from './normalize.js';
 import { getSettings } from './settings.js';
@@ -63,7 +63,7 @@ export function analyzeFile(bytes: Buffer, config: FeedConfig): Analysis {
 /* ------------------------------ fontes, mapeamento e envio ------------------------------ */
 
 const mapConfig = (c: any) => c && { delimiter: c.delimiter, mapping: c.mapping, defaults: c.defaults, priceUnit: c.price_unit, updatedAt: c.updated_at };
-const mapUpload = (u: any) => ({ id: u.id, filename: u.filename, status: u.status, asOf: u.as_of, rowsTotal: u.rows_total, rowsStaged: u.rows_staged, rowsSkipped: u.rows_skipped, errorMessage: u.error_message, createdAt: u.created_at, ingestedAt: u.ingested_at, runId: u.run_id });
+const mapUpload = (u: any) => ({ id: u.id, filename: u.filename, status: u.status, asOf: u.as_of, rowsTotal: u.rows_total, rowsStaged: u.rows_staged, rowsSkipped: u.rows_skipped, errorMessage: u.error_message, createdAt: u.created_at, ingestedAt: u.ingested_at, runId: u.run_id, regressive: u.regressive, priorReference: u.prior_reference_text ?? null });
 
 export const createSourceSchema = z.object({ code: z.string().trim().regex(/^[a-z0-9_-]{2,40}$/, 'Use de 2 a 40 caracteres: letras minúsculas, números, hífen ou sublinhado.'), name: z.string().trim().min(2).max(120) });
 
@@ -86,7 +86,7 @@ async function feedSource(id: string): Promise<SourceRow> {
 export async function getFeed(id: string) {
   await feedSource(id);
   const config = await one<any>('SELECT * FROM market_feed_configs WHERE source_id = $1', [id]);
-  const uploads = await query<any>('SELECT * FROM market_feed_uploads WHERE source_id = $1 ORDER BY created_at DESC LIMIT 15', [id]);
+  const uploads = await query<any>('SELECT *, prior_reference::text AS prior_reference_text FROM market_feed_uploads WHERE source_id = $1 ORDER BY created_at DESC LIMIT 15', [id]);
   return { config: mapConfig(config), uploads: uploads.map(mapUpload), fields: FIELD_HELP,
     note: 'Cada arquivo deve conter o estoque COMPLETO do parceiro. Anúncios que somem de coletas completas seguidas deixam de ser "observados"; isso não indica venda.' };
 }
@@ -130,10 +130,17 @@ export async function uploadFeed(actorId: string, id: string, f: { bytes: Buffer
   const sha = crypto.createHash('sha256').update(f.bytes).digest('hex');
   if (await one('SELECT 1 FROM market_feed_uploads WHERE source_id = $1 AND sha256 = $2 AND status = \'ready\'', [id, sha])) throw conflict('Este mesmo arquivo já está aguardando processamento.');
 
+  // S0.1: o MESMO bloqueio da fonte que a reivindicação da coleta usa. Dentro dele: (1) recusa se há coleta em andamento (nada é gravado: o
+  // rollback desfaz tudo e auditoria/job só existem depois do commit); (2) marca d'água de sucesso; (3) grava o upload já com `regressive`.
+  // Referência anterior à marca d'água é ACEITA e marcada; a substituição do pendente segue a ordem de RECEBIMENTO (não compara `as_of`).
+  let regressive = false; let priorReference: string | null = null;
   const uploadId = await withTransaction(async (db) => {
+    await lockSource(db, id);
+    if (await hasRunningRun(id, db)) throw conflict(UPLOAD_BLOCKED_MESSAGE);
+    if (asOf !== null) { const wm = await feedWatermark(id, db); regressive = isRegressive(asOf, wm); priorReference = wm; }
     const u = (await one<{ id: string }>(
-      `INSERT INTO market_feed_uploads (source_id, uploaded_by, filename, sha256, size_bytes, as_of, rows_total, rows_staged, rows_skipped)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [id, actorId, f.filename.slice(0, 200), sha, f.bytes.length, asOf, a.total, a.staged.length, a.skipped], db))!;
+      `INSERT INTO market_feed_uploads (source_id, uploaded_by, filename, sha256, size_bytes, as_of, rows_total, rows_staged, rows_skipped, regressive, prior_reference)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date) RETURNING id`, [id, actorId, f.filename.slice(0, 200), sha, f.bytes.length, asOf, a.total, a.staged.length, a.skipped, regressive, priorReference], db))!;
     for (let i = 0; i < a.staged.length; i += 1000) {
       const chunk = a.staged.slice(i, i + 1000);
       await query('INSERT INTO market_feed_rows (upload_id, row_no, data) SELECT $1, n, d FROM unnest($2::int[], $3::jsonb[]) AS t(n, d)', [u.id, chunk.map((r) => r.rowNo), chunk.map((r) => JSON.stringify(r.data))], db);
@@ -143,9 +150,9 @@ export async function uploadFeed(actorId: string, id: string, f: { bytes: Buffer
     if (old.length) await query('DELETE FROM market_feed_rows WHERE upload_id = ANY($1::uuid[])', [old.map((o) => o.id)], db);
     return u.id;
   });
-  await audit({ actorId, action: 'market.feed_uploaded', entityType: 'market_source', entityId: id, data: { code: source.code, uploadId, filename: f.filename, sha256: sha, rows: a.staged.length, skipped: a.skipped, asOf } });
+  await audit({ actorId, action: 'market.feed_uploaded', entityType: 'market_source', entityId: id, data: { code: source.code, uploadId, filename: f.filename, sha256: sha, rows: a.staged.length, skipped: a.skipped, asOf, regressive, priorReference } });
   const jobId = await enqueue('market.ingest', { source: source.code }, { dedupKey: `market.ingest:${source.code}:upload` });
-  return { dryRun: false as const, uploadId, queued: Boolean(jobId), ...preview };
+  return { dryRun: false as const, uploadId, queued: Boolean(jobId), regressive, priorReference, ...preview };
 }
 
 /* ------------------------------ coleta ------------------------------ */
@@ -161,7 +168,14 @@ export async function ingestPartnerFeed(code: string) {
   if (!source) throw notFound('Fonte não encontrada');
   const up = await one<{ id: string }>("SELECT id FROM market_feed_uploads WHERE source_id = $1 AND status = 'ready' ORDER BY created_at DESC LIMIT 1", [source.id]);
   if (!up) { logger.info({ source: code }, 'feed sem arquivo novo: nada a coletar'); return null; }
-  const res = await runSource(code);
+  // S0.1: a execução é vinculada a ESTE upload (reivindicação atômica). Se ele foi substituído entre a escolha e a reivindicação, nada é criado:
+  // o upload mais novo tem o seu próprio job.
+  let res;
+  try { res = await runSource(code, { upload: { id: up.id } }); }
+  catch (e) {
+    if (e instanceof UploadNotClaimableError) { logger.info({ source: code, uploadId: up.id }, 'upload substituído antes da reivindicação: nada a coletar'); return null; }
+    throw e;
+  }
   if (res.status === 'succeeded') {
     await query("UPDATE market_feed_uploads SET status='ingested', ingested_at=now(), run_id=$2 WHERE id=$1", [up.id, res.runId]);
   } else {
