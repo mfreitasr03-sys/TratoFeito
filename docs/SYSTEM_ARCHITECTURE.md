@@ -77,175 +77,240 @@ Interface `AiProvider` (`provider.ts`): `rankVehicles`, `analyzeConversation`, `
 - Regra de negócio: a IA **sugere**; `GET /crm/conversations/:id/ai` retorna `autoSend: false` e nenhuma mensagem é enviada sem o vendedor.
 
 ## Jobs e worker
-**Estado atual (implementado):** fila no próprio PostgreSQL (`jobs`, `job_schedules`; migration 005), sem tecnologia nova. O processo **`worker`** (`npm run worker -w @tratofeito/api`, `dev:worker` em desenvolvimento) é separado da API e reivindica jobs com `FOR UPDATE SKIP LOCKED`. Recursos: `dedupKey` (um job ativo por chave), tentativas com *backoff* exponencial, estado `dead` ao esgotar tentativas, recuperação de jobs órfãos (timeout de visibilidade de 15 min) e agendamentos recorrentes. Handlers registrados em `src/worker.ts`: `jobs.cleanup`, `market.ingest`, `market.sync_schedules`, `market.aggregate`, `market.alerts`, `market.freshness_snapshot`, `credits.monthly_grant`. Os jobs são **pelo menos uma vez**: handlers precisam ser idempotentes. **Limite atual: uma única réplica do worker** (ver [DEPLOYMENT.md](DEPLOYMENT.md)); a fila não tem heartbeat, lease nem fencing (achados F1–F14 da auditoria S0.2, resumidos abaixo). A migration 014 (S0.2 / PR 1) já criou as colunas de lease, mas **nenhum código as lê ou grava ainda**.
+**Estado atual (implementado):** fila no próprio PostgreSQL (`jobs`, `job_schedules`; migration 005), sem tecnologia nova. O processo **`worker`** (`npm run worker -w @tratofeito/api`, `dev:worker` em desenvolvimento) é separado da API e reivindica jobs com `FOR UPDATE SKIP LOCKED`. Recursos: `dedupKey` (um job ativo por chave), tentativas com *backoff* exponencial, estado `dead` ao esgotar tentativas, recuperação de jobs órfãos (timeout de visibilidade de 15 min) e agendamentos recorrentes. Handlers registrados em `src/worker.ts`: `jobs.cleanup`, `market.ingest`, `market.sync_schedules`, `market.aggregate`, `market.alerts`, `market.freshness_snapshot`, `credits.monthly_grant`. Os jobs são **pelo menos uma vez**: handlers precisam ser idempotentes. **Limite atual: uma única réplica do worker** (ver [DEPLOYMENT.md](DEPLOYMENT.md)); a fila não tem heartbeat, lease nem fencing (achados AF1–AF15 da auditoria S0.2, resumidos abaixo). A migration 014 (S0.2 / PR 1) já criou as colunas de lease, mas **nenhum código as lê ou grava ainda**.
 
-## Jobs e worker — especificação S0.2 v3.2 (APROVADA, NÃO IMPLEMENTADA)
+**Análise aprofundada (PR 5):** `analysis.service.ts` reutiliza `eligibleFilter`/`eligibleListings`/`segmentStats` (única fonte das regras de elegibilidade, extraída de `queries.ts` sem mudar o comportamento), `buildIndicator`, `variations`, `demandView` e `countBelowBand`; o resultado é salvo em `market_analyses`. É o primeiro consumidor de créditos (`withCredits` + chave de idempotência). Exportação em CSV no mesmo serviço; PDF fica para uma fase posterior.
 
-> Esta seção descreve o desenho aprovado para os PRs 2 a 7 da S0.2. **Nada aqui está implementado**, exceto o schema da migration 014. Cada SQL é uma especificação; os testes que o comprovarão estão em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). Valores de tempo são **defaults iniciais configuráveis derivados de relações aritméticas**, não de medições de produção.
+**Radar do estoque (PR 8):** `stock.service.ts` normaliza os veículos da loja com o mesmo adaptador/aliases da coleta interna, reutiliza `segmentStats` com `excludeStoreId` (exclui os anúncios da própria loja da base) e `buildIndicator`/`positionOf`. Sem migration nova; gratuito (não consome créditos).
+
+**Cobertura da fonte (PR A):** `MarketSourceAdapter.coverage?: 'full' | 'sample'` (`sources/types.ts`, padrão `full`). Em `runSource` (`ingestion.service.ts`) a contagem de ausências só roda quando `exhausted && coverage === 'full'`; em `sample`, a coleta concluída fica `succeeded` com `complete = false`. Sem migration: `status` + `complete` distinguem coleta completa, amostra e parcial. Nenhuma fonte atual declara `sample`; o suporte prepara o núcleo para fontes de cobertura parcial.
+
+**Feeds de parceiros (PR 6):** `registry.ts` ganhou adaptadores por TIPO de fonte (`registerKindAdapter`), e `PartnerFeedAdapter` serve qualquer `partner_feed` lendo as linhas preparadas do arquivo pendente. `partner-feed.service.ts` (mapeamento, análise do CSV, envio, `ingestPartnerFeed`), `feed-values.ts` (conversão de valores, pura) e `csv.ts` (leitor RFC 4180 sem dependências). Parceiros de arquivo não têm agendamento: cada envio enfileira a sua coleta pelo `runSource` comum.
+
+## Jobs e worker — especificação S0.2 v3.3 (APROVADA, NÃO IMPLEMENTADA)
+
+> Esta seção descreve o desenho aprovado para os PRs 2 a 7 da S0.2. **Nada aqui está implementado**, exceto o schema da migration 014; a migration 015 está aprovada (P11) e **ainda não existe**. Cada SQL é uma especificação; os testes que o comprovarão estão em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). Valores de tempo são **defaults iniciais configuráveis derivados de relações aritméticas**, não de medições de produção. A v3.3 incorpora a auditoria independente da v3.2 (rastreabilidade na seção 11).
+
+**Identificadores usados:** AF = achado no código atual; E/EXP = experimento já executado em banco descartável; T… = teste **planejado** (inexistente); P = decisão; C1–C3 = regras cruzadas de parâmetros; TX1/TX2/TX3 = transações de criação da run, lote e finalização.
 
 ### Achados que motivam a S0.2 (código em `main`, análise estática)
 | # | Achado | Local |
 |---|---|---|
-| F1 | Sem heartbeat; `locked_at` só é gravado no claim | `shared/jobs.ts` `claim` |
-| F2/F4 | Recuperação só por tempo; `locked_by` (`hostname:pid`) não identifica uma execução | `recoverStale` |
-| F3 | `finish` atualiza por `id`, sem validar dono, tentativa ou status | `finish` |
-| F5 | Recuperação e schedules rodam no mesmo laço serial do handler: um job longo para a manutenção | `startWorker` |
-| F7 | `UPDATE market_ingestion_runs … WHERE id=$1` sem `status='running'` (finalização, falha, limpeza) | `ingestion.service.ts` (linhas 69, 196, 218, 257, 293) |
-| F8/F9 | Run órfã liberada só após 60 min por `started_at`; as 5 tentativas do job se esgotam em ~22 min | idem |
-| F10 | Run `succeeded` e upload `ingested` em instruções separadas | `partner-feed.service.ts` `ingestPartnerFeed` |
-| F12 | Pool sem timeout de conexão nem de consulta; `withTransaction` devolve ao pool um cliente cujo `ROLLBACK` falhou e mascara o erro original | `db/pool.ts` |
+| AF1 | Sem heartbeat; `locked_at` só é gravado no claim | `shared/jobs.ts` `claim` |
+| AF2/AF4 | Recuperação só por tempo; `locked_by` (`hostname:pid`) não identifica uma execução | `recoverStale` |
+| AF3 | `finish` atualiza por `id`, sem validar dono, tentativa ou status | `finish` |
+| AF5 | Recuperação e schedules rodam no mesmo laço serial do handler: um job longo para a manutenção | `startWorker` |
+| AF6 | Uma réplica não recupera o próprio job (efeito do AF5); o risco de execução dupla só existe com 2+ réplicas | `startWorker` |
+| AF7 | `UPDATE market_ingestion_runs … WHERE id=$1` sem `status='running'` (falha, limite da fonte, finalização) | `ingestion.service.ts` linhas 196, 257, 293 |
+| AF8/AF9 | Limpeza de run órfã só por `started_at` (60 min), filtrando apenas `source_id`/`status`; as 5 tentativas do job se esgotam em ~22 min | `ingestion.service.ts` linhas 69, 218 |
+| AF10 | Run `succeeded` e upload `ingested` em instruções separadas | `partner-feed.service.ts` `ingestPartnerFeed` |
+| AF11 | `dedupKey` único por fonte pode descartar o job de um upload novo | `partner-feed.service.ts` (enfileiramento do upload) |
+| AF12 | Pool sem timeout de conexão nem de consulta; `withTransaction` devolve ao pool um cliente cujo `ROLLBACK` falhou e mascara o erro original | `db/pool.ts` |
+| AF13 | Teste existente de job órfão sem campos de lease (`locked_at` antigo) precisa continuar válido | `tests/jobs.test.ts:68` |
+| AF14 | Nenhum teste cobre job > 15 min, conclusão tardia ou run órfã com a fila | `tests/jobs.test.ts` |
+| AF15 | A limpeza legada em `claimFeedRun` e `runSource` usa `query()` do pool global, **fora** da transação que trava a fonte | `ingestion.service.ts` linhas 2, 69, 218 |
 
 ### Evidência experimental (descartável, não versionada)
-Experimento em PostgreSQL 16.15 real, num banco temporário só com o schema (já apagado), 20/20 verificações: **E1** `FOR KEY SHARE` na run não bloqueia um `UPDATE` comum (o buraco do P0); **E2** `FOR SHARE` bloqueia, e após `COMMIT`/`ROLLBACK` do lote o `UPDATE` prossegue vendo/não vendo o efeito; **E3** `SKIP LOCKED` pula, `NOWAIT` e `lock_timeout` devolvem `55P03`; **E4** heartbeat em `jobs` não é bloqueado por `FOR SHARE` na run nem por `FOR KEY SHARE` em `jobs`, mas é bloqueado por `FOR SHARE` em `jobs`; a recuperação com `FOR UPDATE SKIP LOCKED` **pula** linhas com `KEY SHARE`/`SHARE`; **E5** fence do lote espera a liberação e depois vê a run `failed`; **E6** `now()` fica preso ao início da instrução (3 s de atraso após esperar lock), uma checagem de prazo **na mesma instrução** que espera lock aprova lease vencido, em **duas instruções** rejeita; recuperação e heartbeat concorrentes: o perdedor vê 0 linhas; **E7** `FOR SHARE` + `UPDATE` da mesma linha por duas transações e inversão de ordem geram `40P01`; **E8** `statement_timeout` = `57014`, `idle_in_transaction_session_timeout` com `SET LOCAL` encerra a sessão (`25P03`); **E9** finalizador que perde para a liberação não acha a run e o rollback desfaz tudo. Isso comprova o **comportamento do PostgreSQL**, não o código do worker (que não existe); os testes versionados vêm nos PRs 2 e 4.
+Todos em bancos descartáveis, isolados e já removidos; nenhum banco persistente foi tocado. Comprovam o **comportamento do PostgreSQL**, não o código do worker (que não existe).
+| ID | O que comprova | PG 16.15 | PG 14.25 |
+|---|---|---|---|
+| E1–E9 | E1 `FOR KEY SHARE` na run não bloqueia `UPDATE` comum; E2 `FOR SHARE` bloqueia e, após `COMMIT`/`ROLLBACK` do lote, o `UPDATE` prossegue vendo/não vendo o efeito; E3 `SKIP LOCKED` pula, `NOWAIT`/`lock_timeout` → `55P03`; E4 heartbeat em `jobs` não é bloqueado por `FOR SHARE` na run nem por `FOR KEY SHARE` em `jobs`, é bloqueado por `FOR SHARE` em `jobs`; recuperação com `FOR UPDATE SKIP LOCKED` pula linhas com `KEY SHARE`/`SHARE`; E5 fence do lote espera a liberação e vê a run `failed`; E6 checagem de prazo na **mesma instrução** que espera lock aprova lease vencido, em **duas instruções** rejeita; recuperação e heartbeat concorrentes: o perdedor vê 0 linhas; E7 `FOR SHARE`+`UPDATE` da mesma linha e inversão de ordem → `40P01`; E8 `statement_timeout` → `57014`, `idle_in_transaction_session_timeout` com `SET LOCAL` encerra a sessão (`25P03`); E9 finalizador que perde para a liberação não acha a run e desfaz tudo | 20/20 | 20/20 |
+| EXP2 | Revogação × lote aberto: sem índice, conclusão, falha, liberação, mudança só de `status`/`lease_token` e recuperação sem `FOR UPDATE` revogam com o lote aberto; com `SELECT … FOR UPDATE` ou com o índice `(id, status, lease_token)`, esperam; heartbeat continua livre; claim não reivindica; vários `lease_token` nulos convivem com o índice | 32/32 | 32/32 |
+| EXP3 | Regravar o **mesmo** valor de `status`/`lease_token` não é alteração de chave (não espera); valor novo espera | 4/4 | 4/4 |
+| EXP-R3 | Heartbeat confirmado **depois do início** da instrução (A) da recuperação e antes do lock: a recuperação reavalia na versão nova e não seleciona o job (controle sem heartbeat seleciona) | 2/2 | 2/2 |
+| EXP-B2 | Formas do índice: completo `(id, status, lease_token)` protege; `(id) INCLUDE (status, lease_token)` **não** protege; índice parcial **não** protege; constraint `UNIQUE … DEFERRABLE` **também** protege; sem índice não protege | — | 5/5 |
+| EXP-MIG14 | Arquivos SQL das migrations 001–014 aplicados, revertidos (014 → 005) e reaplicados via `psql` | — | OK |
 
-**Segundo experimento (revogação da posse do job × lote aberto; PostgreSQL 16.15, banco descartável, 32/32 verificações):** com o schema atual (014), todo `UPDATE` que só altera colunas não-chave pega `FOR NO KEY UPDATE`, compatível com o `FOR KEY SHARE` do lote. Por isso **conclusão, falha, liberação graceful, mudança só de `status`, troca só de `lease_token` e uma recuperação sem `SELECT … FOR UPDATE` concluíram com o lote aberto** (revogação insegura). Precedidas de `SELECT … FOR UPDATE`, as mesmas operações **esperaram** o lote. Com um índice único não parcial `jobs (id, status, lease_token)` em um banco descartável, `status` e `lease_token` passam a ser colunas-chave e **qualquer** `UPDATE` que os altere pega `FOR UPDATE` e espera o lote, enquanto o heartbeat (que não os altera) continua livre. Os demais casos também foram comprovados: recuperação com `SKIP LOCKED` pula a linha; o claim não vê job `running` e pula linha travada; revogação iniciada antes do lote faz a instrução (2) esperar e devolver 0 linhas; nenhum deadlock entre revogação e lote; vários `lease_token` nulos convivem com o índice único.
+Medições como "3 s de atraso de `now()`" do E6 vieram de instruções em autocommit, em que o início da transação coincide com o da instrução (ver seção 6.1).
 
-### 1. Modelo de posse: duas posses distintas
-- **Posse do job** = `jobs.lease_token` da reivindicação, com `status='running'`. Protege o **estado do job** (heartbeat, conclusão, falha, liberação). É **revogada** por qualquer transação que altere `lease_token` **ou** `status` da linha (recuperação, conclusão, falha, liberação graceful, intervenção manual); só o claim gera token novo. **Toda revogação adquire `FOR UPDATE` na linha do job** (seção 2.2); o heartbeat não revoga e não precisa desse lock.
-- **Posse da run** = `market_ingestion_runs.status='running'` com `job_lease_token` igual ao token do dono. Protege os **dados da coleta**. É perdida quando outra transação tira a run de `running` (liberação de órfã ou limpeza legada).
-- **O lock da run não protege a linha do job, e vice-versa.** Toda transação do caminho de dados toma as duas proteções (seção 3); toda alteração de estado do job é CAS no token (seção 5).
+### 1. Modelo de posse e dois caminhos de execução
+- **Posse do job** = `jobs.lease_token` da reivindicação, com `status='running'`. Protege o **estado do job**. É **revogada** por qualquer transação que altere `lease_token` **ou** `status` (recuperação, conclusão, falha, liberação graceful, intervenção manual); só o claim gera token novo. **Toda revogação adquire `FOR UPDATE` na linha do job, filtrando pelo token esperado** (seção 2.2); o heartbeat não revoga.
+- **Posse da run** = `market_ingestion_runs.status='running'`, mais o vínculo do caminho de execução abaixo. Protege os **dados da coleta**. É perdida quando outra transação tira a run de `running` (liberação de órfã ou limpeza legada).
+- **O lock da run não protege a linha do job, e vice-versa.**
+
+**Dois caminhos de execução (M3):**
+| Caminho | Quando | Run criada com | Proteção da run (instrução 1) | Proteção do job (2)/(3) | Liberação aplicável |
+|---|---|---|---|---|---|
+| **J — vinculado a job S0.2** | todo `market.ingest` executado pelo worker | `job_id` e `job_lease_token` **não nulos** (invariante do código) | `status='running' AND job_id=$job AND job_lease_token=$tok` (`$tok` nunca nulo) | sim | por perda de posse (`lease_lost`), seção 8 |
+| **D — direto/legado, sem job** | chamadas diretas de `runSource`/`claimFeedRun` (testes e código anterior à S0.2) e runs criadas antes da S0.2 | `job_id` e `job_lease_token` **nulos** | `status='running' AND job_id IS NULL` | **não há** (não existe job) | **só** a regra legada de 60 min (`stale`), seção 8 |
+
+- O caminho é escolhido pela presença do contexto do job (`ctx`): com `ctx`, sempre J e o token é obrigatório; sem `ctx`, sempre D. Uma run do caminho J **nunca** é aceita pelo fence D e vice-versa, porque os predicados se excluem (`job_id IS NULL` × `job_id=$job`). **O fence J não é enfraquecido:** não se compara token com `NULL` nem se usa `IS NOT DISTINCT FROM` no caminho J.
+- A exclusão entre execuções concorrentes vale nos dois caminhos: lock da fonte (S) na TX1 e índice parcial `market_runs_one_running_uq` (uma run `running` por fonte).
+- Em produção, o worker usa sempre o caminho J; um teste garante que o handler `market.ingest` passa o `ctx`.
 
 ### 2. Ordem global de locks
-**S** (`market_sources`) **< R** (`market_ingestion_runs`) **< J** (`jobs`) **< U** (`market_feed_uploads`) **< F** (`market_feed_rows`) **< L** (`market_listings` e demais tabelas de anúncio). Cada transação adquire os locks explícitos nessa ordem crescente.
+**S** (`market_sources`) **< R** (`market_ingestion_runs`) **< J** (`jobs`) **< U** (`market_feed_uploads`) **< F** (`market_feed_rows`) **< L** (`market_listings` e demais tabelas de anúncio). A ordem vale para **locks em linhas existentes**. Um `INSERT` de linha nova não pode ser esperado por outra transação, exceto pela verificação de unicidade de `market_runs_one_running_uq`, e essa disputa é serializada pelo lock de S na TX1; por isso o `INSERT` da run pode vir depois de U.
 
 | Transação | Locks na ordem | Modo |
 |---|---|---|
 | `uploadFeed` (API) | S → U → F | S `FOR NO KEY UPDATE`; lê R sem lock |
-| TX1 criação da run (todas as fontes, inclusive não arquivo — passa a tomar S) | S → R → J → U | S `NO KEY UPDATE`; R `FOR UPDATE` (órfãs) e INSERT; J `FOR KEY SHARE` (próprio job); U `FOR UPDATE` (arquivo) |
-| TX2 lote | R → J → L | R `FOR SHARE`; J `FOR KEY SHARE`; escritas em L |
-| TX3 finalização | R → J → U → F → L → (UPDATE de R já travado) | R `FOR NO KEY UPDATE`; J `FOR KEY SHARE`; U CAS; F `DELETE`; L ausências |
+| TX1 criação da run (todas as fontes; as não arquivo passam a tomar S) | S → R → J → U → (INSERT de R) | S `NO KEY UPDATE`; R `FOR UPDATE` (órfãs e legadas); J `FOR KEY SHARE` (próprio job, caminho J); U `FOR UPDATE` (arquivo) |
+| TX2 lote | R → J → L | R `FOR SHARE`; J `FOR KEY SHARE` (caminho J); escritas em L |
+| TX3 finalização | R → J → U → F → L → (UPDATE de R já travado) | R `FOR NO KEY UPDATE`; J `FOR KEY SHARE` (caminho J); U CAS; F `DELETE`; L ausências |
+| Encerramento da run no SIGTERM | R → J | R `FOR NO KEY UPDATE` + CAS; J `FOR KEY SHARE` |
 | Métricas da run (fora da TX3) | J | J `FOR KEY SHARE` + INSERT em `market_run_metrics` |
-| Liberação de órfãs (manutenção) | R | R `FOR UPDATE SKIP LOCKED`; lê J sem lock |
+| Liberação de órfãs e limpeza legada (manutenção) | R | R `FOR UPDATE SKIP LOCKED`; lê J sem lock |
 | Heartbeat | J (uma linha) | `UPDATE` sem alterar `status`/`lease_token` (= `FOR NO KEY UPDATE`) com CAS |
-| Conclusão, falha, liberação graceful (revogações voluntárias) | J (uma linha) | `SELECT … FOR UPDATE` e depois `UPDATE` com CAS, na mesma transação, `lock_timeout` 5 s |
+| Conclusão, falha, liberação graceful (revogações voluntárias) | J (uma linha) | `SELECT … WHERE id AND lease_token AND status='running' FOR UPDATE` e depois `UPDATE` com CAS, na mesma transação, `lock_timeout` 5 s |
 | Claim | J (linhas `queued`) | `FOR UPDATE SKIP LOCKED` |
 | Recuperação | J (várias, `running`) | `FOR UPDATE SKIP LOCKED` |
 | Schedules | `job_schedules` → INSERT em J | `FOR UPDATE SKIP LOCKED` |
 
 **Locks implícitos de FK** (inserir em L trava S e R em `FOR KEY SHARE`; F trava U) ficam fora da ordem, mas `FOR KEY SHARE` só conflita com `FOR UPDATE`, e nenhuma transação toma `FOR UPDATE` em S (ninguém apaga fontes) nem espera em R enquanto segura L.
 
-**Por que não há ciclo envolvendo J:** o único modo que conflita com `FOR KEY SHARE` é `FOR UPDATE`, tomado apenas por **transações de revogação** (recuperação e claim com `SKIP LOCKED`; conclusão, falha e liberação com espera limitada por `lock_timeout`), que **só tocam a linha (ou linhas) de J e não seguram nenhum outro lock**. Uma transação de dados só espera em J se uma revogação já **detém** o `FOR UPDATE`, e quem já detém o lock não espera mais nada: conclui em milissegundos. Uma revogação que **espera** o lote ainda não detém nada que o lote precise. Assim, todo caminho de espera que passa por J termina numa transação que não espera, e não há ciclo. O heartbeat espera no máximo uma revogação em andamento (`lock_timeout` 2 s).
+**Por que não há ciclo envolvendo J:** o único modo que conflita com `FOR KEY SHARE` é `FOR UPDATE`, tomado apenas por **transações de revogação**, que **só tocam a linha (ou linhas) de J e não seguram nenhum outro lock**: a recuperação e o claim com `SKIP LOCKED`, e a conclusão, a falha e a liberação com espera limitada por `lock_timeout`. Uma transação de dados só espera em J se uma revogação já **detém** o `FOR UPDATE`, e quem já o detém não espera mais nada. Uma revogação que **espera** o lote ainda não detém nada que o lote precise. O heartbeat espera no máximo uma revogação em andamento (`lock_timeout` 2 s).
 
-**Único ciclo possível:** inversão de ordem entre linhas de **L** de fontes diferentes (`assignGroup` atualiza anúncios de outras fontes; E7 comprova o mecanismo, não a incidência). Tratamento: o detector do PostgreSQL aborta uma transação com `40P01`; TX2 e TX3 são refeitas por inteiro até 3 vezes, com jitter, restaurando os contadores em memória (P4). Regra adicional: **nenhuma transação segura `FOR SHARE` numa linha e depois a atualiza** (E7: upgrade gera deadlock); o lote nunca atualiza a própria run.
+**Único ciclo possível:** inversão de ordem entre linhas de **L** de fontes diferentes (`assignGroup` atualiza anúncios de outras fontes; E7 comprova o mecanismo, não a incidência). Tratamento na seção 3.4. Regra adicional: **nenhuma transação segura `FOR SHARE` numa linha e depois a atualiza** (E7: o upgrade gera deadlock); o lote nunca atualiza a própria run.
 
 ### 2.1 Matriz de concorrência
-A = worker antigo (possivelmente sem posse), B = novo dono, M = manutenção. "Espera" = uma transação aguarda o lock da outra; nenhuma linha forma ciclo fora do caso 17. Na coluna de evidência, **E#** e **exp. 2** são os experimentos já executados (comportamento do PostgreSQL); os demais IDs são **testes planejados**, ainda inexistentes ([TEST_STRATEGY.md](TEST_STRATEGY.md#catálogo-por-pr)).
+A = worker antigo (possivelmente sem posse), B = novo dono, MNT = manutenção. "Espera" = uma transação aguarda o lock da outra. Na coluna de evidência, **E#/EXP** são experimentos já executados; os IDs **T…** são testes planejados ([TEST_STRATEGY.md](TEST_STRATEGY.md#catálogo-por-pr)).
 
 | # | Operações concorrentes | Locks em disputa | Quem espera | Resultado esperado | Deadlock / tratamento | Evidência |
 |---|---|---|---|---|---|---|
-| 1 | TX2(A) × heartbeat(A) | R `SHARE` + J `KEY SHARE` × J `NO KEY UPDATE` | ninguém (compatíveis) | lote e renovação prosseguem | — | E4a, E4b |
-| 2 | TX2(A) × recuperação(M) | J `KEY SHARE` × J `FOR UPDATE SKIP LOCKED` | ninguém: M pula | job não é recuperado com lote aberto; recupera após o fim (≤ 75 s, C2) | — | E4c |
-| 3 | recuperação(M) × heartbeat(A) | J `FOR UPDATE` × J `NO KEY UPDATE` | heartbeat (≤ 2 s) | se M recuperou: heartbeat 0 linhas, A aborta; senão A renova | M nunca espera | E6c, E6d |
-| 4 | recuperação × recuperação (réplicas) | J `FOR UPDATE SKIP LOCKED` | ninguém | conjuntos disjuntos | — | R5 |
-| 5 | recuperação(M) × claim(B) | J `FOR UPDATE SKIP LOCKED` (estados `running` × `queued`) | ninguém | B só reivindica após o commit de M | — | L1 |
-| 6 | conclusão/falha tardia(A) × claim(B) | J `FOR UPDATE` (ambos) | a segunda, ms | A afeta 0 linhas; job intacto | — | L4 |
-| 7 | liberação graceful(A) × recuperação(M) | J `FOR UPDATE` (ambos) | liberação espera (≤ 5 s) ou recuperação pula | quem perde vê 0 linhas | — | L4 |
-| 6a | TX2 aberto × conclusão/falha | J `KEY SHARE` × J `FOR UPDATE` | conclusão/falha | revogação só confirma **depois** do commit/rollback do lote; o próximo lote falha em (2) | `lock_timeout` 5 s → `55P03` → nova tentativa | exp. 2; J3, J4 |
-| 6b | TX2 aberto × liberação graceful | idem | liberação | idem | idem | exp. 2; J5 |
-| 6c | TX2 aberto × mudança de `status`/`lease_token` sem `FOR UPDATE` (intervenção manual, código fora do padrão) | J `KEY SHARE` × `FOR UPDATE` implícito (com 015, alvo) / `FOR NO KEY UPDATE` (sem 015) | com 015: a mudança espera; sem 015: ninguém (revoga com o lote aberto, inseguro) | com 015: só confirma após o lote | migration 015 (P11, aprovada) | exp. 2; J6 |
-| 6d | TX2 aberto × claim | claim só seleciona `queued` com `FOR UPDATE SKIP LOCKED` | ninguém | job `running` não é candidato; mesmo forçado a `queued`, o claim pula a linha travada | — | exp. 2; J7 |
-| 8 | TX2(A) × liberação de órfã | R `SHARE` × R `FOR UPDATE` | liberação (manutenção: pula; TX1: ≤ 5 s → 409 e retry) | run liberada só após o fim do lote | — | E3, F3 |
-| 9 | liberação de órfã × TX2(A), liberação primeiro | R `FOR UPDATE` × R `SHARE` | lote | instrução (1) devolve 0 linhas, `LeaseLostError`, nada gravado | — | E5, F4 |
-| 10 | TX2(A) × limpeza legada (`UPDATE` comum por 60 min) | R `SHARE` × R `NO KEY UPDATE` | limpeza | limpeza após o fim do lote | — | E2, F3 |
-| 11 | TX3(A) × liberação de órfã | R `NO KEY UPDATE` × R `FOR UPDATE` | quem chegar depois | liberação primeiro: TX3 não acha a run e desfaz tudo; TX3 primeiro: run terminal, liberação não a seleciona | — | E9, X2 |
-| 12 | TX1(B) × TX2(A), mesma fonte | S + R `FOR UPDATE` × R `SHARE`; J `KEY SHARE` × J `KEY SHARE` | TX1 de B espera R | A falha em (2) (token trocado) e faz rollback; B libera a run de A e cria a sua | sem ciclo: `KEY SHARE` × `KEY SHARE` são compatíveis | K1 |
-| 13 | TX1 × TX1, mesma fonte | S `NO KEY UPDATE` | a segunda | serializadas; a segunda vê run `running` → 409 | — | S0.1 T20–T26 |
+| 1 | TX2(A) × heartbeat(A) | R `SHARE` + J `KEY SHARE` × J `NO KEY UPDATE` | ninguém (compatíveis) | lote e renovação prosseguem | — | E4; TJ1 |
+| 2 | TX2(A) × recuperação(MNT) | J `KEY SHARE` × J `FOR UPDATE SKIP LOCKED` | ninguém: MNT pula | job não é recuperado com o lote aberto; recupera após o fim (≤ 75 s, C2) | — | E4; TJ2 |
+| 3 | recuperação(MNT) × heartbeat(A) | J `FOR UPDATE` × J `NO KEY UPDATE` | heartbeat (≤ 2 s) | se MNT recuperou: heartbeat 0 linhas, A aborta; senão A renova | MNT nunca espera | E6, EXP-R3; TR3 |
+| 4 | recuperação × recuperação (réplicas) | J `FOR UPDATE SKIP LOCKED` | ninguém | conjuntos disjuntos | — | TR5 |
+| 5 | recuperação(MNT) × claim(B) | J `FOR UPDATE SKIP LOCKED` (`running` × `queued`) | ninguém | B só reivindica após o commit de MNT | — | TL1 |
+| 6 | conclusão/falha tardia(A) × job já de B | `SELECT … AND lease_token=$tokA … FOR UPDATE` | ninguém | **0 linhas imediatamente** (o token não confere); A não espera o lote de B nem altera o job | — | TJ8, TL4 |
+| 7 | liberação graceful(A) × recuperação(MNT) | J `FOR UPDATE` (ambos) | a liberação espera a recuperação (ms) ou a recuperação pula | quem perde vê 0 linhas | — | TL4 |
+| 6a | TX2(A) aberto × conclusão/falha de A | J `KEY SHARE` × J `FOR UPDATE` | conclusão/falha | revogação só confirma **depois** do commit/rollback do lote; o próximo lote falha em (2) | `lock_timeout` 5 s → `55P03` → até 3 tentativas, depois desiste (seção 5.1) | EXP2; TJ3, TJ4, TJ9 |
+| 6b | TX2(A) aberto × liberação graceful de A | idem | liberação | idem | idem | EXP2; TJ5 |
+| 6c | TX2(A) aberto × mudança de `status`/`lease_token` sem `FOR UPDATE` (manual, código fora do padrão) | J `KEY SHARE` × `FOR UPDATE` implícito (com 015) / `FOR NO KEY UPDATE` (sem 015) | com 015: a mudança; sem 015: ninguém (**inseguro**) | com 015: só confirma após o lote | migration 015 (P11) | EXP2; TJ6a, TJ6b |
+| 6d | TX2(A) aberto × claim | claim só seleciona `queued` com `FOR UPDATE SKIP LOCKED` | ninguém | job `running` não é candidato; mesmo forçado a `queued`, o claim pula a linha travada | — | EXP2; TJ7 |
+| 8 | TX2(A) × liberação de órfã | R `SHARE` × R `FOR UPDATE` | liberação (manutenção: pula; TX1: ≤ 5 s → `55P03` → 409 e retry com backoff) | run liberada só após o fim do lote | — | E3; TF3 |
+| 9 | liberação de órfã × TX2(A), liberação primeiro | R `FOR UPDATE` × R `SHARE` | lote (≤ 5 s) | instrução (1) devolve 0 linhas → `LeaseLostError`, nada gravado; se o lock não sair em 5 s → `55P03` (seção 3.4) | — | E5; TF4 |
+| 10 | TX2-D (lote de run legada, `job_id IS NULL`) × limpeza legada (60 min) | R `SHARE` × R `FOR UPDATE` | limpeza | limpeza só após o fim do lote; a run legada é marcada `stale` depois | — | E2; TF3, TO2 |
+| 10a | TX2-J (run S0.2 viva, `job_id` não nulo, > 60 min) × limpeza legada | — | ninguém | **a limpeza legada não seleciona a run** (`job_id IS NULL` no predicado); ela só pode ser liberada por perda de posse | — | TO4 |
+| 11 | TX3(A) × liberação de órfã | R `NO KEY UPDATE` × R `FOR UPDATE` | quem chegar depois | liberação primeiro: TX3 não acha a run e desfaz tudo; TX3 primeiro: run terminal, liberação não a seleciona | — | E9; TA2 |
+| 12 | TX1(B) × TX2(A), mesma fonte | S + R `FOR UPDATE` × R `SHARE`; J `KEY SHARE` × J `KEY SHARE` | TX1 de B espera R | A falha em (2) (token trocado) e faz rollback; B libera a run de A e cria a sua | sem ciclo: `KEY SHARE` × `KEY SHARE` são compatíveis | TK1 |
+| 13 | TX1 × TX1, mesma fonte | S `NO KEY UPDATE` | a segunda | serializadas; a segunda vê run `running` → 409 | — | S0.1: T20–T26 (`market-feed-concurrency.test.ts`) |
 | 14 | TX1 × `uploadFeed` | S `NO KEY UPDATE` | a segunda | serializadas (S0.1) | — | S0.1 |
-| 15 | TX3(A) × `uploadFeed` | `uploadFeed` lê R sem lock | ninguém | upload recebe 409 enquanto a run está `running`; depois do commit da TX3 não há upload `ready` de A | — | X1 |
+| 15 | TX3(A) × `uploadFeed` | `uploadFeed` lê R sem lock | ninguém | upload recebe 409 enquanto a run está `running`; depois do commit da TX3 não há upload `ready` de A | — | TA1 |
 | 16 | TX2 × TX2 da mesma run | — | — | impossível: o dono é sequencial | — | — |
-| 17 | TX2/TX3 de fontes diferentes (grupos de duplicados) | linhas de L em ordem inversa | ambas | **deadlock possível** | `40P01` → rollback da vítima → refeita até 3 vezes (P4) | E7b, D1 |
-| 18 | TX2(A) × `UPDATE` da própria run na mesma transação | upgrade `SHARE` → `NO KEY UPDATE` | — | **proibido** (deadlock com outro portador de `SHARE`) | regra de projeto | E7a, F7 |
+| 17 | TX2/TX3 de fontes diferentes (grupos de duplicados) | linhas de L em ordem inversa | ambas | **deadlock possível** | `40P01` → rollback da vítima → refeita até 3 vezes (seção 3.4) | E7; TD1 |
+| 18 | TX2(A) × `UPDATE` da própria run na mesma transação | upgrade `SHARE` → `NO KEY UPDATE` | — | **proibido** (deadlock com outro portador de `SHARE`) | regra de projeto | E7; TF7 |
 | 19 | `jobs.cleanup` × conclusão tardia | `DELETE` só em `succeeded`/`dead` antigos × CAS em `running` | ninguém | linhas disjuntas | — | — |
-| 20 | schedules × schedules (réplicas) | `job_schedules` `FOR UPDATE SKIP LOCKED` | ninguém | um enfileiramento por janela | — | M2 |
+| 20 | schedules × schedules (réplicas) | `job_schedules` `FOR UPDATE SKIP LOCKED` | ninguém | um enfileiramento por janela | — | TMT2 |
 
-### 2.2 Revogação da posse do job: matriz por operação
-`FOR KEY SHARE` só conflita com `FOR UPDATE`. Proteger o lote contra a recuperação **não** o protege contra as outras operações: um `UPDATE` que altera só colunas não-chave pega `FOR NO KEY UPDATE` e passa (experimento 2). Por isso a regra é **toda revogação pega `FOR UPDATE`**, de duas formas complementares:
-- **Explícita (obrigatória, PR 2):** conclusão, falha e liberação graceful executam `SELECT id FROM jobs WHERE id=$1 FOR UPDATE` antes do `UPDATE`, na mesma transação, com `lock_timeout` 5 s; a recuperação já usa `FOR UPDATE SKIP LOCKED`; o claim só atua sobre `queued` com `FOR UPDATE SKIP LOCKED`.
-- **Estrutural (APROVADA, P11 — migration 015 no PR 2; ainda NÃO criada):** índice único não parcial `jobs_ownership_key_uq ON jobs (id, status, lease_token)`. As duas camadas são obrigatórias e independentes: o passo explícito não depende do índice, e o índice cobre o que o passo explícito não alcança (SQL manual, código futuro fora do padrão).
+### 2.2 Revogação da posse do job
+`FOR KEY SHARE` só conflita com `FOR UPDATE`. Proteger o lote contra a recuperação **não** o protege contra as outras operações: um `UPDATE` que altera só colunas não-chave pega `FOR NO KEY UPDATE` e passa (EXP2). Por isso **toda revogação pega `FOR UPDATE`**, em duas camadas obrigatórias e independentes:
+- **Primeira camada, explícita no código (PR 2):** conclusão, falha e liberação graceful executam `SELECT id FROM jobs WHERE id=$1 AND lease_token=$2 AND status='running' FOR UPDATE` antes do `UPDATE`, na mesma transação, com `lock_timeout` 5 s. A recuperação usa `FOR UPDATE SKIP LOCKED`; o claim só atua sobre `queued` com `FOR UPDATE SKIP LOCKED`.
+- **Segunda camada, estrutural (P11, migration 015 no PR 2; ainda NÃO criada):** índice `jobs_ownership_key_uq`. Cobre o que o código não alcança (SQL manual, código futuro fora do padrão). O índice **não substitui** a primeira camada.
 
-#### 2.2.1 Finalidade do índice `jobs_ownership_key_uq`: locking, não unicidade
-- **Não existe regra de unicidade funcional nova.** `id` já é chave primária, então a tupla `(id, status, lease_token)` é única por construção e o índice **nunca rejeita** uma linha nem produz `23505`. `lease_token` nulo pode repetir (comportamento padrão `NULLS DISTINCT`; a opção `NULLS NOT DISTINCT` é do PostgreSQL 15+ e **não deve ser usada**).
-- **Finalidade única:** o PostgreSQL considera colunas-chave as colunas de índices únicos **não parciais, sem expressão e não adiáveis**. Com o índice, `status` e `lease_token` passam a ser colunas-chave, e todo `UPDATE` que **altere o valor** de qualquer uma delas adquire `FOR UPDATE` na linha (em vez de `FOR NO KEY UPDATE`). `FOR UPDATE` conflita com o `FOR KEY SHARE` do lote, então a alteração espera o lote terminar. Comprovado no experimento 2 (PostgreSQL 16.15); **no PostgreSQL 14 ainda não comprovado**.
-- **Requisitos do índice** (para continuar valendo como chave): único, sem cláusula `WHERE`, sem expressão, não `DEFERRABLE`. Qualquer mudança nesses atributos anula a proteção e precisa ser detectada pelo teste de definição da migration.
-- **Custo:** uma entrada de índice por job e manutenção a cada `UPDATE` de `status`/`lease_token`. Essas atualizações já não eram HOT (`status` está no predicado de `jobs_ready_idx` e `lease_expires_at` em `jobs_lease_expiry_idx`), então não há perda de HOT nova. A tabela é pequena (limpeza de 14 dias). Criação na migration: `CREATE UNIQUE INDEX` dentro da transação da migration (o `migrate` usa `BEGIN`/`COMMIT`; `CONCURRENTLY` não é possível ali), com bloqueio breve de escrita em `jobs` durante a construção.
+#### 2.2.1 Definição e finalidade do índice `jobs_ownership_key_uq`: locking, não unicidade
+**Definição exata:**
+```sql
+SET LOCAL lock_timeout = '5s';   -- dentro da transação da migration (seção 10)
+CREATE UNIQUE INDEX jobs_ownership_key_uq ON jobs USING btree (id, status, lease_token);
+```
+- **Proibido:** `INCLUDE` (colunas incluídas não são colunas-chave; EXP-B2 provou que `(id) INCLUDE (status, lease_token)` não protege), cláusula `WHERE` (índice parcial não protege, EXP-B2), expressões e `NULLS NOT DISTINCT` (opção do PostgreSQL 15+). Também não deve ser criado como constraint: um índice simples tem uma única definição verificável. **Isso é escolha de projeto, não requisito do PostgreSQL:** EXP-B2 mostrou que uma constraint `UNIQUE … DEFERRABLE` sobre as mesmas colunas **também** torna as colunas chave (a v3.2 dizia o contrário; corrigido).
+- **Não existe regra de unicidade funcional nova.** `id` já é chave primária, então a tupla é única por construção e o índice **nunca rejeita** uma linha nem produz `23505`. `lease_token` nulo pode repetir (comportamento padrão `NULLS DISTINCT`).
+- **Finalidade única:** com o índice, `status` e `lease_token` passam a ser colunas-chave para o PostgreSQL, e todo `UPDATE` que **altere o valor** de uma delas pega `FOR UPDATE` em vez de `FOR NO KEY UPDATE`. `FOR UPDATE` conflita com o `FOR KEY SHARE` do lote, então a alteração espera o lote terminar. Regravar o mesmo valor não é alteração de chave (EXP3). Comportamento comprovado em PostgreSQL 14.25 e 16.15 (EXP2, EXP-B2) com o índice criado à mão em banco descartável; **a migration 015 em si não existe nem foi testada**.
+- **Verificação da definição** (teste TMIG15 e conferência pós-deploy), em `pg_index`: `indisunique = true`, `indnkeyatts = 3` e `indnatts = 3` (sem `INCLUDE`), `indkey` = colunas `id`, `status`, `lease_token` nessa ordem, `indpred IS NULL`, `indexprs IS NULL`, `indisvalid = true`, nenhuma linha em `pg_constraint` para o índice; em PostgreSQL 15+, também `indnullsnotdistinct = false` (a coluna não existe no 14).
+- **Custo:** uma entrada de índice por job e manutenção a cada `UPDATE` de `status`/`lease_token`. Essas atualizações já não eram HOT (`status` está no predicado de `jobs_ready_idx` e `lease_expires_at` em `jobs_lease_expiry_idx`), então não há perda de HOT nova. A tabela é pequena (limpeza de 14 dias).
 
 #### 2.2.2 Interação do índice com cada operação
 | Operação | Altera `status`/`lease_token`? | Lock na linha com a 015 | Efeito do índice |
 |---|---|---|---|
-| Heartbeat | **não** (só `locked_at`, `lease_expires_at`) | `FOR NO KEY UPDATE` | **nenhum**: continua compatível com o `FOR KEY SHARE` do lote e não espera (comprovado com e sem índice). Um heartbeat que, por defeito, alterasse `status` ou `lease_token` passaria a esperar o lote, o que o teste J1 detecta |
+| Heartbeat | **não** (só `locked_at`, `lease_expires_at`) | `FOR NO KEY UPDATE` | **nenhum**: continua compatível com o `FOR KEY SHARE` do lote (EXP2, com e sem índice). Um heartbeat que, por defeito, alterasse `status`/`lease_token` passaria a esperar o lote, o que TJ1 detecta |
 | Claim | sim (`queued` → `running`, token novo) | `FOR UPDATE` (já pego pelo `SKIP LOCKED`) | nenhum efeito novo; linhas `running` não são candidatas |
 | Recuperação (A)+(B) | sim (`running` → `queued`/`dead`, token `NULL`) | `FOR UPDATE` (já pego em A) | nenhum efeito novo; uma recuperação escrita sem o passo A **passaria a esperar** o lote em vez de revogar com ele aberto |
 | Conclusão, falha | sim | `FOR UPDATE` explícito **e** implícito | o explícito continua obrigatório; o implícito é a segunda camada |
 | Liberação graceful | sim | idem | idem |
-| `UPDATE` manual ou fora do padrão | sim | `FOR UPDATE` implícito | **é o caso que só o índice cobre**: espera o lote |
+| `UPDATE` manual ou fora do padrão | sim | `FOR UPDATE` implícito | **o caso que só o índice cobre**: espera o lote |
 | `jobs.cleanup` (`DELETE`) | — | `FOR UPDATE` (sempre, por ser `DELETE`) | nenhum; só apaga `succeeded`/`dead` |
 | `enqueue` (`INSERT`) | — | — | verificação de unicidade trivial, nunca conflita |
 
-Um `UPDATE` que regrave o **mesmo** valor em `status` ou `lease_token` não é tratado como alteração de chave e continua `FOR NO KEY UPDATE` (comprovado no experimento 3, PostgreSQL 16.15: `status=status`, `status='running'` e o mesmo token não esperaram; `status='queued'` esperou); nenhuma operação de revogação faz isso, porque todas alteram o token.
+#### 2.2.3 Matriz por operação
+| Operação | SQL (resumo) | Lock adquirido | Mantido até | × `KEY SHARE` do lote | × `FOR SHARE` (proibido em J) | Com o lote aberto | Timeout / rollback / deadlock |
+|---|---|---|---|---|---|---|---|
+| Heartbeat | `UPDATE … SET locked_at, lease_expires_at WHERE id AND lease_token AND status='running'` | `FOR NO KEY UPDATE` | fim da instrução | compatível | conflita | prossegue (renova) | `lock_timeout` 2 s, timeout 10 s; falha conta para o auto-fence |
+| Conclusão / falha / liberação | `SELECT … WHERE id AND lease_token AND status='running' FOR UPDATE` + `UPDATE` com CAS | `FOR UPDATE` | `COMMIT` | **conflita**: espera (só se o token for do próprio dono) | conflita | espera o fim do lote; depois CAS 1 linha | seção 5.1: 0 linhas = posse perdida, sem retry; `55P03` = até 3 tentativas, depois desiste |
+| Mudança fora do padrão | `UPDATE jobs SET status=…` | com 015: `FOR UPDATE` implícito; sem 015: `FOR NO KEY UPDATE` | fim da transação | com 015: conflita; sem 015: compatível (**inseguro**) | conflita | com 015: espera; sem 015: revoga com o lote aberto | **proibida operacionalmente** em jobs `running`, mesmo com a 015 |
+| Recuperação (A) | `SELECT … FOR UPDATE SKIP LOCKED` | `FOR UPDATE` nas linhas obtidas | `COMMIT` | conflita: pula a linha | conflita | não recupera; tenta no ciclo seguinte | nunca espera |
+| Recuperação (B) | `UPDATE … WHERE id=ANY($ids) AND <vencido com clock_timestamp()>` | já detém `FOR UPDATE` | `COMMIT` | — | — | — | `statement_timeout` 10 s |
+| Novo claim | `UPDATE … WHERE id=(SELECT … status='queued' … FOR UPDATE SKIP LOCKED)` | `FOR UPDATE` na linha `queued` | fim da instrução | conflita: pula | conflita | job `running` não é candidato | nunca espera |
+| Liberação de órfã / limpeza legada | `SELECT … FOR UPDATE [SKIP LOCKED]` em R | `FOR UPDATE` em R | `COMMIT` | (R) conflita com `FOR SHARE` do lote | — | espera/pula o lote | TX1: `lock_timeout` 5 s → `55P03` → 409 |
 
-| Operação | SQL (resumo) | Lock adquirido | Mantido até | × `KEY SHARE` do lote | × `FOR SHARE` (proibido em J) | Ordem | Com o lote aberto | Timeout / rollback / deadlock |
-|---|---|---|---|---|---|---|---|---|
-| Heartbeat | `UPDATE … SET locked_at, lease_expires_at WHERE id AND lease_token AND status='running'` | `FOR NO KEY UPDATE` (não altera colunas-chave, com ou sem 015) | fim da instrução (autocommit) | compatível | conflita | só J | prossegue (renova) | `lock_timeout` 2 s, timeout 10 s; falha conta para o auto-fence; sem ciclo |
-| Conclusão | `SELECT … FOR UPDATE` + `UPDATE … status='succeeded', lease_token=NULL … WHERE id AND lease_token AND status='running'` | `FOR UPDATE` | `COMMIT` da própria transação | **conflita**: espera | conflita | só J | espera o fim do lote; depois CAS 1 linha | `55P03` → repete com backoff curto; transação só com J, sem ciclo |
-| Falha | idem, `status` `queued`/`dead`, `run_at` com backoff | `FOR UPDATE` | idem | **conflita** | conflita | só J | idem | idem |
-| Liberação graceful | idem, `status='queued'`, `attempts−1` | `FOR UPDATE` | idem | **conflita** | conflita | só J | idem | no SIGTERM: se o prazo acabar antes, sai sem liberar e a recuperação assume |
-| Mudança de `status`/`lease_token` fora do padrão | `UPDATE jobs SET status=…` | com 015 (alvo): `FOR UPDATE` implícito; sem 015: `FOR NO KEY UPDATE` | fim da transação | com 015: **conflita** (espera); sem 015: compatível (**inseguro**) | conflita | só J | com 015: espera o lote; sem 015: revoga com o lote aberto | continua **proibida operacionalmente** em jobs `running` (DEPLOYMENT.md), mesmo com a 015 |
-| Recuperação (A) | `SELECT … FOR UPDATE SKIP LOCKED` | `FOR UPDATE` nas linhas obtidas | `COMMIT` | **conflita**: pula a linha | conflita | só J (várias) | não recupera; tenta no ciclo seguinte (≤ 75 s, C2) | nunca espera |
-| Recuperação (B) | `UPDATE … WHERE id=ANY($ids) AND <vencido com clock_timestamp()>` | já detém `FOR UPDATE` | `COMMIT` | não se aplica (só linhas travadas em A) | — | só J | — | `statement_timeout` 10 s |
-| Novo claim | `UPDATE … WHERE id=(SELECT … status='queued' … FOR UPDATE SKIP LOCKED)` | `FOR UPDATE` na linha `queued` | fim da instrução | **conflita**: pula | conflita | só J | job `running` não é candidato; nada acontece | nunca espera |
-| Revogação da run (liberação de órfã) | `SELECT … FOR UPDATE [SKIP LOCKED]` em R | `FOR UPDATE` em R | `COMMIT` | (R) conflita com `FOR SHARE` do lote | — | R | espera/pula o lote | TX1: `lock_timeout` 5 s → 409 |
-
-**Lock mais forte nas revogações e ordem global:** conclusão, falha e liberação passam de `FOR NO KEY UPDATE` para `FOR UPDATE` em J. A ordem global **não muda** (S < R < J < U < F < L): essas transações só tocam J e não adquirem nenhum outro lock depois. O custo é a revogação voluntária esperar um lote aberto do **próprio** dono, o que não ocorre no fluxo sequencial (o handler termina antes de concluir o job). Se ocorrer por defeito, a conclusão falha com `55P03` após 5 s e é repetida; o lote preso é encerrado por `idle_in_transaction_session_timeout` (30 s), e só então a conclusão passa. É seguro e limitado.
-
-**`market_ingestion_runs.job_id` continua sem FK:** uma FK para `jobs` faria cada INSERT de run pegar `KEY SHARE` implícito em J, o que é inofensivo, mas criaria dependência da limpeza de 14 dias. A decisão da 014 se mantém.
+**Ordem global:** as revogações passam de `FOR NO KEY UPDATE` para `FOR UPDATE` em J, mas só tocam J e não adquirem nenhum outro lock depois; a ordem não muda. **`market_ingestion_runs.job_id` continua sem FK** (decisão da 014): uma FK faria cada INSERT de run pegar `KEY SHARE` implícito em J e criaria dependência da limpeza de 14 dias.
 
 ### 3. Protocolo das transações de dados
-**TX2 (lote), três instruções antes de qualquer escrita, cada uma por regra separada:**
+#### 3.1 TX1 — criação da run (corrigida na v3.3, M2/N1)
 ```sql
-BEGIN;
-SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s'; SET LOCAL idle_in_transaction_session_timeout = '30s';
--- (1) posse da run: bloqueia finalização, liberação e limpeza legada enquanto o lote estiver aberto (E2, E5)
-SELECT r.id FROM market_ingestion_runs r
- WHERE r.id = $run AND r.status = 'running' AND r.job_lease_token = $tok
- FOR SHARE OF r;                                          -- 0 linhas => LeaseLostError, ROLLBACK
--- (2) posse do job: fixa o token até o COMMIT; a recuperação (FOR UPDATE SKIP LOCKED) pula esta linha (E4c)
-SELECT 1 FROM jobs WHERE id = $job AND lease_token = $tok AND status = 'running' FOR KEY SHARE;   -- 0 => LeaseLostError
--- (3) validade com relógio real, numa instrução que não espera lock (E6b)
-SELECT 1 FROM jobs WHERE id = $job AND lease_expires_at > clock_timestamp();                       -- 0 => LeaseLostError (auto-fence)
--- escrita do lote (processBatch inalterado), verificando ctx.signal e o prazo total da transação antes de cada item
+BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='30s'; SET LOCAL idle_in_transaction_session_timeout='30s';
+-- S: serializa criação de run e uploads da fonte
+SELECT id FROM market_sources WHERE id=$src FOR NO KEY UPDATE;
+-- R: liberação de órfãs e limpeza legada DA FONTE, dentro desta transação (seção 8; hoje roda fora, AF15)
+--    0 linhas é normal; 55P03 => ROLLBACK e 409 (retry do job com backoff)
+-- R (leitura): existe run 'running' na fonte? => ROLLBACK e 409
+-- J (caminho J): SELECT 1 FROM jobs WHERE id=$job AND lease_token=$tok AND status='running' FOR KEY SHARE;  -- 0 => LeaseLostError
+--                SELECT 1 FROM jobs WHERE id=$job AND lease_expires_at > clock_timestamp();                  -- 0 => LeaseLostError
+-- U (feed de arquivo): SELECT as_of … FROM market_feed_uploads WHERE id=$upload AND source_id=$src AND status='ready' FOR UPDATE;
+--    0 linhas => lança UploadNotClaimableError DENTRO da transação => ROLLBACK
+-- marca d'água, regressive, prior_reference (como no S0.1)
+INSERT INTO market_ingestion_runs (source_id, source_as_of, feed_upload_id, job_id, job_lease_token) VALUES (…);  -- caminho D: job_id e token NULL
+UPDATE market_feed_uploads SET run_id=$run, regressive=$r, prior_reference=$p WHERE id=$upload;
 COMMIT;
 ```
-- **Por que `FOR SHARE` e não `FOR KEY SHARE` em (1):** a finalização, a falha e a limpeza legada da run são `UPDATE` comuns, que pegam `FOR NO KEY UPDATE`. `FOR KEY SHARE` não conflita com esse modo (E1: a finalização concluiu com o lote aberto); `FOR SHARE` conflita e a força a esperar o fim do lote (E2). A proteção não depende de quem finaliza lembrar de pedir `FOR UPDATE`.
-- **Compatibilidade com heartbeat:** (1) trava a linha da **run**; (2) usa `FOR KEY SHARE` na linha do **job**, compatível com o `UPDATE` do heartbeat (E4a, E4b). `FOR SHARE` em `jobs` está proibido (bloquearia o heartbeat, E4b).
-- **Commit:** efeitos visíveis; quem esperava (finalização, liberação, limpeza) prossegue e enxerga o lote. **Rollback** (erro, `LeaseLostError`, timeout, abort): nenhum efeito; quem esperava prossegue sem ele. Os locks são liberados no `COMMIT`/`ROLLBACK` ou no fim da sessão (seção 6).
-- **Revogação do job durante o lote:** impossível enquanto (2) estiver segura, **desde que toda revogação pegue `FOR UPDATE`** (seção 2.2): a recuperação e o claim pulam a linha; conclusão, falha e liberação esperam. **Liberação de órfã durante o lote:** espera (no TX1, até `lock_timeout`, depois 409 e retry com backoff) ou pula (`SKIP LOCKED` na manutenção).
+- **Upload não elegível** (substituído, já processado, de outra fonte): a função transacional **lança** `UploadNotClaimableError`; `withTransaction` faz `ROLLBACK` de tudo, inclusive da liberação de órfãs (a manutenção a refaz). **Nenhuma run é criada.** Quem chamou trata a exceção **fora** da transação e devolve `null` (o contrato atual de `claimFeedRun`, coberto por `market-feed-temporal.test.ts`, é preservado). Não se usa `return null` dentro da transação para desistir, porque retorno normal significa `COMMIT`.
+- **Ordem:** os locks em linhas existentes seguem S → R → J → U; o `INSERT` da run vem depois de U, o que é permitido (seção 2) e garante que o caso "upload não elegível" é decidido antes de qualquer run existir.
+- **Mudanças de comportamento sinalizadas:** a limpeza legada e a liberação de órfãs passam a rodar dentro da TX1 (hoje rodam fora, AF15) e são desfeitas se o upload não for elegível; fontes não arquivo passam a tomar o lock de S.
 
-**TX1 (criação da run):** `lockSource` (S) → liberação de órfãs da fonte (R, `FOR UPDATE` com `lock_timeout`) → checagem de run `running` (409) → INSERT da run com `job_id` e `job_lease_token` → (2) e (3) no **próprio** job → upload `FOR UPDATE` e vínculo (arquivo) → COMMIT. Falha em (2)/(3) desfaz inclusive a liberação de órfãs.
+#### 3.2 TX2 — lote
+```sql
+BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='30s'; SET LOCAL idle_in_transaction_session_timeout='30s';
+-- (1) posse da run, caminho J:
+SELECT r.id FROM market_ingestion_runs r WHERE r.id=$run AND r.status='running' AND r.job_id=$job AND r.job_lease_token=$tok FOR SHARE OF r;
+--     caminho D:  ... WHERE r.id=$run AND r.status='running' AND r.job_id IS NULL FOR SHARE OF r;
+--     0 linhas => LeaseLostError, ROLLBACK
+-- (2) posse do job (só caminho J): fixa o token até o COMMIT; a recuperação pula esta linha (E4)
+SELECT 1 FROM jobs WHERE id=$job AND lease_token=$tok AND status='running' FOR KEY SHARE;    -- 0 => LeaseLostError
+-- (3) prazo do lease (só caminho J), numa instrução que não espera lock (E6)
+SELECT 1 FROM jobs WHERE id=$job AND lease_expires_at > clock_timestamp();                    -- 0 => LeaseLostError (auto-fence)
+-- escrita do lote (processBatch), verificando ctx.signal e o prazo total da transação antes de cada item
+COMMIT;
+```
+- **Por que `FOR SHARE` em (1):** a finalização, a falha e a limpeza legada da run são `UPDATE` comuns (`FOR NO KEY UPDATE`). `FOR KEY SHARE` não conflita com esse modo (E1); `FOR SHARE` conflita e força a espera (E2), sem depender de quem finaliza pedir `FOR UPDATE`.
+- **Compatibilidade com heartbeat:** (1) trava a linha da **run**; (2) usa `FOR KEY SHARE` na linha do **job**, compatível com o `UPDATE` do heartbeat (E4). `FOR SHARE` em `jobs` é proibido.
+- **Commit:** efeitos visíveis; quem esperava (finalização, liberação, limpeza) prossegue e enxerga o lote. **Rollback** (erro, `LeaseLostError`, timeout, abort): nenhum efeito.
 
-**TX3 (finalização atômica, P3):**
+#### 3.3 TX3 — finalização atômica (P3)
 ```sql
 BEGIN;  -- mesmos SET LOCAL
-SELECT id FROM market_ingestion_runs WHERE id=$run AND status='running' AND job_lease_token=$tok FOR NO KEY UPDATE;  -- 0 => rollback
-SELECT 1 FROM jobs WHERE id=$job AND lease_token=$tok AND status='running' FOR KEY SHARE;                           -- 0 => rollback
-UPDATE market_feed_uploads SET status=$ingested_or_failed, ingested_at=clock_timestamp(), error_message=$msg
- WHERE id=$upload AND status='ready' AND run_id=$run;                                                              -- arquivo: 1 linha obrigatória
-DELETE FROM market_feed_rows WHERE upload_id=$upload;                                                               -- só após o CAS do upload
+SELECT id FROM market_ingestion_runs WHERE id=$run AND status='running' AND job_id=$job AND job_lease_token=$tok FOR NO KEY UPDATE;  -- caminho D: AND job_id IS NULL; 0 => rollback
+SELECT 1 FROM jobs WHERE id=$job AND lease_token=$tok AND status='running' FOR KEY SHARE;   -- só caminho J; 0 => rollback
+-- arquivo, coleta bem-sucedida:
+UPDATE market_feed_uploads SET status='ingested', ingested_at=clock_timestamp() WHERE id=$upload AND status='ready' AND run_id=$run;  -- 1 linha obrigatória
+-- arquivo, coleta falha:
+UPDATE market_feed_uploads SET status='failed', error_message=$msg WHERE id=$upload AND status='ready' AND run_id=$run;               -- 1 linha obrigatória; ingested_at NÃO é gravado (como hoje)
+DELETE FROM market_feed_rows WHERE upload_id=$upload;                                                                                  -- só após o CAS do upload
 -- ausências (missed_runs/availability), quando a coleta é completa: mesmo SQL de hoje
-UPDATE market_ingestion_runs SET status=$status, complete=$complete, finished_at=clock_timestamp(), error_code=$code, … 
- WHERE id=$run AND status='running' AND job_lease_token=$tok;                                                      -- 1 linha obrigatória
+UPDATE market_ingestion_runs SET status=$status, complete=$complete, finished_at=clock_timestamp(), error_code=$code, …
+ WHERE id=$run AND status='running' AND job_id=$job AND job_lease_token=$tok;                                                            -- caminho D: AND job_id IS NULL; 1 linha obrigatória
 COMMIT;
 ```
-TX3 não verifica o prazo: com o token ainda válido e a linha do job fixada em (2), ninguém assumiu, e concluir é legítimo (mesma regra do `finish`). A marca d'água (`MAX(source_as_of)` de runs `succeeded`) só avança por esse CAS. Falha da coleta (`all_rejected`, `empty_response`, `page_limit`) usa o mesmo TX3 com status `failed`/`partial`. Não existe mais estado "run `succeeded` com upload `ready`" (fecha F10/T29).
+- **Prazo do lease na TX3 (B4):** a TX3 **não verifica** `lease_expires_at`. Ela exige o token (posse) e fixa a linha do job com `FOR KEY SHARE`, de modo que ninguém pode revogar durante a finalização; concluir um trabalho cujo lease venceu sem que ninguém tenha assumido é legítimo (mesma regra do `finish`). O mesmo vale para as métricas da run. Só TX1 e TX2 verificam o prazo.
+- A marca d'água (`MAX(source_as_of)` de runs `succeeded`) só avança por esse CAS. Falha da coleta (`all_rejected`, `empty_response`, `page_limit`) usa a mesma TX3 com status `failed`/`partial`. Não existe mais estado "run `succeeded` com upload `ready`" (fecha AF10 e o teste S0.1 T29, `market-feed-temporal.test.ts`).
+- **Métricas da run:** continuam **fora** da transação da coleta (decisão S0 preservada) e nunca lançam; no caminho J, passam a ser gravadas numa transação própria que primeiro executa (2); sem posse, nada é gravado e a run fica sem métrica (semântica S0: "não medida").
 
-**Métricas da run:** continuam **fora** da transação da coleta (decisão S0 preservada) e nunca lançam, mas passam a ser gravadas numa transação própria que primeiro executa (2); sem posse do job, nada é gravado e a run fica sem métrica (semântica S0: "não medida").
+#### 3.4 Erros transitórios nas transações de dados
+| Erro | Onde | Tratamento |
+|---|---|---|
+| `40P01` (deadlock) | TX2, TX3 | rollback; a transação inteira é refeita até **3 vezes** com jitter, restaurando o estado em memória da transação (contadores `c` **e** o estado de `RunProbe` acumulado no lote); esgotado, a coleta falha e o job segue a política de falha |
+| `55P03` (`lock_timeout`) | TX2 instrução (1): espera por liberação, limpeza ou finalização concorrente da mesma run | rollback; até **3** novas tentativas do lote, que reexecutam o fence; se a run foi liberada, o fence devolve 0 linhas (`LeaseLostError`) |
+| `55P03` | TX1 | rollback; 409; o job segue a política de falha (backoff) |
+| `40001` | — | **não ocorre em READ COMMITTED** (nível usado em todas as transações); não há tratamento específico (retirado na v3.3) |
+| `57014`, `TxDeadlineExceeded` | TX1, TX2, TX3 | rollback; a coleta falha (seção 6) |
 
-### 4. Teorema: o worker antigo não produz efeitos após a perda efetiva da posse
+### 4. Teorema: o worker antigo não produz efeitos após a perda efetiva da posse (caminho J)
 Seja A o worker antigo, `t_J` o commit que tira o token de A da linha do job e `t_R` o commit que tira a run de A de `running`.
-1. **`t_J` não ocorre dentro de uma transação de dados aberta de A:** TX1/TX2/TX3 seguram `FOR KEY SHARE` em J de (2) até o fim. **Toda** transação que revoga (altera `lease_token` ou `status`) precisa de `FOR UPDATE` em J antes de alterar: a recuperação e o claim com `SKIP LOCKED` (pulam a linha, E4c), a conclusão, a falha e a liberação com `SELECT … FOR UPDATE` explícito (esperam o fim do lote, experimento 2) e, com a 015 (aprovada para o PR 2), qualquer outro `UPDATE` dessas colunas implicitamente. `FOR UPDATE` conflita com `FOR KEY SHARE`, então a revogação só confirma depois do `COMMIT`/`ROLLBACK` do lote. Se a revogação confirmou antes de (2), (2) espera ou já lê a versão nova, devolve 0 linhas e a transação faz rollback (cenário G do experimento 2). **Com a 015 aplicada, a garantia vale também para SQL manual; num ambiente em que a 015 não esteja aplicada (ou tenha sido revertida), ela vale só para o código que segue o padrão.**
-2. **`t_R` não ocorre dentro de TX2/TX3 abertas de A:** `FOR SHARE`/`FOR NO KEY UPDATE` em R conflitam com o `FOR UPDATE` da liberação e com o `UPDATE` comum da limpeza legada (E2, E5, E9).
-3. **Depois de `t_J`**, toda TX1/TX2/TX3 de A falha em (2) e todo heartbeat, conclusão, falha ou liberação de A afeta 0 linhas (CAS no token, E6d); métricas também falham em (2). **Depois de `t_R`**, toda TX2/TX3 de A falha em (1)/CAS da run.
-4. Portanto, após `min(t_J, t_R)`, nenhuma escrita de A no inventário da seção 7 pode ser confirmada. O último lote de A confirma **antes** de `t_J` e de `t_R`. Entre `t_R` e `t_J`, A ainda é dono do job e só pode registrar a falha do job (CAS válido), o que é legítimo.
-5. Efeitos fora do banco: nenhum handler atual escreve em sistemas externos; um adaptador futuro com efeito externo exigirá fence próprio no recurso.
+1. **`t_J` não ocorre dentro de uma transação de dados aberta de A:** TX1/TX2/TX3 seguram `FOR KEY SHARE` em J de (2) até o fim, e **toda** transação que revoga precisa de `FOR UPDATE` em J: recuperação e claim com `SKIP LOCKED` (pulam a linha, E4), conclusão, falha e liberação com `SELECT … FOR UPDATE` explícito (esperam o fim do lote, EXP2) e, com a 015, qualquer outro `UPDATE` dessas colunas. Se a revogação confirmou antes de (2), (2) devolve 0 linhas e a transação faz rollback (EXP2). **Com a 015 aplicada, a garantia vale também para SQL manual; sem ela, vale só para o código que segue o padrão.**
+2. **`t_R` não ocorre dentro de TX2/TX3 abertas de A:** `FOR SHARE`/`FOR NO KEY UPDATE` em R conflitam com o `FOR UPDATE` da liberação (E2, E5, E9). A limpeza legada não alcança runs do caminho J (`job_id IS NULL`).
+3. **Depois de `t_J`**, toda TX1/TX2/TX3 de A falha em (2); toda conclusão, falha ou liberação de A devolve 0 linhas já no `SELECT … FOR UPDATE` (token não confere) e todo heartbeat de A afeta 0 linhas; métricas também falham em (2). **Depois de `t_R`**, toda TX2/TX3 de A falha em (1)/no CAS da run.
+4. Portanto, após `min(t_J, t_R)`, nenhuma escrita de A no inventário da seção 7 pode ser confirmada. Entre `t_R` e `t_J`, A ainda é dono do job e só pode registrar a falha do job (CAS válido), o que é legítimo.
+5. **Caminho D:** não há job; a exclusão vem do lock de S, do índice de run ativa e do fence (1) do caminho D. Só a limpeza legada de 60 min pode tirar a run de `running`.
+6. Efeitos fora do banco: nenhum handler atual escreve em sistemas externos; um adaptador futuro com efeito externo exigirá fence próprio no recurso.
 
 ### 5. Claim, heartbeat, recuperação e conclusão
 ```sql
@@ -261,10 +326,9 @@ RETURNING id, type, payload, attempts, max_attempts, lease_token, lease_expires_
 UPDATE jobs SET locked_at=clock_timestamp(), lease_expires_at=clock_timestamp()+make_interval(secs=>$ttl)
  WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING lease_expires_at;
 
--- conclusão / falha / liberação graceful são REVOGAÇÕES: cada uma numa transação própria que primeiro pega FOR UPDATE
--- (espera um lote aberto do mesmo job, seção 2.2), depois faz o CAS no token e no status; attempts e backoff lidos da LINHA
+-- conclusão / falha / liberação graceful são REVOGAÇÕES: transação própria; o SELECT filtra pelo token ANTES de esperar o lock
 BEGIN; SET LOCAL lock_timeout='5s';
-SELECT id FROM jobs WHERE id=$1 FOR UPDATE;
+SELECT id FROM jobs WHERE id=$1 AND lease_token=$2 AND status='running' FOR UPDATE;   -- 0 linhas => posse perdida (seção 5.1)
 -- um dos três UPDATE abaixo; COMMIT
 UPDATE jobs SET status='succeeded', finished_at=clock_timestamp(), last_error=NULL,
        lease_token=NULL, lease_expires_at=NULL, locked_at=NULL, locked_by=NULL
@@ -278,9 +342,19 @@ UPDATE jobs SET status='queued', attempts=GREATEST(attempts-1,0), run_at=clock_t
        lease_token=NULL, lease_expires_at=NULL, locked_at=NULL, locked_by=NULL
  WHERE id=$1 AND lease_token=$2 AND status='running';
 ```
-0 linhas em qualquer CAS: log `job.fenced`, nenhuma alteração, nenhuma exceção. O heartbeat também renova `locked_at`, para que um worker antigo (regra de 15 min por `locked_at`) nunca recupere um job vivo.
+O heartbeat também renova `locked_at`, para que um worker antigo (regra de 15 min por `locked_at`) nunca recupere um job vivo.
 
-**Recuperação (transação própria, duas instruções):**
+#### 5.1 Resultados de uma revogação voluntária (M9)
+| Situação | O que acontece no `SELECT … FOR UPDATE` | Resultado | Retry |
+|---|---|---|---|
+| Token não confere / job já pertence a outro worker / job não está mais `running` | a linha não satisfaz o predicado na leitura: **0 linhas sem esperar lock**, mesmo que o novo dono tenha um lote aberto | posse perdida: `COMMIT` vazio (ou `ROLLBACK`), log `job.fenced`, **nenhuma alteração**, handler encerrado | **nenhum** |
+| Token confere, mas uma revogação concorrente (recuperação) detém o lock e confirma a troca do token | espera (ms); o PostgreSQL reavalia o predicado na versão nova: **0 linhas** | idem: posse perdida | nenhum |
+| Token confere e o próprio lote do dono está aberto (só por defeito: o fluxo é sequencial) | espera até `lock_timeout` | `55P03` → `ROLLBACK` da transação de revogação; job **inalterado** | **até 3 tentativas no total**, com espera de 1 s e 2 s entre elas; esgotadas, log `job.revoke_timeout`, o heartbeat é parado e o lease vence; a recuperação assume (tentativa consumida). O lote preso é encerrado pelo servidor em ≤ 30 s (`idle_in_transaction`) |
+| Token confere e nada impede | lock imediato | CAS do `UPDATE` afeta 1 linha | — |
+
+Não há laço de repetição ilimitado. No SIGTERM a liberação tem **uma** tentativa dentro de `SHUTDOWN_GRACE_SECONDS` (seção 9).
+
+#### 5.2 Recuperação (transação própria, duas instruções)
 ```sql
 BEGIN; SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='10s';
 -- (A) candidatos: nunca espera; linhas travadas por heartbeat, por transação de dados (KEY SHARE) ou por outra réplica são puladas
@@ -301,67 +375,96 @@ COMMIT;
 **Quando o predicado de vencimento deixa de ser verdadeiro durante a concorrência:**
 | Situação | Resultado |
 |---|---|
-| Heartbeat confirmou antes de (A) travar a linha | (A) segue a cadeia de versões e reavalia o predicado na versão nova (READ COMMITTED): lease renovado, linha excluída. *A comprovar no teste R3 (o experimento cobriu o caso com espera, E6c).* |
+| Heartbeat confirmou depois do início de (A) e antes do lock | (A) segue a cadeia de versões e reavalia o predicado na versão nova (READ COMMITTED): lease renovado, linha excluída. **Comprovado em PostgreSQL 14.25 e 16.15 (EXP-R3)** com a mesma forma de instrução atrasada por `pg_sleep`; contra a instrução de produção não há como reproduzir a janela sem gancho (limite do TR3) |
 | Heartbeat em andamento segurando a linha | `SKIP LOCKED` pula; não recupera neste ciclo |
-| Heartbeat chega depois de (A) travar | Heartbeat espera; se (B) recuperou, o heartbeat vê 0 linhas e o dono aborta (E6d); se (B) não alterou, o heartbeat renova |
-| Transação de dados do dono aberta (KEY SHARE) | `SKIP LOCKED` pula (E4c); recupera depois do commit/rollback |
-| Predicado falso no scan e verdadeiro logo depois | Linha não é candidata; um predicado falso **antes** do lock não é reavaliado após espera; recupera no ciclo seguinte (≤ 1 intervalo de manutenção) |
-| Entre (A) e (B) | Ninguém altera a linha (lock nosso) e o relógio só avança; (B) só pode divergir se o relógio do servidor recuar (ajuste NTP), e então não recupera: conservador |
+| Heartbeat chega depois de (A) travar | heartbeat espera; se (B) recuperou, vê 0 linhas e o dono aborta (E6); se (B) não alterou, renova |
+| Transação de dados do dono aberta (KEY SHARE) | `SKIP LOCKED` pula (E4); recupera depois do commit/rollback |
+| Predicado falso no scan e verdadeiro logo depois | a linha não é candidata; recupera no ciclo seguinte (≤ 1 intervalo de manutenção) |
+| Entre (A) e (B) | ninguém altera a linha (lock nosso) e o relógio só avança; (B) só diverge se o relógio do servidor recuar (ajuste NTP), e então não recupera: conservador |
 | Linha legada sem lease (claim de worker anterior à S0.2) | `COALESCE(…, locked_at + 900 s)`: mantém a regra atual de 15 min |
 
-O token não é renovado pela recuperação: ela o zera; só o próximo claim gera outro.
+O token não é renovado pela recuperação: ela o zera; só o próximo claim gera outro. A troca de `clock_timestamp()` por `now()` em (A)/(B) **não é detectável por teste de comportamento** (as duas instruções rodam em milissegundos e (A) nunca espera); é controlada por inspeção do SQL (critério de aceite do PR 2).
 
-### 6. Limite total de duração das transações
+### 6. Relógio e limite de duração das transações
+#### 6.1 Semântica temporal (B6)
+- **`now()`** (= `CURRENT_TIMESTAMP` = `transaction_timestamp()`) é o **início da transação** e não muda durante ela. Em autocommit coincide com o início da instrução (caso do E6).
+- **`clock_timestamp()`** é o relógio **no instante da chamada** e muda a cada chamada, inclusive dentro da mesma instrução.
+- **Regra:** toda decisão de prazo de lease usa `clock_timestamp()`, numa instrução que **não** espera lock (ou que só a avalia depois de já deter o lock, como (B) da recuperação). `now()` aparece só onde a defasagem afeta apenas latência (`run_at<=now()` no claim, janela dos schedules).
+
+#### 6.2 Mecanismos de limite
 | Mecanismo | O que limita | Erro | Libera locks? |
 |---|---|---|---|
-| `statement_timeout` | Uma instrução (inclui a espera de lock) | `57014`; a transação fica abortada | **Não sozinho**: os locks ficam até `ROLLBACK` ou fim da sessão |
-| `lock_timeout` | Só a espera para obter um lock, por instrução | `55P03`; idem | Idem |
-| `idle_in_transaction_session_timeout` | Ociosidade entre instruções dentro de transação (inclusive transação abortada) | `25P03`; o servidor **encerra a sessão** | **Sim**: fim da sessão desfaz a transação |
-| Limite total da transação | Duração do `BEGIN` ao `COMMIT` | — | PostgreSQL 14–16 **não tem** (`transaction_timeout` só existe a partir do 17) |
+| `statement_timeout` | uma instrução (inclui a espera de lock) | `57014`; a transação fica abortada | **não sozinho**: os locks ficam até `ROLLBACK` ou fim da sessão |
+| `lock_timeout` | só a espera para obter um lock, por instrução | `55P03`; idem | idem |
+| `idle_in_transaction_session_timeout` | ociosidade entre instruções dentro de transação (inclusive abortada) | `25P03`; o servidor **encerra a sessão** | **sim** |
+| Limite total da transação | do `BEGIN` ao `COMMIT` | — | PostgreSQL 14–16 **não tem** (`transaction_timeout` só a partir do 17) |
 
-**Aplicação do limite total (`BATCH_TX_MAX_SECONDS`):** pelo worker, que registra o início da transação e, antes de **cada** instrução de TX2/TX3 (inclusive dentro do laço de itens de `processBatch`), lança `TxDeadlineExceeded` se o prazo passou. `withTransaction` passa a: executar `ROLLBACK` no erro; se o `ROLLBACK` falhar, descartar a conexão (`release(true)`) sem mascarar o erro original. Em PostgreSQL 17+, `SET LOCAL transaction_timeout` é aplicado **adicionalmente**, sem substituir a checagem do worker.
+**Aplicação do limite total (`BATCH_TX_MAX_SECONDS`, PR 4):** pelo worker, que registra o início da transação e, antes de **cada** instrução de TX2/TX3 (inclusive dentro do laço de itens de `processBatch`), lança `TxDeadlineExceeded` se o prazo passou. `withTransaction` passa a executar `ROLLBACK` no erro e, se o `ROLLBACK` falhar, descartar a conexão (`release(true)`) sem mascarar o erro original (PR 2). Em PostgreSQL 17+, `SET LOCAL transaction_timeout` pode ser aplicado **adicionalmente**.
 
-**Limites resultantes:**
-- Worker vivo e correto: `T ≤ BATCH_TX_MAX + STATEMENT_TIMEOUT` (a última instrução começa antes do prazo e dura no máximo `statement_timeout`) = 45 + 30 = **75 s**.
-- Worker congelado (processo vivo sem enviar nada): a instrução corrente termina em ≤ `statement_timeout` e a sessão é encerrada após `idle_in_transaction` = 30 + 30 = **60 s**.
-- Worker morto: o servidor percebe o socket fechado ao ficar ocioso ou ao responder; ≤ `statement_timeout` (**30 s**), menos com `client_connection_check_interval` (PostgreSQL 14+).
-- Worker vivo com defeito que continue emitindo instruções após o prazo: **sem limite no servidor em 14–16** (risco residual; coberto pelo teste de mutação "remover a checagem de prazo" e, em 17+, por `transaction_timeout`).
+**Tempo máximo em que uma transação do worker segura locks (B6 corrigido):**
+| Situação do worker | Limite | Por quê |
+|---|---|---|
+| Vivo e correto | `B + ST` = 45 + 30 = **75 s** | a última instrução começa antes do prazo e dura até `statement_timeout` |
+| Congelado (processo vivo sem enviar nada) | `ST + IT` = 30 + 30 = **60 s** | a instrução corrente termina; a sessão é encerrada após `idle_in_transaction` |
+| Processo morto, socket fechado pelo sistema operacional (FIN/RST) | ocioso: imediato; no meio de uma instrução: ≤ `ST` (**30 s**), menos com `client_connection_check_interval` | o servidor percebe o socket fechado ao ler ou ao responder |
+| Máquina do worker perdida (sem FIN, rede caída) | **≤ `ST + IT` = 60 s** | o servidor não percebe a queda; a instrução termina e a sessão ociosa em transação é encerrada por `idle_in_transaction`. O keepalive de TCP só afeta a limpeza da sessão ociosa fora de transação, que não segura locks |
+| Vivo com defeito, emitindo instruções após o prazo | **sem limite no servidor em 14–16** | risco residual; coberto pela mutação "remover a checagem de prazo" e, em 17+, por `transaction_timeout` |
 
-**Cancelamento garante rollback e liberação:** `TxDeadlineExceeded`, `57014`, `55P03` e `40P01` sempre levam ao `ROLLBACK` no `catch` de `withTransaction`; se o processo não conseguir emitir o `ROLLBACK`, o encerramento da sessão (fim do processo ou `idle_in_transaction`) desfaz a transação e libera os locks. Nenhum caminho depende do worker para liberar locks depois de morto ou congelado.
+As regras C1–C3 ([DEPLOYMENT.md](DEPLOYMENT.md)) garantem **vivacidade**: a transação de um worker perdido termina antes de o job ficar recuperável. A **segurança** (ninguém confirma efeitos sem posse) vem só dos locks e dos CAS, independentemente dos tempos.
+
+**Cancelamento garante rollback e liberação:** `TxDeadlineExceeded`, `57014`, `55P03` e `40P01` levam ao `ROLLBACK` no `catch` de `withTransaction`; se o processo não conseguir emitir o `ROLLBACK`, o encerramento da sessão desfaz a transação e libera os locks.
 
 ### 7. Inventário de gravações protegidas
-| Gravação | Transação | Proteção |
+| Gravação | Transação | Proteção (caminho J; no caminho D, sem (2)/(3)) |
 |---|---|---|
-| Criar run (`job_id`, `job_lease_token`) | TX1 | S + (2)/(3) do próprio job |
+| Criar run (`job_id`, `job_lease_token`) | TX1 | S + (2)/(3) do próprio job; upload elegível conferido antes do INSERT |
 | Vincular upload (`run_id`, `regressive`, `prior_reference`) | TX1 | U `FOR UPDATE` + (2) |
 | Anúncios, catálogo, mudanças, grupos de duplicados | TX2 | (1) run `FOR SHARE` + (2) job `KEY SHARE` + (3) prazo |
 | Ausências (`missed_runs`, disponibilidade) | TX3 | R travada + (2) |
-| Status final, contadores, `source_as_of` da run (marca d'água) | TX3 | CAS `status='running' AND job_lease_token` |
+| Status final, contadores, `source_as_of` da run (marca d'água) | TX3 | CAS na run (`status`, `job_id`, token) |
 | Upload `ingested`/`failed` | TX3 | CAS `status='ready' AND run_id` |
 | `DELETE` de linhas brutas | TX3 | após o CAS do upload |
 | Retry por limite da fonte (`enqueue`) | transação da falha `partial` | só se o CAS da run afetar 1 linha |
+| Encerramento da run no SIGTERM | transação própria (R → J) | CAS na run + (2) |
 | Métricas da run | transação própria | (2) |
-| Estado do job | transação de revogação | `FOR UPDATE` em J + CAS no token e no status (seções 2.2 e 5) |
+| Estado do job | transação de revogação | `FOR UPDATE` filtrado pelo token + CAS (seção 5) |
 | Auditoria de bloqueio, logs | — | informativos, sem efeito de execução |
 | Handlers `aggregate`, `freshness_snapshot`, `alerts`, `credits.monthly_grant`, `jobs.cleanup`, `sync_schedules` | — | idempotentes por UPSERT/`ON CONFLICT`/chave de idempotência (P9); handler novo com efeito não idempotente exige fence no recurso |
 
-### 8. Liberação de runs órfãs
-Órfã = run `running` cujo dono não passa mais em (2)/(3):
+### 8. Liberação de runs órfãs e limpeza legada (corrigida na v3.3, M1)
+Duas regras, **mutuamente exclusivas** pelo `job_id`, na mesma transação (manutenção: `SKIP LOCKED`; dentro da TX1: `lock_timeout` 5 s e filtro `source_id=$src`):
 ```sql
-BEGIN;  -- manutenção: SKIP LOCKED; dentro do TX1: lock_timeout 5 s
+BEGIN;
 SELECT id FROM market_ingestion_runs WHERE status='running' [AND source_id=$src] FOR UPDATE SKIP LOCKED;
+-- (a) caminho J: órfã = dono não passa mais em (2)/(3); vale qualquer que seja a idade da run
 UPDATE market_ingestion_runs r SET status='failed', finished_at=clock_timestamp(), error_code='lease_lost',
        error_message='coleta interrompida: posse perdida'
  WHERE r.id = ANY($ids) AND r.status='running' AND r.job_id IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=r.job_id AND j.lease_token=r.job_lease_token AND j.status='running'
                      AND j.lease_expires_at > clock_timestamp() - make_interval(secs=>$grace));
+-- (b) caminho D (legado): EXCLUSIVAMENTE runs sem job, pela idade
+UPDATE market_ingestion_runs r SET status='failed', finished_at=clock_timestamp(), error_code='stale',
+       error_message='coleta interrompida'
+ WHERE r.id = ANY($ids) AND r.status='running' AND r.job_id IS NULL
+   AND r.started_at < clock_timestamp() - interval '60 minutes';
 COMMIT;
 ```
-Runs com `job_id NULL` (legadas, testes, chamadas diretas de `runSource`) mantêm **exatamente** a regra atual: 60 min por `started_at`, `error_code='stale'`. O upload permanece `ready` para a nova execução. Um job recuperado (~3 min) passa a encontrar a run já liberável, em vez de esgotar tentativas antes dos 60 min.
+- **Uma run S0.2 viva (caminho J), com qualquer idade, nunca é alcançada por (b)**; só por (a), quando o dono perde a posse.
+- (b) preserva a regra atual (60 min, `stale`) para runs sem job; hoje ela roda fora da transação (AF15) e passa a rodar dentro.
+- O upload permanece `ready` para a nova execução. Um job recuperado (~3 min) passa a encontrar a run já liberável, em vez de esgotar tentativas antes dos 60 min.
 
 ### 9. Manutenção, encerramento e réplicas
-- **Manutenção** em laço próprio (`setTimeout` encadeado, sem sobreposição local; 30 s ± 5 s de jitter entre réplicas), independente do handler. Passos isolados por `try/catch` (recuperação, liberação de órfãs, schedules); erro de banco é registrado no máximo uma vez por minuto e o laço continua. Schedules em uma instrução (`job_schedules … FOR UPDATE SKIP LOCKED` → `UPDATE last_enqueued_at` → `INSERT INTO jobs … ON CONFLICT DO NOTHING`), sem perder janela se o processo cair entre as etapas.
-- **SIGTERM:** (1) para de reivindicar; um claim em voo é liberado sem executar; (2) aborta `ctx.signal`; o handler para na próxima fronteira de instrução; (3) **o heartbeat continua** até a última escrita de estado do job; (4) espera até `SHUTDOWN_GRACE_SECONDS`; (5) handler concluído → conclusão (CAS); interrompido → run fechada com `failed/shutdown` por CAS e job liberado com `attempts−1`; (6) para o heartbeat, fecha as conexões, sai com 0. Prazo estourado ou banco indisponível: para o heartbeat, descarta as conexões e sai com 1; o servidor desfaz a transação (seção 6), o lease vence e outra réplica recupera (tentativa consumida).
+- **Manutenção (PR 3)** em laço próprio (`setTimeout` encadeado, sem sobreposição local; 30 s ± 5 s de jitter entre réplicas), independente do handler. Passos isolados por `try/catch` (recuperação, liberação de órfãs e limpeza legada, schedules); erro de banco é registrado no máximo uma vez por minuto e o laço continua. Schedules em uma instrução (`job_schedules … FOR UPDATE SKIP LOCKED` → `UPDATE last_enqueued_at` → `INSERT INTO jobs … ON CONFLICT DO NOTHING`), sem perder janela se o processo cair entre as etapas. A liberação de órfãs na manutenção depende do vínculo run→job (PR 4).
+- **SIGTERM (PR 3; o passo da run depende do PR 4), ordem fixa (B8):**
+  1. para de reivindicar; um claim em voo é liberado sem executar;
+  2. aborta `ctx.signal`; o handler para na próxima fronteira de instrução;
+  3. o heartbeat continua enquanto houver transação de dados ou espera pelo handler;
+  4. espera até `SHUTDOWN_GRACE_SECONDS`;
+  5. handler interrompido: **primeiro** a run é fechada com `failed/shutdown` numa transação R → J (CAS na run + (2)); o upload permanece `ready`;
+  6. **depois**, o heartbeat é parado e o batimento em voo é aguardado (nenhum batimento corre depois da escrita final do job; o lease ainda está válido porque a última renovação tem menos de 30 s);
+  7. então o job é concluído (handler concluído) ou liberado com `attempts − 1` (handler interrompido), com **uma** tentativa (seção 5.1);
+  8. fecha as conexões e sai com 0.
+  Um batimento que volte com 0 linhas depois da própria conclusão é ignorado (o worker está no estado "concluindo"), sem abort nem `job.fenced`. Prazo estourado ou banco indisponível: para o heartbeat, descarta as conexões e sai com 1; o servidor desfaz a transação (seção 6), o lease vence e outra réplica recupera (tentativa consumida).
 - **Réplicas:** 1 réplica (garantias completas); 2+ réplicas (claims e recuperações disjuntas por `SKIP LOCKED`; uma run por fonte; zumbi bloqueado pelo teorema da seção 4). **A recomendação operacional de UMA réplica continua até os PRs 2–6 estarem integrados e a homologação com 2+ réplicas ser executada com autorização** (critérios em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker)).
 
 ### 10. Compatibilidade entre versões
@@ -369,22 +472,51 @@ Runs com `job_id NULL` (legadas, testes, chamadas diretas de `runSource`) mantê
 |---|---|---|
 | Atual (sem S0.2) | 013 | OK |
 | Atual | 014 | OK: colunas ignoradas (situação após o PR #18) |
-| S0.2 (PR 2+) | 013 | **Quebra**: o claim grava colunas inexistentes. A 014 vem antes |
-| S0.2 | 014 sem 015 | **Não é a configuração-alvo.** Funciona (as revogações têm `FOR UPDATE` explícito e não dependem do índice), mas SQL manual em job `running` fica desprotegido. Só deve existir transitoriamente, num rollback da 015 |
-| S0.2 | 014 + 015 | **Configuração-alvo**: garantia explícita no código e estrutural para qualquer alteração de `status`/`lease_token` |
+| S0.2 (PR 2+) | 013 | **quebra**: o claim grava colunas inexistentes. A 014 vem antes |
+| S0.2 | 014 sem 015 | **não é a configuração-alvo.** Funciona (as revogações têm `FOR UPDATE` explícito), mas SQL manual em job `running` fica desprotegido. Só transitoriamente, num rollback da 015 |
+| S0.2 | 014 + 015 | **configuração-alvo** |
 | Atual (sem S0.2) | 014 + 015 | OK: o índice nunca rejeita linhas; os `UPDATE` atuais de `status` passam a pegar `FOR UPDATE`, sem efeito porque o código atual não segura `KEY SHARE` em `jobs`. Por isso a 015 pode ser aplicada antes do código do PR 2 |
-| Worker atual + worker S0.2 juntos | qualquer | **Proibido**: o worker atual não respeita token. Drenar e parar o atual antes de subir o novo |
-| Rollback do código S0.2, 014 + 015 aplicadas | 014 + 015 | OK: o código anterior ignora as colunas e o índice só torna `FOR UPDATE` os seus `UPDATE` de `status`, sem nenhum `KEY SHARE` concorrente; jobs em execução seguem a regra de 15 min por `locked_at` (mantido fresco pelo heartbeat até a parada) |
+| Worker atual + worker S0.2 juntos | qualquer | **proibido**: o worker atual não respeita token. Drenar e parar o atual antes de subir o novo |
+| Rollback do código S0.2, 014 + 015 aplicadas | 014 + 015 | OK: o código anterior ignora as colunas; jobs em execução seguem a regra de 15 min por `locked_at` (mantido fresco pelo heartbeat até a parada) |
+| Novo avanço para o S0.2 depois de um rollback | 014 + 015 | exige drenagem: o código anterior não zera `lease_token`/`lease_expires_at`, então um job reivindicado por ele carregaria um `lease_expires_at` antigo e seria recuperado de imediato. Com o worker antigo parado (drenagem obrigatória), isso só acelera a recuperação de um job que já não tem dono; com o antigo ainda ativo seria frota mista, proibida (B9). Nenhum SQL manual é necessário |
 
-**Ordem de deploy da S0.2 (PR 2):** backup → conferir `schema_migrations` → aplicar **014 e 015** (um único processo; a 015 bloqueia escritas em `jobs` durante a construção do índice) → validar a definição do índice (único, sem `WHERE`, sem expressão, não adiável) → drenar e parar o worker atual → subir o worker S0.2. **Rollback:** sempre o **código primeiro** (volta ao worker anterior, que funciona com 014 + 015). Reverter a 015 (`DROP INDEX`) só depois, com motivo, e **nunca** com o worker S0.2 ativo, porque isso deixaria SQL manual sem proteção; se houver necessidade operacional de manter o worker S0.2 sem o índice, é a configuração transitória "014 sem 015" acima. Reverter a 014 exige reverter a 015 antes (`--steps=2`).
+**Migration 015 (B10):** roda dentro da transação do `migrate` (`BEGIN` … `COMMIT`, com `ROLLBACK` e sem registro em `schema_migrations` em caso de erro), começa com `SET LOCAL lock_timeout = '5s'` e não pode usar `CONCURRENTLY`. O `CREATE UNIQUE INDEX` precisa de lock `SHARE` em `jobs`: espera transações que escrevem em `jobs` e, enquanto espera, bloqueia novos escritores; o `lock_timeout` limita isso a 5 s. Se estourar, `55P03` → `ROLLBACK` completo (nenhum índice parcial, nada registrado) → repetir fora de pico. Depois que o lock é obtido, a construção bloqueia escritas em `jobs` pelo tempo de construção (tabela pequena).
 
-**Análise aprofundada (PR 5):** `analysis.service.ts` reutiliza `eligibleFilter`/`eligibleListings`/`segmentStats` (única fonte das regras de elegibilidade, extraída de `queries.ts` sem mudar o comportamento), `buildIndicator`, `variations`, `demandView` e `countBelowBand`; o resultado é salvo em `market_analyses`. É o primeiro consumidor de créditos (`withCredits` + chave de idempotência). Exportação em CSV no mesmo serviço; PDF fica para uma fase posterior.
+**Ordem de deploy da S0.2 (PR 2):** backup → conferir `schema_migrations` → aplicar **014 e 015** (um único processo) → validar a definição do índice pela consulta a `pg_index` da seção 2.2.1 → drenar e parar o worker atual → subir o worker S0.2. **Rollback:** sempre o **código primeiro**. Reverter a 015 (`DROP INDEX`) só depois, com motivo, e **nunca** com o worker S0.2 ativo; reverter a 014 exige reverter a 015 antes (`--steps=2`).
 
-**Radar do estoque (PR 8):** `stock.service.ts` normaliza os veículos da loja com o mesmo adaptador/aliases da coleta interna, reutiliza `segmentStats` com `excludeStoreId` (exclui os anúncios da própria loja da base) e `buildIndicator`/`positionOf`. Sem migration nova; gratuito (não consome créditos).
-
-**Cobertura da fonte (PR A):** `MarketSourceAdapter.coverage?: 'full' | 'sample'` (`sources/types.ts`, padrão `full`). Em `runSource` (`ingestion.service.ts`) a contagem de ausências só roda quando `exhausted && coverage === 'full'`; em `sample`, a coleta concluída fica `succeeded` com `complete = false`. Sem migration: `status` + `complete` distinguem coleta completa, amostra e parcial. Nenhuma fonte atual declara `sample`; o suporte prepara o núcleo para fontes de cobertura parcial.
-
-**Feeds de parceiros (PR 6):** `registry.ts` ganhou adaptadores por TIPO de fonte (`registerKindAdapter`), e `PartnerFeedAdapter` serve qualquer `partner_feed` lendo as linhas preparadas do arquivo pendente. `partner-feed.service.ts` (mapeamento, análise do CSV, envio, `ingestPartnerFeed`), `feed-values.ts` (conversão de valores, pura) e `csv.ts` (leitor RFC 4180 sem dependências). Parceiros de arquivo não têm agendamento: cada envio enfileira a sua coleta pelo `runSource` comum.
+### 11. Rastreabilidade da auditoria independente (v3.2 → v3.3)
+| Achado | Correção na v3.3 | Onde |
+|---|---|---|
+| M1 limpeza legada sem `job_id IS NULL` | regras (a)/(b) mutuamente exclusivas; caso 10/10a; teste TO4 | §8, §2.1; TEST_STRATEGY |
+| M2 TX1 inseria a run antes do upload e usava `return null` (COMMIT) | upload conferido antes do INSERT; `UploadNotClaimableError` com ROLLBACK; `null` só fora da transação | §3.1 |
+| M3 fence sem caminho para runs sem job | caminhos J e D explícitos | §1, §3, §4, §8 |
+| M4 execução "sem a 015" indefinida | bancos e processos isolados por configuração | TEST_STRATEGY |
+| M5 validações dependentes de PRs futuros | regras e linhas da matriz por PR; dependência PR 2 → PR 3 → PR 4 | DEPLOYMENT, ROADMAP |
+| M6 matriz incompleta | todas as violações por linha, com o subconjunto de cada PR | DEPLOYMENT |
+| M7 teste da 013 omitido | 013 e 014 no ajuste a confirmar | TEST_STRATEGY, ROADMAP |
+| M8 conteúdo implementado dentro da seção S0.2 | parágrafos do Radar devolvidos à posição da `main`, antes desta seção | este documento |
+| M9 `FOR UPDATE` sem token; laço sem limite | `SELECT` filtra o token; tabela de resultados; até 3 tentativas | §5, §5.1 |
+| B1 mutação `now()` indetectável | recuperação por inspeção; mutação em (3) testada por TF5 | §5.2; TEST_STRATEGY |
+| B2 `INCLUDE` omitido; "não adiável" incorreto | definição exata, proibições, consulta a `pg_index`, correção sobre `DEFERRABLE` (EXP-B2) | §2.2.1 |
+| B3 "recuperação espera" | "espera ou pula" | BUSINESS_RULES |
+| B4 prazo na TX3 | TX3 não verifica prazo; regra alinhada | §3.3; BUSINESS_RULES |
+| B5 linhas do F7 | AF7 = 196/257/293; AF8/AF9 = 69/218 | tabela AF |
+| B6 `now()` e limites de worker morto | §6.1 e tabela de limites com perda de máquina (60 s) | §6 |
+| B7 `40001` e `55P03` na TX2 | `40001` retirado; `55P03` tratado | §3.4 |
+| B8 ordem do SIGTERM e batimento em voo | ordem fixa run → heartbeat → job; batimento ignorado | §9 |
+| B9 novo avanço após rollback | linha na matriz de compatibilidade | §10 |
+| B10 `lock_timeout` na 015 | `SET LOCAL lock_timeout`; rollback completo | §10 |
+| B11 análise de valores | regras por tipo de variável | DEPLOYMENT |
+| B12 IDs ambíguos | prefixos AF/E/EXP/T…; F1–F8 de testes viram TF; T20–T26/T29 localizados | todos |
+| B13–B15 textos desatualizados | CHANGELOG reescrito com histórico; evidências completas; "Reverter" atualizado | CHANGELOG, TEST_STRATEGY, DEPLOYMENT |
+| B16 REG e P8 | REG em todos os PRs; teste TP4 do P8 | ROADMAP, TEST_STRATEGY |
+| B17 mudanças não sinalizadas | `ingested_at` só em `ingested` (como hoje); `RunProbe` restaurado no retry; mudanças da TX1 listadas | §3.1, §3.3, §3.4 |
+| I1 redundâncias e limite do R3 | TR4 e TF6/TF8 absorvidos por TJ2/TJ1/TJ2-L; limite do TR3 declarado | TEST_STRATEGY |
+| I2 proteção de branch | **falso positivo**; nada alterado | — |
+| I3 tabela AF incompleta; vivacidade × segurança | AF6, AF11, AF13, AF14 incluídos; nota em §6.2 | tabela AF, §6 |
+| I4 contagem de testes | **não confirmado**: 217 é a contagem executada pelo vitest no PR #18; nada alterado | — |
+| N1 limpeza fora da transação | AF15 e correção na TX1 | tabela AF, §3.1, §8 |
+| N2 fundamento de "não adiável" | ver B2 | §2.2.1 |
 
 ## Créditos
 Módulo `credits` independente do Radar: `policy.ts` (catálogo de ações + leitura da política), `credits.service.ts` (`consume`, `withCredits`, `refund`, `addCredits`, `runMonthlyGrants`, `getWallet`), `admin.service.ts` e `credits.routes.ts`. Qualquer funcionalidade futura passa a cobrar créditos chamando `withCredits(storeId, userId, '<ação>', fn)`; para acrescentar uma ação basta incluí-la em `CREDIT_ACTIONS` (o custo é configurado no admin). O job `credits.monthly_grant` (6 h, idempotente) roda no `worker`. Hoje nenhuma rota consome créditos: o primeiro consumidor será a análise aprofundada (PR 5).

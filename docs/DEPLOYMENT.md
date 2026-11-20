@@ -39,66 +39,72 @@ Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api`
 - Um job reivindicado recebe `locked_at`/`locked_by` uma única vez e **não há renovação** durante a execução. Passados **15 minutos** (timeout de visibilidade), `recoverStale` o devolve à fila considerando apenas o tempo (não a identidade do worker) e conta uma tentativa.
 - O laço de um worker é serial e a recuperação roda nesse mesmo laço, então **uma única réplica não recupera o próprio job em execução**. Com **2 ou mais réplicas**, outra réplica pode reivindicar o job enquanto o primeiro handler ainda executa, e o handler antigo ainda consegue marcar o job como concluído (a conclusão não verifica quem o detém).
 - Para `market.ingest`, o bloqueio da fonte e o índice de execução ativa evitam coleta duplicada, mas **a segunda execução falha (409) e consome uma das 5 tentativas**; não há deduplicação do job. Os demais handlers atuais usam UPSERT, `ON CONFLICT` ou chave de idempotência. Isto é um risco **documentado e não corrigido**.
-- **Quando revisar:** só depois de integrados os PRs 2 a 6 da S0.2 (lease, heartbeat, fencing, manutenção independente, encerramento graceful) **e** de executada, com autorização, a homologação com 2+ réplicas descrita em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). O desenho está em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v32-aprovada-não-implementada).
+- **Quando revisar:** só depois de integrados os PRs 2 a 6 da S0.2 (lease, heartbeat, fencing, manutenção independente, encerramento graceful) **e** de executada, com autorização, a homologação com 2+ réplicas descrita em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). O desenho está em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v33-aprovada-não-implementada).
 
 ### Parâmetros do worker (S0.2 — planejados; nenhum é lido pelo código atual)
-Defaults **iniciais e configuráveis**, derivados das relações abaixo; **não foram validados por medição de produção**. Serão lidos **só pelo worker** (a API não os usa) a partir do PR indicado.
+Defaults **iniciais e configuráveis**, derivados das relações abaixo; **não foram validados por medição de produção**. Serão lidos **só pelo worker** (a API não os usa). **Cada parâmetro e cada regra só são lidos e validados a partir do PR que implementa o comportamento correspondente** (coluna PR): o PR 2 não valida regras que dependem de `BATCH_TX_MAX_SECONDS` (PR 4) nem de `SHUTDOWN_GRACE_SECONDS` (PR 3). Dependência: PR 2 → PR 3 → PR 4.
 
-| Variável | Default | Regra individual | PR |
+| Variável | Default | Regra individual (ID) | PR |
 |---|---|---|---|
-| `JOB_LEASE_SECONDS` (TTL) | 120 | 30 ≤ TTL ≤ 3600 | 2 |
-| `JOB_HEARTBEAT_SECONDS` (HB) | 30 | 5 ≤ HB ≤ TTL/3 | 2 |
-| `JOB_HEARTBEAT_QUERY_TIMEOUT_MS` | 10000 | `JOB_HEARTBEAT_LOCK_TIMEOUT_MS` < valor < HB × 1000 | 2 |
-| `JOB_HEARTBEAT_LOCK_TIMEOUT_MS` | 2000 | 100 ≤ valor < timeout da consulta do heartbeat | 2 |
-| `JOB_SELF_FENCE_SECONDS` (SF) | 100 | 2 × HB + timeout da consulta do heartbeat (s) ≤ SF ≤ TTL − 10 | 2 |
-| `JOB_RECOVERY_GRACE_SECONDS` (G) | 30 | HB ≤ G ≤ TTL | 2 |
-| `WORKER_LOCK_TIMEOUT_MS` | 5000 | 100 ≤ valor < `WORKER_STATEMENT_TIMEOUT_MS` | 2 |
-| `WORKER_STATEMENT_TIMEOUT_MS` (ST) | 30000 | `WORKER_LOCK_TIMEOUT_MS` < ST ≤ `BATCH_TX_MAX_SECONDS` × 1000 | 2 |
-| `WORKER_IDLE_IN_TX_TIMEOUT_MS` (IT) | 30000 | IT ≥ 5000 | 2 |
-| `WORKER_CLIENT_CONNECTION_CHECK_MS` | 5000 | 0 (desligado) ou ≥ 1000 (`client_connection_check_interval`, PostgreSQL 14+) | 2 |
-| `JOB_MAINTENANCE_INTERVAL_SECONDS` | 30 | 5 ≤ valor ≤ TTL/2 | 3 |
-| `JOB_MAINTENANCE_JITTER_SECONDS` | 5 | 0 ≤ valor ≤ intervalo/2 | 3 |
-| `SHUTDOWN_GRACE_SECONDS` | 40 | ≥ ST/1000 + 5 | 3 |
-| `WORKER_HEALTH_PORT` | vazio (desligado) | vazio ou 1–65535 | 3 |
-| `BATCH_TX_MAX_SECONDS` (B) | 45 | B ≥ ST/1000 | 4 |
-| `JOB_SLOW_SECONDS` | vazio (sem alerta) | JSON `{ "<tipo>": segundos > 0 }`; **sem valor padrão**: o operador define após medir as durações reais | 6 |
+| `JOB_LEASE_SECONDS` (TTL) | 120 | **R-TTL** 30 ≤ TTL ≤ 3600 | 2 |
+| `JOB_HEARTBEAT_SECONDS` (HB) | 30 | **R-HB** 5 ≤ HB ≤ TTL/3 | 2 |
+| `JOB_HEARTBEAT_LOCK_TIMEOUT_MS` (HBL) e `JOB_HEARTBEAT_QUERY_TIMEOUT_MS` (HBQ) | 2000 e 10000 | **R-HBT** 100 ≤ HBL < HBQ < HB × 1000 | 2 |
+| `JOB_SELF_FENCE_SECONDS` (SF) | 100 | **R-SF** 2 × HB + HBQ/1000 ≤ SF ≤ TTL − 10 | 2 |
+| `JOB_RECOVERY_GRACE_SECONDS` (G) | 30 | **R-G** HB ≤ G ≤ TTL | 2 |
+| `WORKER_LOCK_TIMEOUT_MS` (LT) | 5000 | **R-LT** 100 ≤ LT < ST | 2 |
+| `WORKER_STATEMENT_TIMEOUT_MS` (ST) | 30000 | (limitado por R-LT, C1, C3 no PR 2; por R-B no PR 4) | 2 |
+| `WORKER_IDLE_IN_TX_TIMEOUT_MS` (IT) | 30000 | **R-IT** IT ≥ 5000 | 2 |
+| `WORKER_CLIENT_CONNECTION_CHECK_MS` (CC) | 5000 | **R-CC** CC = 0 (desligado) ou CC ≥ 1000 (`client_connection_check_interval`, PostgreSQL 14+) | 2 |
+| `JOB_MAINTENANCE_INTERVAL_SECONDS` (MI) | 30 | **R-MI** 5 ≤ MI ≤ TTL/2 | 3 |
+| `JOB_MAINTENANCE_JITTER_SECONDS` (MJ) | 5 | **R-MJ** 0 ≤ MJ ≤ MI/2 | 3 |
+| `SHUTDOWN_GRACE_SECONDS` (SG) | 40 | **R-SG** SG ≥ ST/1000 + 5 | 3 |
+| `WORKER_HEALTH_PORT` | vazio (desligado) | **R-HP** vazio ou inteiro 1–65535 | 3 |
+| `BATCH_TX_MAX_SECONDS` (B) | 45 | **R-B** B ≥ ST/1000 | 4 |
+| `JOB_SLOW_SECONDS` | vazio (sem alerta) | **R-SLOW** JSON `{ "<tipo>": segundos > 0 }`; **sem valor padrão**: o operador define após medir as durações reais | 6 |
 
-**Regras cruzadas (todas obrigatórias):**
-- **C1** `ST + IT < TTL + G` → a transação de um worker morto ou congelado termina antes de o job ficar recuperável (60 < 150).
-- **C2** `B + ST < TTL + G` → mesmo um lote no limite libera a linha do job antes de ela ficar recuperável (75 < 150).
-- **C3** `SF + ST ≤ TTL + G` → após o auto-fence, a última instrução do worker antigo termina antes de outro poder assumir (130 ≤ 150).
+**Regras cruzadas:**
+- **C1 (PR 2)** `ST/1000 + IT/1000 < TTL + G`: a transação de um worker morto, congelado ou com a máquina perdida termina antes de o job ficar recuperável (60 < 150).
+- **C2 (PR 4)** `B + ST/1000 < TTL + G`: mesmo um lote no limite libera a linha do job antes de ela ficar recuperável (75 < 150).
+- **C3 (PR 2)** `SF + ST/1000 ≤ TTL + G`: após o auto-fence, a última instrução do worker antigo termina antes de outro poder assumir (130 ≤ 150).
+
+C1–C3 garantem **vivacidade** (recuperação sem espera desnecessária); a **segurança** vem dos locks e dos CAS ([SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#62-mecanismos-de-limite)).
 
 **Por que os defaults:** HB 30 ≤ 40 (TTL/3) dá 3 batimentos por TTL; SF 100 ≥ 70 permite duas novas tentativas após um batimento falho e fica 20 s abaixo do TTL; G 30 = HB dá ao dono um batimento após o banco voltar; ST 30 ≤ B 45; `SHUTDOWN_GRACE` passa de 20 s (hoje) para **40 s** porque a interrupção é cooperativa na fronteira de instrução e a instrução corrente pode levar até 30 s.
 
-**Matriz de validação (exemplos que viram testes):**
-| Combinação | Resultado | Regra |
-|---|---|---|
-| Todos os defaults | válida | — |
-| TTL 300, HB 60, SF 250, G 60, demais default | válida | todas |
-| TTL 120, HB 50 | **inválida** | HB ≤ TTL/3 |
-| TTL 120, SF 115 | **inválida** | SF ≤ TTL − 10 |
-| HB 30, SF 60 | **inválida** | SF ≥ 2 × HB + 10 |
-| HB 30, G 10 | **inválida** | G ≥ HB |
-| `WORKER_LOCK_TIMEOUT_MS` 30000 = ST 30000 | **inválida** | lock < statement |
-| ST 60000, B 45 | **inválida** | ST ≤ B |
-| B 200, TTL 120, G 30 | **inválida** | C2 |
-| ST 90000, IT 90000, B 120, TTL 120, G 30 | **inválida** | C1, C2, C3 |
-| `SHUTDOWN_GRACE` 30 com ST 30000 | **inválida** | ≥ ST + 5 s |
-| IT 1000 | **inválida** | IT ≥ 5000 |
+**Matriz de validação (exemplos que viram testes; demais parâmetros no default; cada linha lista TODAS as regras violadas):**
+| # | Combinação | Todas as violações | Esperado no PR 2 | No PR 3 | No PR 4+ |
+|---|---|---|---|---|---|
+| V1 | todos os defaults | nenhuma | válida | válida | válida |
+| V2 | TTL 300, HB 60, SF 250, G 60 | nenhuma | válida | válida | válida |
+| V3 | TTL 120, HB 50 | R-HB (50 > 40); R-SF (110 > 100); R-G (30 < 50) | R-HB, R-SF, R-G | idem | idem |
+| V4 | TTL 120, SF 115 | R-SF (115 > 110) | R-SF | idem | idem |
+| V5 | HB 30, SF 60 | R-SF (60 < 70) | R-SF | idem | idem |
+| V6 | HB 30, G 10 | R-G (10 < 30) | R-G | idem | idem |
+| V7 | LT 30000, ST 30000 | R-LT (30000 não < 30000) | R-LT | idem | idem |
+| V8 | ST 60000, B 45 | R-B (45 < 60); C3 (160 > 150); R-SG (40 < 65) | C3 | C3, R-SG | C3, R-SG, R-B |
+| V9 | B 200, TTL 120, G 30 | C2 (230 ≥ 150) | válida (B não é lido) | válida | C2 |
+| V10 | ST 90000, IT 90000, B 120, TTL 120, G 30 | C1 (180 ≥ 150); C2 (210 ≥ 150); C3 (190 > 150); R-SG (40 < 95) | C1, C3 | C1, C3, R-SG | C1, C2, C3, R-SG |
+| V11 | SG 30 | R-SG (30 < 35) | válida (SG não é lido) | R-SG | R-SG |
+| V12 | IT 1000 | R-IT (1000 < 5000) | R-IT | idem | idem |
+| V13 | SF 110, ST 40000 (limites: R-SF superior 110 = TTL − 10 e C3 110 + 40 = 150, igualdades permitidas) | R-SG (40 < 45) | válida | R-SG | R-SG |
 
-**Comportamento no boot:** o worker valida todas as regras **antes** de conectar à fila. Qualquer violação: log `worker.config_invalid` listando **todas** as regras violadas e saída com código 1, sem reivindicar nenhum job e **sem corrigir valores automaticamente**. Variável ausente usa o default; valor não numérico é violação.
+O teste confere o **conjunto exato** de violações esperado no PR em questão.
+
+**Leitura dos valores (comportamento no boot):** o worker valida todas as regras vigentes no seu PR **antes** de conectar à fila. Variáveis numéricas: ausente ou vazia usa o default; valor que não seja inteiro decimal é violação. `WORKER_HEALTH_PORT`: ausente ou vazia = desligado; fora de 1–65535 é violação. `JOB_SLOW_SECONDS`: ausente ou vazia = sem alertas; JSON inválido, tipo desconhecido ou valor ≤ 0 é violação. Qualquer violação: log `worker.config_invalid` listando **todas** as regras violadas e saída com código 1, sem reivindicar nenhum job e **sem corrigir valores automaticamente**.
 
 **Intervenção manual na fila (vale desde já):** nunca altere com SQL o `status` ou o `lease_token` de um job `running`. Com a S0.2, um `UPDATE` manual que só altere colunas não-chave não espera o lote em andamento e revogaria a posse com o lote aberto (comprovado em experimento). A migration 015 (P11, aprovada para o PR 2, ainda não criada) torna qualquer alteração dessas colunas automaticamente bloqueante até o fim do lote; mesmo com ela, a regra continua. Para interromper um job, pare o worker (SIGTERM) e deixe a liberação graceful ou a recuperação agir.
 
-**Migration 015 (PR 2):** índice `jobs_ownership_key_uq (id, status, lease_token)`, cuja finalidade é **somente de locking** (nunca rejeita linhas). Aplicar junto com a 014, **antes** do worker S0.2; pode ser aplicada com o código atual em execução sem mudança de comportamento. A construção do índice bloqueia escritas em `jobs` por instantes: aplicar fora de pico. Depois de aplicar, conferir que o índice é único, sem `WHERE`, sem expressão e não adiável (`\d jobs` ou `pg_indexes`). **Rollback:** código primeiro; `DROP INDEX` (down da 015) só depois e nunca com o worker S0.2 ativo, porque sem o índice um SQL manual em job `running` volta a revogar a posse com o lote aberto. Reverter a 014 exige reverter a 015 antes (`--steps=2`).
+**Migration 015 (PR 2; ainda não criada):** `CREATE UNIQUE INDEX jobs_ownership_key_uq ON jobs USING btree (id, status, lease_token)`, cuja finalidade é **somente de locking** (nunca rejeita linhas). Sem `INCLUDE`, sem `WHERE`, sem expressão, sem `NULLS NOT DISTINCT` e não criada como constraint. Aplicar junto com a 014, **antes** do worker S0.2; pode ser aplicada com o código atual em execução sem mudança de comportamento.
+- **Lock e timeout:** a migration começa com `SET LOCAL lock_timeout = '5s'`. O índice precisa de lock `SHARE` em `jobs`, que espera escritores abertos e, enquanto espera, bloqueia novos escritores; o `lock_timeout` limita a espera a 5 s. Se estourar, `55P03`: o `migrate` faz `ROLLBACK` completo da migration (nenhum índice criado, nada registrado em `schema_migrations`) e ela deve ser repetida fora de pico. Depois de obtido o lock, a construção bloqueia escritas em `jobs` pelo tempo de construção (tabela pequena).
+- **Conferência após aplicar** (a mesma do teste TMIG15): em `pg_index`, `indisunique`, `indnkeyatts = 3` e `indnatts = 3`, colunas `id`, `status`, `lease_token` nessa ordem, `indpred` e `indexprs` nulos, `indisvalid`, nenhuma constraint associada; em PostgreSQL 15+, `indnullsnotdistinct = false`. Consulta em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#221-definição-e-finalidade-do-índice-jobs_ownership_key_uq-locking-não-unicidade).
+- **Rollback:** código primeiro; `DROP INDEX` (down da 015) só depois e nunca com o worker S0.2 ativo, porque sem o índice um SQL manual em job `running` volta a revogar a posse com o lote aberto. Reverter a 014 exige reverter a 015 antes (`--steps=2`).
 
 **Plataforma:** o prazo entre SIGTERM e SIGKILL do orquestrador deve ser ≥ `SHUTDOWN_GRACE_SECONDS` + 5 s (45 s com os defaults). Health do worker (`/live`, `/ready`) só existirá no PR 3, opt-in por `WORKER_HEALTH_PORT`; o contrato será documentado em API_DOCUMENTATION.md nesse PR.
 
 ### Reverter
-- **Nunca execute `migrate:down` enquanto API ou worker com código que depende das colunas (S0.1) estiverem ativos:** sem as colunas, toda coleta e todo upload de arquivo falham.
-- **O rollback padrão é reverter o CÓDIGO** (API e worker) para o build anterior, que ignora as colunas novas e funciona com a 013 aplicada. Considere reverter o banco só depois disso, com motivo específico e backup recente.
-- `npm run migrate:down -w @tratofeito/api` desfaz a migration mais recente aplicada (padrão `--steps=1`; a 013 remove somente as seis colunas). **Com `--steps=N`, desfaz as N mais recentes e, dependendo do estado do banco, pode incluir a 012, cuja reversão apaga as tabelas `market_run_metrics` e `market_freshness_snapshots` e todos os dados de telemetria.** Confira `schema_migrations` antes. Migrations 001–004 não são reversíveis; o pedido é validado por inteiro antes de qualquer reversão.
-
+- **Nunca execute `migrate:down` enquanto API ou worker com código que depende das colunas estiverem ativos** (S0.1 depende da 013; o worker S0.2 dependerá da 014 e da 015): sem elas, coletas, uploads de arquivo ou o claim falham.
+- **O rollback padrão é reverter o CÓDIGO** (API e worker) para o build anterior, que ignora as colunas novas e funciona com as migrations já aplicadas. Considere reverter o banco só depois disso, com motivo específico e backup recente.
+- `npm run migrate:down -w @tratofeito/api` desfaz a migration mais recente aplicada (padrão `--steps=1`). **Hoje a mais recente é a 014** (remove as cinco colunas e o índice parcial de lease); depois do PR 2 será a **015** (remove só o índice `jobs_ownership_key_uq`). **Com `--steps=N`, desfaz as N mais recentes e, dependendo do estado do banco, pode alcançar a 013 (colunas temporais) e a 012, cuja reversão apaga as tabelas `market_run_metrics` e `market_freshness_snapshots` e todos os dados de telemetria.** Confira `schema_migrations` antes. Migrations 001–004 não são reversíveis; o pedido é validado por inteiro antes de qualquer reversão.
 
 ### Feeds de arquivo (S0.1): migration 013, bloqueio de uploads e execução órfã
 - **Ordem:** aplique a migration 013 (`npm run migrate -w @tratofeito/api`) **antes** de subir API e worker com o código novo; o código novo grava colunas que só existem depois dela. Ela só adiciona colunas anuláveis (metadados, sem reescrever `market_listings`), mas exige bloqueio exclusivo breve: aplique fora de pico. Rollback: ver "Reverter" (código primeiro; `migrate:down` remove somente as seis colunas e nunca com o código S0.1 ativo).
