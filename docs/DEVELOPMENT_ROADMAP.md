@@ -30,17 +30,27 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 - ✅ **S0** telemetria de frescor e qualidade da coleta (PR #15).
 - ✅ **S0.1** referência temporal dos feeds CSV (PR #16).
 - ✅ Documentação operacional do worker (PR #17).
-- 🟡 **S0.2 confiabilidade do worker** (lease, heartbeat, fencing). Especificação v3.1 aprovada em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada); testes em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). Cada PR depende de autorização expressa; nenhum é integrado sem os três checks verdes (`verify (14)`, `verify (16)`, `responsive`).
+- 🟡 **S0.2 confiabilidade do worker** (lease, heartbeat, fencing). Especificação v3.2 aprovada em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v32-aprovada-não-implementada); testes em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). Cada PR depende de autorização expressa; nenhum é integrado sem os três checks verdes (`verify (14)`, `verify (16)`, `responsive`).
 
 | PR | Escopo | Critérios objetivos de aceite | Estado |
 |---|---|---|---|
 | 1 | Migration 014 (colunas de lease e vínculo run→job) | up/down/up; registros anteriores preservados; índice parcial; suíte completa | ✅ #18 |
-| 2 | `jobs.ts`: token por claim, heartbeat em conexão dedicada, CAS de conclusão/falha/liberação, recuperação em duas instruções com `clock_timestamp()`, backoff na recuperação (P1), `ctx.signal`, auto-fence; **conclusão, falha e liberação com `SELECT … FOR UPDATE`**; migration 015 `jobs_ownership_key_uq` **se P11 for aprovada**; configuração validada no boot (P5); timeouts de sessão do worker (P8); `withTransaction` seguro; **matriz de CI PostgreSQL 14/16** | L1–L5, R1–R5, B1–B3, T1–T2, P1–P3, W1, J1, J2, J7 verdes; mutações do PR 2 detectadas; nenhuma decisão de lease com `now()` (inspeção); suíte anterior sem regressão | 🔜 |
+| 2 | **Migration 015** `jobs_ownership_key_uq (id, status, lease_token)` (P11, finalidade de locking) e `jobs.ts`: token por claim, heartbeat em conexão dedicada, CAS de conclusão/falha/liberação **com `SELECT … FOR UPDATE` obrigatório**, recuperação em duas instruções com `clock_timestamp()` e `SKIP LOCKED`, backoff na recuperação (P1), `ctx.signal`, auto-fence; configuração validada no boot (P5); timeouts de sessão do worker (P8); `withTransaction` seguro; **matriz de CI PostgreSQL 14/16** | ver "Critérios de aceite do PR 2" abaixo | 🔜 |
 | 3 | Manutenção em laço próprio, schedules atômicos, SIGTERM graceful com devolução da tentativa (P2), health do worker opt-in (P6) e seu contrato em API_DOCUMENTATION.md | M1–M3, G1–G3, H1 verdes; mutações do PR 3 detectadas | 🔜 |
-| 4 | Fence da run (`FOR SHARE` + `FOR KEY SHARE` no job + prazo), vínculo run→job, CAS da run, TX3 atômica (P3), liberação de órfãs por posse com `lease_lost` (P7), retry de `40P01`/`40001` (P4), prazo total da transação, métricas com posse | F1–F8, J3–J6, J8, D1–D2, X1–X5, O1–O3, Q1–Q3, K1 verdes; mutações do PR 4 detectadas; semântica temporal S0.1 e fixture dourada sem diff | 🔜 |
+| 4 | Fence da run (`FOR SHARE` + `FOR KEY SHARE` no job + prazo), vínculo run→job, CAS da run, TX3 atômica (P3), liberação de órfãs por posse com `lease_lost` (P7), retry de `40P01`/`40001` (P4), prazo total da transação, métricas com posse | F1–F8, J3′–J6′, J8, D1–D2, X1–X5, O1–O3, Q1–Q3, K1 verdes; mutações do PR 4 detectadas; semântica temporal S0.1 e fixture dourada sem diff | 🔜 |
 | 5 | `dedupKey` por upload | U1–U2 verdes | 🔜 |
 | 6 | Observabilidade (logs estruturados, `/admin/jobs/health`, `JOB_SLOW_SECONDS` sem default) | V1 verde | 🔜 |
 | 7 | Documentação final e homologação com 2+ réplicas | critérios de [TEST_STRATEGY.md](TEST_STRATEGY.md#critérios-para-revisar-a-recomendação-de-uma-réplica) cumpridos com autorização | 🔜 |
+
+**Critérios de aceite do PR 2** (todos obrigatórios; nada é considerado comprovado antes de executado):
+1. CI verde em `verify (14)`, `verify (16)` e `responsive`; a compatibilidade com PostgreSQL 14 só é afirmada depois disso.
+2. Migration 015: M015 (definição do índice, up/down/up, registros preservados, nunca rejeita linhas).
+3. Fila: L1–L5, R1–R5, B1–B3, T1–T2, W1.
+4. Revogação × `FOR KEY SHARE` (J1–J7, J9), nas duas configurações (com e sem a 015): heartbeat não bloqueado; alteração de `status` e de `lease_token` bloqueadas durante o lote com a 015; comportamento sem o índice demonstrado (caracterização); recuperação com `SKIP LOCKED`; conclusão e liberação com `FOR UPDATE` explícito esperando o lote mesmo sem a 015; timeout e rollback (`55P03`, job inalterado, nova tentativa conclui).
+5. Parâmetros: P1–P3, incluindo boot com configuração inválida.
+6. Mutações do PR 2 detectadas, inclusive remover a migration 015 e remover o `FOR UPDATE` explícito.
+7. Nenhuma decisão de lease usa `now()` (inspeção); suíte anterior sem regressão; fixture dourada idêntica.
+8. Ajuste de testes existentes (`tests/migrations.test.ts`: cadeia e teste da 014) submetido à confirmação antes de ser feito.
 
 **Decisões fechadas (S0.2):**
 | # | Decisão | Compatibilidade / risco residual |
@@ -55,7 +65,7 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 | P8 | `idle_in_transaction_session_timeout` só nas sessões do worker | — |
 | P9 | Handlers idempotentes sem fence de recurso; handler novo não idempotente exige fence | depende de revisão em cada handler novo |
 | P10 | PostgreSQL ≥ 14 mantido; sem `transaction_timeout` (17+) como requisito | 14 só comprovado quando o CI do PR 2 rodar |
-| P11 | **Pendente de autorização.** Toda revogação da posse do job pega `FOR UPDATE` (explícito no código, obrigatório); recomendada a migration 015 `jobs_ownership_key_uq (id, status, lease_token)` para tornar isso estrutural | sem a 015, um `UPDATE` manual em job `running` revoga a posse com o lote aberto |
+| P11 | **Aprovada.** Toda revogação da posse do job (alteração de `status` ou `lease_token`) pega `FOR UPDATE` em duas camadas: `SELECT … FOR UPDATE` explícito no código (obrigatório) e migration 015 `jobs_ownership_key_uq (id, status, lease_token)`, cuja finalidade é **somente de locking** (torna as colunas chave; nunca rejeita linhas). Entra no PR 2 | o heartbeat não é afetado; rollback da 015 só depois do código e nunca com o worker S0.2 ativo; comportamento no PostgreSQL 14 não comprovado até o CI do PR 2 |
 
 ## Fase 6 — QA e produção 🟡
 - ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.

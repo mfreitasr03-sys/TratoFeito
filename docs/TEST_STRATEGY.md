@@ -34,7 +34,7 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 - CI (`.github/workflows/ci.yml`) roda typecheck, testes, build, audit e o smoke de responsividade (job `responsive`, com Playwright e banco efêmero).
 
 ## S0.2: confiabilidade do worker
-Plano aprovado; **nenhum destes testes existe ainda** (exceto os de schema da migration 014, integrados no PR #18). Desenho em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada).
+Plano aprovado; **nenhum destes testes existe ainda** (exceto os de schema da migration 014, integrados no PR #18). Desenho em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v32-aprovada-não-implementada).
 
 ### Princípios
 - **PostgreSQL real** em todos os testes de concorrência, lease e fencing; teste unitário isolado não substitui cenário no banco.
@@ -42,6 +42,7 @@ Plano aprovado; **nenhum destes testes existe ainda** (exceto os de schema da mi
 - **Funções reais de produção.** Para pausar uma transação de produção no meio (lote, finalização), o teste instala um gatilho só de teste que executa `pg_advisory_xact_lock(k)` sobre a tabela escrita, com o advisory lock segurado pela sessão do teste; a transação de produção para ali **já segurando os seus locks**, o teste exercita o concorrente e depois solta o advisory lock. Nenhum gancho de teste no código de produção.
 - **Tempo:** prazos são envelhecidos por SQL (`UPDATE jobs SET lease_expires_at = clock_timestamp() - interval …`) e TTL/heartbeat são injetáveis; nada espera minutos reais.
 - **Falha transitória do banco:** *wrapper* do `Queryable` que falha N vezes e `pg_terminate_backend` na conexão do heartbeat.
+- **Migration 015 nos testes:** a cadeia de `tests/migrations.test.ts` e o teste da 014 (que hoje desfaz "a mais recente") precisarão ser ajustados, como no PR #18; por regra de governança, essa alteração de teste existente será **submetida à confirmação** no PR 2.
 - **Evidência prévia:** os experimentos descartáveis E1–E9 (20/20) e o experimento 2 de revogação da posse do job (32/32), ambos em PostgreSQL 16.15 e fora do repositório, comprovaram o comportamento de lock do PostgreSQL; os testes abaixo são a evidência **versionada** do código.
 
 ### Matriz de PostgreSQL (desde o PR 2)
@@ -56,8 +57,9 @@ O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16
 | 2 | T1–T2 | heartbeat com falha transitória retoma; auto-fence dispara antes do prazo do banco e aborta `ctx.signal` |
 | 2 | P1–P3 | validação de parâmetros: defaults válidos; cada regra individual e cruzada nos limites; cada linha da matriz de DEPLOYMENT.md; boot com combinação inválida sai com código 1 sem reivindicar job (processo filho) |
 | 2 | W1 | `withTransaction`: `ROLLBACK` falho descarta a conexão e preserva o erro original |
-| 2 | J1, J2, J7 | revogação × transação com `FOR KEY SHARE` em `jobs`: heartbeat livre, recuperação pula, claim não reivindica (tabela J abaixo) |
-| 4 | J3–J6, J8 | revogação × lote real aberto (tabela J abaixo) |
+| 2 | M015 | migration 015: definição do índice (único, sem `WHERE`, sem expressão, não adiável, colunas `(id, status, lease_token)`); up/down/up; registros anteriores preservados; nunca rejeita linhas (vários `lease_token` nulos) |
+| 2 | J1–J7, J9 | revogação da posse × sessão de teste que segura `FOR KEY SHARE` em `jobs` (equivalente ao lote, cujo código só existe no PR 4) — tabela J abaixo |
+| 4 | J3′–J6′, J8 | os mesmos cenários contra o lote real pausado pelo gatilho de teste |
 | 3 | M1–M3 | manutenção continua com job longo em execução; schedules atômicos (queda entre etapas não perde janela; 3 réplicas enfileiram uma vez); erro num passo não interrompe os demais |
 | 3 | G1–G3 | SIGTERM: para de reivindicar, aborta, mantém heartbeat até a última escrita, libera com `attempts − 1`; banco indisponível no encerramento → saída 1 e outra réplica recupera; claim em voo durante a drenagem é liberado |
 | 3 | H1 | health `/live` e `/ready` nos estados normal, drenando e banco indisponível |
@@ -71,19 +73,26 @@ O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16
 | 6 | V1 | logs estruturados e `/admin/jobs/health` nos caminhos feliz e de fencing |
 | todos | REG | suíte S0/S0.1 completa sem regressão e fixture dourada idêntica |
 
-### J1–J8: revogação da posse do job com lote aberto
-Cenários A–H da auditoria complementar. Comportamento do PostgreSQL já comprovado no experimento 2 (descartável); estes testes comprovarão o **código**. J1, J2 e J7 no PR 2 (operações da fila contra uma transação de teste que segura `FOR KEY SHARE`); J3–J6 e J8 no PR 4 com o lote real pausado pelo gatilho de teste.
+### J1–J9: revogação da posse do job com lote aberto
+Cenários A–H da auditoria complementar. O comportamento do PostgreSQL já foi comprovado no experimento 2 (descartável, PostgreSQL 16.15); estes testes comprovarão o **código** e, pela matriz do CI, o comportamento no **PostgreSQL 14, ainda não comprovado**. No PR 2, o "lote" é uma sessão de teste que executa exatamente as instruções (1)–(3) do fence e fica aberta; no PR 4, as variantes ′ usam o lote real.
 
-| # | Cenário | Esperado |
-|---|---|---|
-| J1 (A) | Lote aberto + heartbeat | heartbeat não espera e renova |
-| J2 (B) | Lote aberto + recuperação | recuperação pula a linha; após o commit do lote, recupera |
-| J3 (C) | Lote aberto + conclusão | conclusão **espera** (comprovado em `pg_stat_activity`); só confirma depois do commit do lote; o próximo lote do antigo falha em (2) |
-| J4 (C′) | Lote aberto + falha do job | idem, com `attempts`/backoff corretos |
-| J5 (D) | Lote aberto + liberação graceful | idem, com `attempts − 1` |
-| J6 (E) | Lote aberto + `UPDATE jobs SET status=…` sem `FOR UPDATE` | com a 015: espera o lote; **sem a 015, o teste documenta a revogação insegura** (caracterização) |
-| J7 (F) | Lote aberto + novo claim | job `running` não é candidato; nada é reivindicado |
-| J8 (G/H) | Revogação antes do lote (o lote espera em (2) e falha) e lote antes da revogação (a revogação espera; nenhum efeito do lote é confirmado após ela) | conforme a matriz 2.2 de SYSTEM_ARCHITECTURE |
+**Duas configurações de banco**, porque as duas camadas de proteção se mascaram uma à outra:
+- **Com a 015** (banco de teste normal, migrations até a última): prova a configuração-alvo.
+- **Sem a 015** (banco descartável `tratofeito_rollback_test` revertido para a 014): prova o `SELECT … FOR UPDATE` explícito **sozinho** e caracteriza o comportamento sem o índice. Sem isso, a mutação "remover o `FOR UPDATE` explícito" não seria detectada, porque o índice faria a operação esperar do mesmo jeito.
+
+| # | Cenário | Com a 015 | Sem a 015 | PR |
+|---|---|---|---|---|
+| J1 (A) | Lote aberto + heartbeat | não espera e renova (1 linha) | idem | 2 |
+| J2 (B) | Lote aberto + recuperação (`SKIP LOCKED`) | pula a linha; recupera depois do commit do lote | idem | 2 |
+| J3 (C) | Lote aberto + conclusão (código) | espera (comprovado em `pg_stat_activity`); confirma só depois do commit; o próximo fence (2) do antigo devolve 0 | **idem, só pelo `FOR UPDATE` explícito** | 2 (J3′ no 4) |
+| J4 (C′) | Lote aberto + falha do job (código) | idem, com `attempts`/backoff corretos | idem | 2 (J4′ no 4) |
+| J5 (D) | Lote aberto + liberação graceful (código) | idem, com `attempts − 1` | idem | 2 (J5′ no 4) |
+| J6a (E) | Lote aberto + `UPDATE jobs SET status=…` manual, sem `FOR UPDATE` | **espera** o lote | caracterização: **não espera** (revoga com o lote aberto) | 2 (J6′ no 4) |
+| J6b (E′) | Lote aberto + `UPDATE jobs SET lease_token=…` manual | **espera** o lote | caracterização: **não espera** | 2 |
+| J6c | `UPDATE` que regrava o mesmo valor de `status`/`lease_token` | não espera (não é alteração de chave) | idem | 2 |
+| J7 (F) | Lote aberto + novo claim | job `running` não é candidato; nada é reivindicado | idem | 2 |
+| J8 (G/H) | Revogação antes do lote (o lote espera em (2) e devolve 0) e lote antes da revogação (a revogação espera; nenhum efeito do lote confirmado depois dela) | conforme a matriz 2.2 | idem | 4 |
+| J9 | Timeout e rollback: conclusão/liberação com `lock_timeout` contra lote aberto | `55P03`; a transação de revogação faz rollback e o job fica **inalterado**; depois do commit do lote, a nova tentativa conclui | idem | 2 |
 
 ### F1–F8 (PR 4): fence da run com funções reais
 | # | Cenário | Esperado |
@@ -104,8 +113,10 @@ Cenários A–H da auditoria complementar. Comportamento do PostgreSQL já compr
 | 2 | trocar `clock_timestamp()` por `now()` na recuperação | L5 |
 | 2 | recuperação em uma instrução, sem `FOR UPDATE SKIP LOCKED` | R4, L5 |
 | 2 | remover o backoff da recuperação | B1 |
-| 2 | remover o `SELECT … FOR UPDATE` da conclusão, da falha ou da liberação | J3, J4, J5 |
-| 2 | remover o índice `jobs_ownership_key_uq` (se P11 aprovada) | J6 |
+| 2 | remover o `SELECT … FOR UPDATE` da conclusão, da falha ou da liberação | J3, J4, J5 **na configuração sem a 015** |
+| 2 | remover a migration 015 (ou o índice) | J6a, J6b na configuração com a 015; M015 |
+| 2 | tornar o índice parcial, com expressão ou `DEFERRABLE` | J6a, J6b, M015 |
+| 2 | heartbeat que altere `status` ou `lease_token` | J1 |
 | 2 | aceitar combinação inválida de parâmetros | P1–P3 |
 | 3 | manutenção de volta ao laço do handler | M1 |
 | 3 | parar o heartbeat antes da liberação graceful | G1 |
