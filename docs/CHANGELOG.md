@@ -3,6 +3,18 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Documentação (S0.2: especificação v3.1 de confiabilidade do worker — aprovada, não implementada)
+- `SYSTEM_ARCHITECTURE.md`: estado atual da fila corrigido (handlers registrados, limite de uma réplica) e especificação S0.2: modelo de duas posses (job × run), ordem global de locks S < R < J < U < F < L, protocolo das transações de dados (fence do lote em três instruções: `FOR SHARE` na run, `FOR KEY SHARE` no job, prazo com `clock_timestamp()`), teorema de ausência de efeitos após a perda de posse, SQL de claim/heartbeat/conclusão/recuperação, comportamento quando o vencimento deixa de valer durante a concorrência, limites de duração das transações (`statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout` e prazo total aplicado pelo worker), inventário de gravações protegidas, liberação de órfãs, encerramento graceful e compatibilidade entre versões.
+- Correções em relação à versão anterior da especificação: `FOR KEY SHARE` na run deixava a finalização e a limpeza com `UPDATE` comum passarem com o lote aberto (substituído por `FOR SHARE`); uma checagem de prazo na mesma instrução que espera lock aprova lease vencido (dividida em instruções); a recuperação com `FOR UPDATE SKIP LOCKED` pula linhas com `FOR KEY SHARE` (usado agora para fixar a posse do job durante o lote). Comprovado em experimento descartável (PostgreSQL 16.15), não versionado.
+- `DEPLOYMENT.md`: parâmetros planejados do worker com regras individuais e cruzadas, matriz de validação e comportamento no boot; `SHUTDOWN_GRACE` proposto em 40 s; ordem da migration 014; critério para revisar a recomendação de uma réplica.
+- `BUSINESS_RULES.md`: regras de posse, política de tentativas e backoff (P1, P2), códigos `lease_lost`/`stale`/`shutdown` (P7) e regra de idempotência (P9).
+- `TEST_STRATEGY.md`: princípios dos testes de concorrência, matriz PostgreSQL 14/16 a partir do PR 2, catálogo por PR, F1–F8, testes de mutação e critérios de homologação. `DEVELOPMENT_ROADMAP.md`: PRs 2 a 7 com critérios de aceite e decisões P1–P10. `DATABASE_SCHEMA.md`: migration 014.
+- Nenhum código, migration ou teste alterado.
+
+### Adicionado (S0.2 / PR 1: migration 014, PR #18)
+- Migration 014 (reversível, só schema, sem backfill, sem default, sem FK nova): `jobs.lease_token`, `jobs.lease_expires_at`, `jobs.claimed_at`, índice parcial `jobs_lease_expiry_idx` (`status='running'`), `market_ingestion_runs.job_id` e `job_lease_token`. Nenhum código lê ou grava as colunas ainda.
+- Testes: cadeia de migrations e novo teste da 014 (up/down/up, registros anteriores preservados, índice parcial, ausência de FK, legados com campos nulos); lista exata de colunas de `market_ingestion_runs` no teste do S0 atualizada (217 testes).
+
 ### Adicionado (Radar de Mercado, S0.1: referência temporal dos feeds CSV)
 - Migration 013 (reversível, só colunas, sem backfill/índice): `source_as_of` e `feed_upload_id` em `market_ingestion_runs`; `source_as_of` e `first_source_as_of` em `market_listings`; `regressive` e `prior_reference` em `market_feed_uploads`. `last_seen_at`/`first_seen_at` mantêm a semântica de recebimento; nenhuma regra (elegibilidade, `confidenceOf`, indicadores, oportunidades, alertas, telemetria S0) lê os campos novos. `as_of` continua opcional e nunca é inferido.
 - Vínculo inequívoco upload → execução: a execução é criada e o upload reivindicado na MESMA transação (`claimFeedRun`); o `as_of` vem só do upload; retries criam nova execução para o mesmo upload; upload substituído antes da reivindicação não gera execução.

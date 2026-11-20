@@ -145,8 +145,33 @@ Execuções anteriores ao S0, interrompidas antes de terminar ou cuja gravação
 - **Vínculo upload → execução.** O `as_of` da execução vem **exclusivamente** do registro do upload reivindicado (`runs.feed_upload_id`, `runs.source_as_of`); `uploads.run_id` aponta a tentativa mais recente e cada retry cria uma nova execução para o **mesmo** upload e a mesma referência. Se o upload foi substituído antes da reivindicação, nada é criado.
 - **Serialização por fonte (HTTP 409).** Upload e reivindicação da execução tomam o mesmo bloqueio `SELECT … FOR NO KEY UPDATE` na linha de `market_sources` (exige READ COMMITTED, o padrão), então não há janela entre verificar "sem coleta ativa" e inserir a execução. Com uma execução `running` na fonte, o upload recebe **409** ("Há uma coleta em andamento para esta fonte…") sem gravar nada (nem upload, nem substituição, nem auditoria, nem job). `dryRun` não é bloqueado. O índice parcial `market_runs_one_running_uq` segue como segunda defesa.
 - **Substituição de pendentes** continua pela ordem de **recebimento**, independentemente do `as_of`: um arquivo mais novo, mas com `as_of` mais antigo, substitui o pendente (o `as_of` do substituído fica preservado).
-- **Impacto de execução órfã.** Se o worker morrer com a execução `running`, uploads dessa fonte recebem 409 até que ela seja marcada `failed/stale`. Essa marcação ocorre no início da **próxima reivindicação** e só vale para execuções com mais de 60 min; o upload **não** a limpa. Procedimento: reiniciar o worker e aguardar a coleta seguinte.
+- **Impacto de execução órfã.** Se o worker morrer com a execução `running`, uploads dessa fonte recebem 409 até que ela seja marcada `failed/stale`. Essa marcação ocorre no início da **próxima reivindicação** e só vale para execuções com mais de 60 min; o upload **não** a limpa. Procedimento atual: ver "Execução órfã" em [DEPLOYMENT.md](DEPLOYMENT.md) (reiniciar o worker **não** basta antes de 60 min). Com a S0.2 (aprovada, não implementada), a liberação passará a ocorrer pela perda de posse do job (~3 min), mantendo a regra de 60 min só para execuções sem job.
 - **Lacunas conhecidas (não corrigidas nesta etapa):** (1) fontes de arquivo **não têm agendamento**: cada envio dispara o próprio job (`dedupKey = market.ingest:<fonte>:upload`); se o job do upload anterior ainda estiver ativo, o job do novo é descartado pela deduplicação e o upload fica `ready` sem ser coletado até haver novo envio ou execução manual. Com o 409, a janela ficou restrita ao intervalo entre o fim da execução e o término do job. (2) Janela de finalização: entre a execução terminar com sucesso e `ingestPartnerFeed` marcar o upload como `ingested`, não há execução `running`; um upload novo pode entrar nesse intervalo e marcar o anterior como `superseded`, e o status final volta a `ingested` (efeito apenas de rótulo; F e a marca d'água não são afetados). (3) `confidenceOf` continua usando o recebimento (`last_seen_at`); quando passar a usar a referência da fonte será uma PR independente. (4) `first_seen_at` de CSV continua sendo "primeira ingestão".
+
+### Jobs e worker: posse, tentativas e backoff (S0.2 — APROVADO, NÃO IMPLEMENTADO)
+Regras aprovadas para os PRs 2 a 6 da S0.2. **Hoje vale o comportamento descrito em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker)**; o desenho completo está na seção S0.2 do mesmo documento.
+
+1. **Posse do job** é o `lease_token` gerado a cada reivindicação; **posse da run** é a run `running` com o mesmo token. Uma não substitui a outra.
+2. **Só o dono altera o job:** heartbeat, conclusão, falha e liberação exigem `lease_token` e `status='running'` iguais; sem posse, nada muda e nada é lançado.
+3. **Uma run só sai de `running` sob lock** da sua linha (CAS na finalização; `FOR UPDATE` na liberação). Um lote aberto (`FOR SHARE` na run) faz qualquer finalização, liberação ou limpeza esperar.
+4. **Dados da coleta só são gravados com as duas posses válidas** e com o lease no prazo, verificados dentro da própria transação que grava (inventário em SYSTEM_ARCHITECTURE, seção 7).
+5. **Finalização atômica:** status final da run, upload `ingested`/`failed`, exclusão das linhas brutas e ausências na **mesma transação**. A marca d'água de sucesso só avança por uma run que concluiu por inteiro.
+
+**Tentativas e backoff** (`attempts` continua sendo incrementado no claim; backoff = `min(30 × 2^(attempts−1), 21600)` s, calculado a partir da linha; dead-letter quando `attempts ≥ max_attempts`):
+| Situação | Tentativa | Backoff | Resultado | Decisão |
+|---|---|---|---|---|
+| Falha do handler (exceção) | consumida | sim (como hoje) | `queued` ou `dead` | mantida |
+| Worker morto ou lease expirado (recuperação) | consumida | **sim (novo; hoje é imediato)** | `queued` ou `dead` | P1 |
+| Encerramento graceful (SIGTERM) | **devolvida** (`attempts − 1`) | não | `queued` | P2 |
+| Banco indisponível no claim | não há claim | — | inalterado | — |
+| Banco indisponível durante a execução | consumida (o lease vence e a recuperação conta) | sim | `queued` ou `dead` | P1 |
+| Limite atingido | — | — | `dead` com `finished_at` | mantida |
+
+**Códigos de erro da run:** `lease_lost` (novo, P7) = run liberada porque o dono perdeu a posse; `stale` permanece **somente** para runs sem job (`job_id` nulo) pela regra de 60 min; `shutdown` = run fechada pelo próprio dono no encerramento graceful. A telemetria S0 agrega por `error_code` e passa a mostrar os novos baldes sem mudança de consulta.
+
+**Idempotência (P9):** `market.aggregate`, `market.freshness_snapshot`, `market.alerts`, `credits.monthly_grant`, `jobs.cleanup` e `market.sync_schedules` não recebem fence de recurso porque já são idempotentes (UPSERT, `ON CONFLICT`, chave de idempotência). **Todo handler novo com efeito não idempotente precisa de fence no próprio recurso**; o fence na linha do job não basta.
+
+**Réplicas:** a regra operacional continua **uma única réplica do worker** até os PRs 2 a 6 estarem integrados e a homologação com 2+ réplicas ser executada com autorização.
 
 ### Radar de Mercado (feeds de parceiros)
 - A camada é aberta a qualquer parceiro: o que muda entre parceiros é só o mapeamento de colunas, cadastrado no admin. Todos passam pela mesma trava de termos, normalização, deduplicação e regras de confiabilidade das demais fontes.

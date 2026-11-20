@@ -4,7 +4,7 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 137 testes em 16 arquivos | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 217 testes em 20 arquivos (`main` em `8875c8d`) | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
@@ -32,6 +32,78 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.
 - Não testado em aparelhos físicos nem em Safari/Firefox (apenas Chromium).
 - CI (`.github/workflows/ci.yml`) roda typecheck, testes, build, audit e o smoke de responsividade (job `responsive`, com Playwright e banco efêmero).
+
+## S0.2: confiabilidade do worker
+Plano aprovado; **nenhum destes testes existe ainda** (exceto os de schema da migration 014, integrados no PR #18). Desenho em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada).
+
+### Princípios
+- **PostgreSQL real** em todos os testes de concorrência, lease e fencing; teste unitário isolado não substitui cenário no banco.
+- **Sessões independentes** seguram locks; a espera é **comprovada** em `pg_stat_activity` (`wait_event_type = 'Lock'`), como no S0.1. `sleep` nunca é mecanismo de sincronização.
+- **Funções reais de produção.** Para pausar uma transação de produção no meio (lote, finalização), o teste instala um gatilho só de teste que executa `pg_advisory_xact_lock(k)` sobre a tabela escrita, com o advisory lock segurado pela sessão do teste; a transação de produção para ali **já segurando os seus locks**, o teste exercita o concorrente e depois solta o advisory lock. Nenhum gancho de teste no código de produção.
+- **Tempo:** prazos são envelhecidos por SQL (`UPDATE jobs SET lease_expires_at = clock_timestamp() - interval …`) e TTL/heartbeat são injetáveis; nada espera minutos reais.
+- **Falha transitória do banco:** *wrapper* do `Queryable` que falha N vezes e `pg_terminate_backend` na conexão do heartbeat.
+- **Evidência prévia:** o experimento descartável E1–E9 (PostgreSQL 16.15, fora do repositório) comprovou o comportamento de lock do PostgreSQL; os testes abaixo são a evidência **versionada** do código.
+
+### Matriz de PostgreSQL (desde o PR 2)
+O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16**; os checks passam a se chamar `verify (14)` e `verify (16)`. `responsive` continua em 16 e depende de ambos. **Critério de aceite de cada PR: os três checks verdes.** Uma varredura estática do SQL não encontrou recursos exclusivos do 15+, mas a compatibilidade com o 14 só fica provada quando o CI rodar.
+
+### Catálogo por PR
+| PR | IDs | Cenários |
+|---|---|---|
+| 2 | L1–L5 | claim gera token novo e lease; heartbeat renova só com token válido; heartbeat após recuperação = 0 linhas; conclusão, falha e liberação tardias = 0 linhas com a linha inalterada; recuperação em duas instruções com `clock_timestamp()` após esperar lock |
+| 2 | R1–R5 | grace respeitado; job legado sem lease (caso de `tests/jobs.test.ts:68`) recuperado pela regra de 15 min; heartbeat confirmado antes do lock da recuperação **não** é recuperado (cadeia de versões); recuperação pula linha com `FOR KEY SHARE`; 3 réplicas recuperando produzem conjuntos disjuntos |
+| 2 | B1–B3 | backoff na recuperação (P1); dead-letter preservado; `attempts` preservado |
+| 2 | T1–T2 | heartbeat com falha transitória retoma; auto-fence dispara antes do prazo do banco e aborta `ctx.signal` |
+| 2 | P1–P3 | validação de parâmetros: defaults válidos; cada regra individual e cruzada nos limites; cada linha da matriz de DEPLOYMENT.md; boot com combinação inválida sai com código 1 sem reivindicar job (processo filho) |
+| 2 | W1 | `withTransaction`: `ROLLBACK` falho descarta a conexão e preserva o erro original |
+| 3 | M1–M3 | manutenção continua com job longo em execução; schedules atômicos (queda entre etapas não perde janela; 3 réplicas enfileiram uma vez); erro num passo não interrompe os demais |
+| 3 | G1–G3 | SIGTERM: para de reivindicar, aborta, mantém heartbeat até a última escrita, libera com `attempts − 1`; banco indisponível no encerramento → saída 1 e outra réplica recupera; claim em voo durante a drenagem é liberado |
+| 3 | H1 | health `/live` e `/ready` nos estados normal, drenando e banco indisponível |
+| 4 | F1–F8 | fence da run (tabela abaixo) |
+| 4 | D1–D2 | deadlock entre fontes (`assignGroup`) com retry: dados e contadores exatos; nenhum deadlock nos pares da matriz de concorrência |
+| 4 | X1–X5 | TX3 atômica com falha injetada no meio; zumbi não finaliza run (marca d'água inalterada); zumbi não marca nem apaga upload; métricas sem posse não são gravadas; retry por limite da fonte só com CAS da run |
+| 4 | O1–O3 | órfã liberada por perda de posse sem esperar 60 min; run legada (`job_id` nulo) mantém 60 min e `stale`; TX1 com `lock_timeout` → 409 e retry |
+| 4 | Q1–Q3 | prazo total estourado → rollback e locks liberados; `idle_in_transaction` encerra a sessão e libera locks; `statement_timeout` → rollback |
+| 4 | K1 | teorema de posse: após recuperação e novo claim, nenhuma escrita do worker antigo é confirmada (lote, finalização, upload, métricas, job) |
+| 5 | U1–U2 | `dedupKey` por upload; nenhum upload `ready` fica sem job |
+| 6 | V1 | logs estruturados e `/admin/jobs/health` nos caminhos feliz e de fencing |
+| todos | REG | suíte S0/S0.1 completa sem regressão e fixture dourada idêntica |
+
+### F1–F8 (PR 4): fence da run com funções reais
+| # | Cenário | Esperado |
+|---|---|---|
+| F1 | Lote real pausado (gatilho de teste) segurando o fence; finalização real tenta o CAS | finalização **aguarda** (comprovado em `pg_stat_activity`); após o COMMIT do lote, conclui e vê o efeito |
+| F2 | Como F1, com ROLLBACK do lote | finalização conclui; nenhum efeito do lote |
+| F3 | Liberação de órfã (`FOR UPDATE`) e limpeza legada (`UPDATE` comum) contra o lote | ambas aguardam; `SKIP LOCKED` pula; `lock_timeout` → `55P03` |
+| F4 | Liberação primeiro, lote depois | lote aguarda, o fence retorna 0 linhas, `LeaseLostError`, nada gravado |
+| F5 | Lease vencido enquanto o lote esperava lock | lote rejeitado pela instrução (3) |
+| F6 | Heartbeat durante o lote | não bloqueia |
+| F7 | Regressão: o lote nunca executa `UPDATE` na própria run | verificado por instrumentação das instruções da transação |
+| F8 | Recuperação durante o lote | pula a linha do job enquanto o lote está aberto; recupera depois |
+
+### Testes de mutação (cada um deve ser detectado)
+| PR | Mutação | Detectada por |
+|---|---|---|
+| 2 | remover `lease_token` do CAS de conclusão/falha | L4 |
+| 2 | trocar `clock_timestamp()` por `now()` na recuperação | L5 |
+| 2 | recuperação em uma instrução, sem `FOR UPDATE SKIP LOCKED` | R4, L5 |
+| 2 | remover o backoff da recuperação | B1 |
+| 2 | aceitar combinação inválida de parâmetros | P1–P3 |
+| 3 | manutenção de volta ao laço do handler | M1 |
+| 3 | parar o heartbeat antes da liberação graceful | G1 |
+| 4 | `FOR SHARE` → `FOR KEY SHARE` na run | F1, F3 |
+| 4 | unir as instruções (1)–(3) do fence | F5 |
+| 4 | remover a instrução (2) (`FOR KEY SHARE` no job) | F8, K1 |
+| 4 | remover `AND status='running'` do CAS da run | X2 |
+| 4 | inverter R → U na TX3 | D2 |
+| 4 | remover a checagem do prazo total da transação | Q1 |
+| 5 | voltar o `dedupKey` único por fonte | U2 |
+
+### Critérios para revisar a recomendação de uma réplica
+1. Todos os testes acima verdes nos três checks (PostgreSQL 14 e 16), com as mutações detectadas.
+2. PRs 2 a 6 integrados.
+3. Homologação com 2+ réplicas **executada com autorização**: duração real das coletas registrada, morte de worker durante coleta recuperada sem dado duplicado nem perdido, SIGTERM durante coleta liberado com a tentativa devolvida, ausência de `40P01` não tratado nos logs.
+4. Evidências registradas no repositório. Até lá, **uma réplica**.
 
 ## Próximos passos recomendados
 1. Pipeline de CI: `typecheck` → `npm test` → `build` → smoke com banco efêmero.

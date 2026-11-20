@@ -6,7 +6,7 @@ Convenções: PK `uuid` (`gen_random_uuid()`), `timestamptz` em UTC, valores mon
 
 ## Migrations
 
-Versionadas por nome de arquivo em `db/migrations/*.sql`, aplicadas em ordem dentro de uma transação cada e registradas em `schema_migrations(name, applied_at)`. Comando: `npm run migrate`. Atualmente há **uma** migration: `001_init.sql`. Nunca edite uma migration já aplicada — crie `002_*.sql`.
+Versionadas por nome de arquivo em `db/migrations/*.sql`, aplicadas em ordem dentro de uma transação cada e registradas em `schema_migrations(name, applied_at)`. Comando: `npm run migrate`. Atualmente há **14** migrations (`001_init.sql` a `014_job_leases.sql`; de 005 em diante com `.down.sql`). Nunca edite uma migration já aplicada — crie a próxima numeração.
 
 ## Mapa de relações (resumo)
 
@@ -43,10 +43,10 @@ erDiagram
 | Tabela | Campos-chave | Observações |
 |---|---|---|
 | `users` | `email`, `password_hash`, `name`, `phone`, `avatar_url`, `city`, `state`, `is_platform_admin`, `status` (`active`/`blocked`), `lgpd_consent_at`, `deleted_at` | Índice único em `lower(email)`. Exclusão é **anonimização** (`deleted_at`) |
-| `jobs` | `type`, `payload`, `status` (`queued`,`running`,`succeeded`,`failed`,`dead`), `run_at`, `attempts`/`max_attempts`, `locked_at/by`, `dedup_key`, `last_error` | Índice único parcial em `dedup_key` para jobs ativos |
+| `jobs` | `type`, `payload`, `status` (`queued`,`running`,`succeeded`,`failed`,`dead`), `run_at`, `attempts`/`max_attempts`, `locked_at/by`, `dedup_key`, `last_error`; 014: `lease_token`, `lease_expires_at`, `claimed_at` (ainda não usados) | Índice único parcial em `dedup_key` para jobs ativos; 014: `jobs_lease_expiry_idx` parcial (`status='running'`) |
 | `job_schedules` | `name`, `type`, `interval_seconds`, `enabled`, `last_enqueued_at` | Agendamentos recorrentes |
 | `market_sources` | `code`, `kind` (`internal`/`api_provider`/`partner_feed`), `terms_status`, `terms_reference`, `terms_approved_by/at`, `allowed_uses` (jsonb: store/display/aggregate/redistribute), `enabled`, `ingest_interval_seconds`, `missed_runs_threshold` | Trava jurídica da coleta. A linha `tratofeito` (fonte interna) é criada pela migration 006; as demais nascem `unverified` e desabilitadas |
-| `market_ingestion_runs` | `source_id`, `status`, `complete`, contagens, `error_code` | Índice único parcial: no máximo uma coleta `running` por fonte |
+| `market_ingestion_runs` | `source_id`, `status`, `complete`, contagens, `error_code`; 013: `source_as_of`, `feed_upload_id`; 014: `job_id`, `job_lease_token` (ainda não usados) | Índice único parcial: no máximo uma coleta `running` por fonte |
 | `market_listings` | único `(source_id, external_id)`; chaves normalizadas, atributos, região, `price_cents`, `observed_status` (`observed`/`not_seen`), `missed_runs`, `fingerprint`, `duplicate_group_id`, `ref_vehicle_id` | Sem dado de vendedor, contato, loja nem fotos de terceiros |
 | `market_listing_changes` | `type` (`first_seen`/`price`/`availability`/`attributes`), `old_value`, `new_value` | **Append-only** (trigger recusa UPDATE) |
 | `vehicle_catalog`, `catalog_aliases` | marca/modelo canônicos; apelidos → chave canônica | Catálogo se forma dos dados observados; apelidos começam vazios (preencher com dados reais, por SQL por enquanto) |
@@ -118,6 +118,7 @@ Migration 003 também adiciona `plans.stripe_price_id` (único), `subscriptions.
 - `leads_store_stage_idx (store_id, stage)`; **`leads_open_per_buyer_vehicle_uq`** (único parcial) impede lead aberto duplicado por loja+comprador+veículo.
 - **`conversations_uq`** impede duplicar conversa por loja+comprador+veículo.
 - `subscriptions_one_live_per_store` (único parcial `status <> 'canceled'`).
+- Fila: `jobs_dedup_active_uq` (único parcial, `dedup_key` de jobs `queued`/`running`); `jobs_lease_expiry_idx` (014, parcial em `status='running'`, para a recuperação por lease vencido); `market_runs_one_running_uq` (único parcial: uma execução `running` por fonte).
 - Históricos: `interest_events_user_idx`, `lead_activities_lead_idx`, `messages_conversation_idx`, `notifications_user_idx`, `audit_events_created_idx`, `payments_store_idx`, `vehicle_events_vehicle_idx`, `vehicle_photos_vehicle_idx`.
 
 ## Integridade e exclusão
@@ -125,6 +126,7 @@ Migration 003 também adiciona `plans.stripe_price_id` (único), `subscriptions.
 - `ON DELETE CASCADE` na árvore da loja/veículo; `ON DELETE SET NULL` em referências históricas (leads, conversas, auditoria) para preservar histórico.
 - Telemetria do Radar (012): `market_run_metrics` e `market_freshness_snapshots` usam `ON DELETE CASCADE` porque descrevem a execução/fonte. Verificado: uma fonte COM histórico não pode ser apagada (o cascade até as execuções faz `market_listing_changes.run_id` virar NULL, um UPDATE recusado pelo gatilho append-only) e nenhum código apaga fontes, execuções ou anúncios; o cascade só age em fonte que nunca coletou, sem evidência a perder.
 - Referência temporal dos feeds (013, S0.1; só colunas anuláveis ou com default constante, sem backfill nem índice): `market_ingestion_runs.source_as_of date` (referência declarada pelo upload que originou a execução) e `feed_upload_id uuid → market_feed_uploads ON DELETE SET NULL` (vínculo por execução, inclusive retries); `market_listings.source_as_of date` (maior referência vista, monotônica) e `first_source_as_of date` (primeira referência conhecida, imutável); `market_feed_uploads.regressive boolean NOT NULL DEFAULT false` e `prior_reference date` (marca d'água de sucesso vigente na reivindicação). FK circular com `market_feed_uploads.run_id → runs` (também `SET NULL`): excluir um upload preserva as execuções; excluir uma execução zera `run_id`. Sem índice na FK nova: excluir um upload varre `market_ingestion_runs` (tabela pequena). `NULL` = a fonte não declarou referência; nunca é inferida de `now()`/`ingested_at`/`last_seen_at`. `down.sql` remove as seis colunas.
+- Posse de jobs (014, S0.2 / PR 1; aditiva, sem backfill, sem default, sem FK nova): `jobs.lease_token uuid` (identidade de cada reivindicação), `jobs.lease_expires_at timestamptz` (fim do lease vigente), `jobs.claimed_at timestamptz` (início da reivindicação; duração = `finished_at − claimed_at`), índice parcial `jobs_lease_expiry_idx (lease_expires_at) WHERE status='running'`; `market_ingestion_runs.job_id uuid` e `job_lease_token uuid` (job e token que criaram a execução). **Sem FK** em `job_id` porque `jobs` é limpa após 14 dias e o histórico da execução não pode depender dela. `NULL` = registro anterior à 014 ou execução fora de job; a S0.2 trata esses registros pelas regras legadas (15 min por `locked_at` para jobs, 60 min por `started_at` para runs). **Nenhum código lê ou grava estas colunas até o PR 2 da S0.2**; uso planejado em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada). `down.sql` remove as cinco colunas e o índice.
 - Usuários não são apagados fisicamente: `deleted_at` + anonimização de nome/e-mail/telefone, e leads do titular perdem identificação (ver [BUSINESS_RULES.md](BUSINESS_RULES.md), regra 12).
 
 ## Lacunas conhecidas

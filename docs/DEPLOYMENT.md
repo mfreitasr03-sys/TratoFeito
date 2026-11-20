@@ -30,6 +30,7 @@ Remova `PLATFORM_ADMIN_*` do ambiente depois de criar o admin.
 2. **Se as migrations 012 e 013 estiverem pendentes, aplique-as ANTES de publicar API e worker com o código S0.1.** O código S0.1 lê e grava as colunas da 013 em **toda** coleta (de qualquer tipo de fonte) e em todo upload de arquivo; publicado antes da migration, ele faz as coletas e os uploads falharem. Aplicar a migration enquanto o código anterior ainda roda não quebra nada (as colunas são anuláveis ou têm padrão constante).
 3. **Execute `npm run migrate` a partir de um único processo**, nunca em paralelo nem a partir de várias réplicas ao subir: o comando não possui trava contra execução simultânea.
 4. Só depois publique a API e o worker e confirme `GET /api/health`.
+5. **Migration 014 (S0.2 / PR 1):** aditiva (cinco colunas anuláveis e um índice parcial em `jobs`), **sem uso pelo código atual**; pode ser aplicada a qualquer momento, mas **obrigatoriamente antes** de publicar o worker dos PRs 2+ da S0.2, que gravam essas colunas em todo claim. Aplicá-la com o código atual rodando não muda comportamento.
 
 ## Worker (jobs em segundo plano)
 Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api` (usa `dist/worker.js`; mesmas variáveis de ambiente da API). Sem ele, nada é coletado, nenhum retrato diário do Radar é gravado, nenhum alerta é avaliado (job `market.alerts`, a cada 6 h), nenhuma concessão de créditos é feita (job `credits.monthly_grant`, a cada 6 h) (as variações de preço dependem dele; levam ~7 dias de histórico para aparecer) e nada é limpo: roda a limpeza de jobs antigos e a coleta da **fonte interna** do Radar de Mercado (outras fontes só coletam após aprovação de termos no admin). Encerra de forma limpa em SIGTERM (aguarda o job em curso por até 20 s; depois disso o processo sai e o job fica `running` até ser recuperado).
@@ -38,6 +39,56 @@ Além da API, rode **um processo `worker`**: `npm run worker -w @tratofeito/api`
 - Um job reivindicado recebe `locked_at`/`locked_by` uma única vez e **não há renovação** durante a execução. Passados **15 minutos** (timeout de visibilidade), `recoverStale` o devolve à fila considerando apenas o tempo (não a identidade do worker) e conta uma tentativa.
 - O laço de um worker é serial e a recuperação roda nesse mesmo laço, então **uma única réplica não recupera o próprio job em execução**. Com **2 ou mais réplicas**, outra réplica pode reivindicar o job enquanto o primeiro handler ainda executa, e o handler antigo ainda consegue marcar o job como concluído (a conclusão não verifica quem o detém).
 - Para `market.ingest`, o bloqueio da fonte e o índice de execução ativa evitam coleta duplicada, mas **a segunda execução falha (409) e consome uma das 5 tentativas**; não há deduplicação do job. Os demais handlers atuais usam UPSERT, `ON CONFLICT` ou chave de idempotência. Isto é um risco **documentado e não corrigido**.
+- **Quando revisar:** só depois de integrados os PRs 2 a 6 da S0.2 (lease, heartbeat, fencing, manutenção independente, encerramento graceful) **e** de executada, com autorização, a homologação com 2+ réplicas descrita em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). O desenho está em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada).
+
+### Parâmetros do worker (S0.2 — planejados; nenhum é lido pelo código atual)
+Defaults **iniciais e configuráveis**, derivados das relações abaixo; **não foram validados por medição de produção**. Serão lidos **só pelo worker** (a API não os usa) a partir do PR indicado.
+
+| Variável | Default | Regra individual | PR |
+|---|---|---|---|
+| `JOB_LEASE_SECONDS` (TTL) | 120 | 30 ≤ TTL ≤ 3600 | 2 |
+| `JOB_HEARTBEAT_SECONDS` (HB) | 30 | 5 ≤ HB ≤ TTL/3 | 2 |
+| `JOB_HEARTBEAT_QUERY_TIMEOUT_MS` | 10000 | `JOB_HEARTBEAT_LOCK_TIMEOUT_MS` < valor < HB × 1000 | 2 |
+| `JOB_HEARTBEAT_LOCK_TIMEOUT_MS` | 2000 | 100 ≤ valor < timeout da consulta do heartbeat | 2 |
+| `JOB_SELF_FENCE_SECONDS` (SF) | 100 | 2 × HB + timeout da consulta do heartbeat (s) ≤ SF ≤ TTL − 10 | 2 |
+| `JOB_RECOVERY_GRACE_SECONDS` (G) | 30 | HB ≤ G ≤ TTL | 2 |
+| `WORKER_LOCK_TIMEOUT_MS` | 5000 | 100 ≤ valor < `WORKER_STATEMENT_TIMEOUT_MS` | 2 |
+| `WORKER_STATEMENT_TIMEOUT_MS` (ST) | 30000 | `WORKER_LOCK_TIMEOUT_MS` < ST ≤ `BATCH_TX_MAX_SECONDS` × 1000 | 2 |
+| `WORKER_IDLE_IN_TX_TIMEOUT_MS` (IT) | 30000 | IT ≥ 5000 | 2 |
+| `WORKER_CLIENT_CONNECTION_CHECK_MS` | 5000 | 0 (desligado) ou ≥ 1000 (`client_connection_check_interval`, PostgreSQL 14+) | 2 |
+| `JOB_MAINTENANCE_INTERVAL_SECONDS` | 30 | 5 ≤ valor ≤ TTL/2 | 3 |
+| `JOB_MAINTENANCE_JITTER_SECONDS` | 5 | 0 ≤ valor ≤ intervalo/2 | 3 |
+| `SHUTDOWN_GRACE_SECONDS` | 40 | ≥ ST/1000 + 5 | 3 |
+| `WORKER_HEALTH_PORT` | vazio (desligado) | vazio ou 1–65535 | 3 |
+| `BATCH_TX_MAX_SECONDS` (B) | 45 | B ≥ ST/1000 | 4 |
+| `JOB_SLOW_SECONDS` | vazio (sem alerta) | JSON `{ "<tipo>": segundos > 0 }`; **sem valor padrão**: o operador define após medir as durações reais | 6 |
+
+**Regras cruzadas (todas obrigatórias):**
+- **C1** `ST + IT < TTL + G` → a transação de um worker morto ou congelado termina antes de o job ficar recuperável (60 < 150).
+- **C2** `B + ST < TTL + G` → mesmo um lote no limite libera a linha do job antes de ela ficar recuperável (75 < 150).
+- **C3** `SF + ST ≤ TTL + G` → após o auto-fence, a última instrução do worker antigo termina antes de outro poder assumir (130 ≤ 150).
+
+**Por que os defaults:** HB 30 ≤ 40 (TTL/3) dá 3 batimentos por TTL; SF 100 ≥ 70 permite duas novas tentativas após um batimento falho e fica 20 s abaixo do TTL; G 30 = HB dá ao dono um batimento após o banco voltar; ST 30 ≤ B 45; `SHUTDOWN_GRACE` passa de 20 s (hoje) para **40 s** porque a interrupção é cooperativa na fronteira de instrução e a instrução corrente pode levar até 30 s.
+
+**Matriz de validação (exemplos que viram testes):**
+| Combinação | Resultado | Regra |
+|---|---|---|
+| Todos os defaults | válida | — |
+| TTL 300, HB 60, SF 250, G 60, demais default | válida | todas |
+| TTL 120, HB 50 | **inválida** | HB ≤ TTL/3 |
+| TTL 120, SF 115 | **inválida** | SF ≤ TTL − 10 |
+| HB 30, SF 60 | **inválida** | SF ≥ 2 × HB + 10 |
+| HB 30, G 10 | **inválida** | G ≥ HB |
+| `WORKER_LOCK_TIMEOUT_MS` 30000 = ST 30000 | **inválida** | lock < statement |
+| ST 60000, B 45 | **inválida** | ST ≤ B |
+| B 200, TTL 120, G 30 | **inválida** | C2 |
+| ST 90000, IT 90000, B 120, TTL 120, G 30 | **inválida** | C1, C2, C3 |
+| `SHUTDOWN_GRACE` 30 com ST 30000 | **inválida** | ≥ ST + 5 s |
+| IT 1000 | **inválida** | IT ≥ 5000 |
+
+**Comportamento no boot:** o worker valida todas as regras **antes** de conectar à fila. Qualquer violação: log `worker.config_invalid` listando **todas** as regras violadas e saída com código 1, sem reivindicar nenhum job e **sem corrigir valores automaticamente**. Variável ausente usa o default; valor não numérico é violação.
+
+**Plataforma:** o prazo entre SIGTERM e SIGKILL do orquestrador deve ser ≥ `SHUTDOWN_GRACE_SECONDS` + 5 s (45 s com os defaults). Health do worker (`/live`, `/ready`) só existirá no PR 3, opt-in por `WORKER_HEALTH_PORT`; o contrato será documentado em API_DOCUMENTATION.md nesse PR.
 
 ### Reverter
 - **Nunca execute `migrate:down` enquanto API ou worker com código que depende das colunas (S0.1) estiverem ativos:** sem as colunas, toda coleta e todo upload de arquivo falham.
@@ -66,5 +117,5 @@ Servir `apps/web/dist` como estático (fallback para `index.html`, é SPA) e enc
 5. **Segurança**: a confirmação de e-mail existe, mas só bloqueia com `REQUIRE_VERIFIED_EMAIL=true` (decida antes do lançamento; contas pré-existentes ficam não verificadas); tokens em `localStorage`; dependências sem advisories no momento (`npm audit` limpo).
 6. **LGPD**: publicar Termos/Política, definir retenção de `interest_events` e `audit_events`.
 7. Executar `scripts/responsive-smoke.cjs` e `npm test` contra a homologação.
-8. **Migrations 012 e 013** aplicadas antes do código S0.1 (conferir `schema_migrations`), por um único processo.
-9. **Worker:** uma única réplica enquanto não houver heartbeat/lease; monitorar jobs `dead` e execuções `running` com mais de 60 min.
+8. **Migrations 012 e 013** aplicadas antes do código S0.1 (conferir `schema_migrations`), por um único processo. **014** aplicada antes do worker da S0.2 (PRs 2+).
+9. **Worker:** uma única réplica enquanto não houver heartbeat/lease **e** até a homologação com 2+ réplicas da S0.2 ser executada; monitorar jobs `dead` e execuções `running` com mais de 60 min.

@@ -26,6 +26,36 @@ Planos configuráveis, assinatura, limites, painel admin, moderação, denúncia
 ## Radar de Mercado 🟡 (em andamento)
 Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 camada de dados (fontes com trava de termos, catálogo, coleta interna, histórico) · ✅ PR 2 indicadores e telas (Visão geral, Comparativo, Regiões) · ✅ PR 3 créditos (infraestrutura e política configurável; modo ilimitado para validação, sem preços definidos) · ✅ PR 4 oportunidades e alertas · ✅ PR 5 análise aprofundada e exportação CSV · ✅ PR A suporte a fontes de amostragem (cobertura full/sample) · ✅ PR 6 feeds de parceiros (camada genérica: qualquer parceiro, upload de CSV no admin) · 🔜 PR 7 GeckoAPI (só após aval jurídico) · ✅ PR 8 radar de estoque (cruza o estoque do lojista com os indicadores). Fonte única hoje: anúncios do próprio Trato Feito (amostra pequena até haver mais fontes autorizadas).
 
+## Radar de Mercado — confiabilidade operacional 🟡
+- ✅ **S0** telemetria de frescor e qualidade da coleta (PR #15).
+- ✅ **S0.1** referência temporal dos feeds CSV (PR #16).
+- ✅ Documentação operacional do worker (PR #17).
+- 🟡 **S0.2 confiabilidade do worker** (lease, heartbeat, fencing). Especificação v3.1 aprovada em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v31-aprovada-não-implementada); testes em [TEST_STRATEGY.md](TEST_STRATEGY.md#s02-confiabilidade-do-worker). Cada PR depende de autorização expressa; nenhum é integrado sem os três checks verdes (`verify (14)`, `verify (16)`, `responsive`).
+
+| PR | Escopo | Critérios objetivos de aceite | Estado |
+|---|---|---|---|
+| 1 | Migration 014 (colunas de lease e vínculo run→job) | up/down/up; registros anteriores preservados; índice parcial; suíte completa | ✅ #18 |
+| 2 | `jobs.ts`: token por claim, heartbeat em conexão dedicada, CAS de conclusão/falha/liberação, recuperação em duas instruções com `clock_timestamp()`, backoff na recuperação (P1), `ctx.signal`, auto-fence; configuração validada no boot (P5); timeouts de sessão do worker (P8); `withTransaction` seguro; **matriz de CI PostgreSQL 14/16** | L1–L5, R1–R5, B1–B3, T1–T2, P1–P3, W1 verdes; mutações do PR 2 detectadas; nenhuma decisão de lease com `now()` (inspeção); suíte anterior sem regressão | 🔜 |
+| 3 | Manutenção em laço próprio, schedules atômicos, SIGTERM graceful com devolução da tentativa (P2), health do worker opt-in (P6) e seu contrato em API_DOCUMENTATION.md | M1–M3, G1–G3, H1 verdes; mutações do PR 3 detectadas | 🔜 |
+| 4 | Fence da run (`FOR SHARE` + `FOR KEY SHARE` no job + prazo), vínculo run→job, CAS da run, TX3 atômica (P3), liberação de órfãs por posse com `lease_lost` (P7), retry de `40P01`/`40001` (P4), prazo total da transação, métricas com posse | F1–F8, D1–D2, X1–X5, O1–O3, Q1–Q3, K1 verdes; mutações do PR 4 detectadas; semântica temporal S0.1 e fixture dourada sem diff | 🔜 |
+| 5 | `dedupKey` por upload | U1–U2 verdes | 🔜 |
+| 6 | Observabilidade (logs estruturados, `/admin/jobs/health`, `JOB_SLOW_SECONDS` sem default) | V1 verde | 🔜 |
+| 7 | Documentação final e homologação com 2+ réplicas | critérios de [TEST_STRATEGY.md](TEST_STRATEGY.md#critérios-para-revisar-a-recomendação-de-uma-réplica) cumpridos com autorização | 🔜 |
+
+**Decisões fechadas (S0.2):**
+| # | Decisão | Compatibilidade / risco residual |
+|---|---|---|
+| P1 | Recuperação aplica o mesmo backoff da falha, calculado a partir da linha | 1º retry até 30 s mais lento |
+| P2 | Encerramento graceful devolve a tentativa (`attempts − 1`), sem backoff | se a liberação falhar, a tentativa é consumida pela recuperação |
+| P3 | Run, upload, linhas brutas e ausências na mesma transação | TX3 mais longa (até 50 mil linhas a apagar): medir em homologação |
+| P4 | Retry de TX2/TX3 em `40P01`/`40001` (até 3, com jitter, contadores restaurados); ordenar ids em `assignGroup` é complemento | incidência real do deadlock entre fontes desconhecida |
+| P5 | Parâmetros configuráveis com defaults iniciais e validação no boot (matriz em DEPLOYMENT.md) | defaults não medidos em produção |
+| P6 | Health HTTP opt-in (`WORKER_HEALTH_PORT`) | formato a confirmar quando houver provedor |
+| P7 | `lease_lost` novo; `stale` só para runs sem job; `shutdown` no encerramento | relatórios que listem códigos precisam conhecê-los |
+| P8 | `idle_in_transaction_session_timeout` só nas sessões do worker | — |
+| P9 | Handlers idempotentes sem fence de recurso; handler novo não idempotente exige fence | depende de revisão em cada handler novo |
+| P10 | PostgreSQL ≥ 14 mantido; sem `transaction_timeout` (17+) como requisito | 14 só comprovado quando o CI do PR 2 rodar |
+
 ## Fase 6 — QA e produção 🟡
 - ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.
 - ✅ Smoke de responsividade (30 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.
