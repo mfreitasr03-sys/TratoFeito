@@ -42,7 +42,7 @@ Plano aprovado; **nenhum destes testes existe ainda** (exceto os de schema da mi
 - **Funções reais de produção.** Para pausar uma transação de produção no meio (lote, finalização), o teste instala um gatilho só de teste que executa `pg_advisory_xact_lock(k)` sobre a tabela escrita, com o advisory lock segurado pela sessão do teste; a transação de produção para ali **já segurando os seus locks**, o teste exercita o concorrente e depois solta o advisory lock. Nenhum gancho de teste no código de produção.
 - **Tempo:** prazos são envelhecidos por SQL (`UPDATE jobs SET lease_expires_at = clock_timestamp() - interval …`) e TTL/heartbeat são injetáveis; nada espera minutos reais.
 - **Falha transitória do banco:** *wrapper* do `Queryable` que falha N vezes e `pg_terminate_backend` na conexão do heartbeat.
-- **Evidência prévia:** o experimento descartável E1–E9 (PostgreSQL 16.15, fora do repositório) comprovou o comportamento de lock do PostgreSQL; os testes abaixo são a evidência **versionada** do código.
+- **Evidência prévia:** os experimentos descartáveis E1–E9 (20/20) e o experimento 2 de revogação da posse do job (32/32), ambos em PostgreSQL 16.15 e fora do repositório, comprovaram o comportamento de lock do PostgreSQL; os testes abaixo são a evidência **versionada** do código.
 
 ### Matriz de PostgreSQL (desde o PR 2)
 O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16**; os checks passam a se chamar `verify (14)` e `verify (16)`. `responsive` continua em 16 e depende de ambos. **Critério de aceite de cada PR: os três checks verdes.** Uma varredura estática do SQL não encontrou recursos exclusivos do 15+, mas a compatibilidade com o 14 só fica provada quando o CI rodar.
@@ -56,6 +56,8 @@ O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16
 | 2 | T1–T2 | heartbeat com falha transitória retoma; auto-fence dispara antes do prazo do banco e aborta `ctx.signal` |
 | 2 | P1–P3 | validação de parâmetros: defaults válidos; cada regra individual e cruzada nos limites; cada linha da matriz de DEPLOYMENT.md; boot com combinação inválida sai com código 1 sem reivindicar job (processo filho) |
 | 2 | W1 | `withTransaction`: `ROLLBACK` falho descarta a conexão e preserva o erro original |
+| 2 | J1, J2, J7 | revogação × transação com `FOR KEY SHARE` em `jobs`: heartbeat livre, recuperação pula, claim não reivindica (tabela J abaixo) |
+| 4 | J3–J6, J8 | revogação × lote real aberto (tabela J abaixo) |
 | 3 | M1–M3 | manutenção continua com job longo em execução; schedules atômicos (queda entre etapas não perde janela; 3 réplicas enfileiram uma vez); erro num passo não interrompe os demais |
 | 3 | G1–G3 | SIGTERM: para de reivindicar, aborta, mantém heartbeat até a última escrita, libera com `attempts − 1`; banco indisponível no encerramento → saída 1 e outra réplica recupera; claim em voo durante a drenagem é liberado |
 | 3 | H1 | health `/live` e `/ready` nos estados normal, drenando e banco indisponível |
@@ -68,6 +70,20 @@ O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16
 | 5 | U1–U2 | `dedupKey` por upload; nenhum upload `ready` fica sem job |
 | 6 | V1 | logs estruturados e `/admin/jobs/health` nos caminhos feliz e de fencing |
 | todos | REG | suíte S0/S0.1 completa sem regressão e fixture dourada idêntica |
+
+### J1–J8: revogação da posse do job com lote aberto
+Cenários A–H da auditoria complementar. Comportamento do PostgreSQL já comprovado no experimento 2 (descartável); estes testes comprovarão o **código**. J1, J2 e J7 no PR 2 (operações da fila contra uma transação de teste que segura `FOR KEY SHARE`); J3–J6 e J8 no PR 4 com o lote real pausado pelo gatilho de teste.
+
+| # | Cenário | Esperado |
+|---|---|---|
+| J1 (A) | Lote aberto + heartbeat | heartbeat não espera e renova |
+| J2 (B) | Lote aberto + recuperação | recuperação pula a linha; após o commit do lote, recupera |
+| J3 (C) | Lote aberto + conclusão | conclusão **espera** (comprovado em `pg_stat_activity`); só confirma depois do commit do lote; o próximo lote do antigo falha em (2) |
+| J4 (C′) | Lote aberto + falha do job | idem, com `attempts`/backoff corretos |
+| J5 (D) | Lote aberto + liberação graceful | idem, com `attempts − 1` |
+| J6 (E) | Lote aberto + `UPDATE jobs SET status=…` sem `FOR UPDATE` | com a 015: espera o lote; **sem a 015, o teste documenta a revogação insegura** (caracterização) |
+| J7 (F) | Lote aberto + novo claim | job `running` não é candidato; nada é reivindicado |
+| J8 (G/H) | Revogação antes do lote (o lote espera em (2) e falha) e lote antes da revogação (a revogação espera; nenhum efeito do lote é confirmado após ela) | conforme a matriz 2.2 de SYSTEM_ARCHITECTURE |
 
 ### F1–F8 (PR 4): fence da run com funções reais
 | # | Cenário | Esperado |
@@ -88,6 +104,8 @@ O job `verify` do CI passa a rodar com `strategy.matrix` em **PostgreSQL 14 e 16
 | 2 | trocar `clock_timestamp()` por `now()` na recuperação | L5 |
 | 2 | recuperação em uma instrução, sem `FOR UPDATE SKIP LOCKED` | R4, L5 |
 | 2 | remover o backoff da recuperação | B1 |
+| 2 | remover o `SELECT … FOR UPDATE` da conclusão, da falha ou da liberação | J3, J4, J5 |
+| 2 | remover o índice `jobs_ownership_key_uq` (se P11 aprovada) | J6 |
 | 2 | aceitar combinação inválida de parâmetros | P1–P3 |
 | 3 | manutenção de volta ao laço do handler | M1 |
 | 3 | parar o heartbeat antes da liberação graceful | G1 |

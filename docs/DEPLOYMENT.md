@@ -88,6 +88,8 @@ Defaults **iniciais e configuráveis**, derivados das relações abaixo; **não 
 
 **Comportamento no boot:** o worker valida todas as regras **antes** de conectar à fila. Qualquer violação: log `worker.config_invalid` listando **todas** as regras violadas e saída com código 1, sem reivindicar nenhum job e **sem corrigir valores automaticamente**. Variável ausente usa o default; valor não numérico é violação.
 
+**Intervenção manual na fila (vale desde já):** nunca altere com SQL o `status` ou o `lease_token` de um job `running`. Com a S0.2, um `UPDATE` manual que só altere colunas não-chave não espera o lote em andamento e revogaria a posse com o lote aberto (comprovado em experimento). A migration 015 proposta (P11, ainda não criada) tornaria qualquer alteração dessas colunas automaticamente bloqueante até o fim do lote. Para interromper um job, pare o worker (SIGTERM) e deixe a liberação graceful ou a recuperação agir.
+
 **Plataforma:** o prazo entre SIGTERM e SIGKILL do orquestrador deve ser ≥ `SHUTDOWN_GRACE_SECONDS` + 5 s (45 s com os defaults). Health do worker (`/live`, `/ready`) só existirá no PR 3, opt-in por `WORKER_HEALTH_PORT`; o contrato será documentado em API_DOCUMENTATION.md nesse PR.
 
 ### Reverter
