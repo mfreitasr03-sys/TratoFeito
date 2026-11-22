@@ -3,8 +3,19 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
-### Documentação (S0.2: especificação v3.6.21 — não implementada; aguarda auditoria independente)
-- **v3.6.21 (base `7212978`, v3.6.20 aprovada com ressalvas, nove P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+### Documentação (S0.2: especificação v3.6.22 — não implementada; aguarda auditoria independente)
+- **v3.6.22 (base `8e66347`, v3.6.21 reprovada com um P2 e cinco P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+  - **TY3 (e1) (V3621-01, P2):** a devolução depois de claim confirmado é conferida campo a campo contra o `UPDATE` da §5: `attempts` igual ao anterior ao claim, `prestart_returns + 1`, `prestart_error` com a causa, `last_error` preservado, `run_at` imediato na primeira devolução; TR6, R4, tabela de mutações e 11.34 alinhados. A regra normativa não mudou.
+  - **TPG4 (V3621-02):** detecção apoiada na ausência de `claim_pause(renewed = false)`; limite de frequência tratado pelo relógio controlado; espera ancorada no sinal `triggerDone`; mutante que registra `claim_resume` antes do `await` coberto.
+  - **R3 (V3621-03):** provisionamento de `tf_test_admin` pelo `global-setup`, `SET ROLE`, funções `SECURITY INVOKER`, `GRANT` mínimos e ordem por `bigserial`.
+  - **S8 e TSQ1 (V3621-04):** entrada interna do envoltório que aceita listas restrita ao módulo de suporte a testes; identidade das constantes de produção; frase antiga sobre "configuração de teste" retirada.
+  - **(m19)(n) e (o) (V3621-05):** role exclusiva `tf_proto_diag` com reversão explícita conferida em `pg_db_role_setting`; gancho `onRfqListenerInstall` na rastreabilidade.
+  - **Referências (V3621-06):** `pg.defaults.options` na origem (4); cinco casos do `env.ts`; S1–S8; cabeçalhos com S7, S8 e TSQ1; (m19)(i) pela marca de papel; ROADMAP; captura de `G_p` no mesmo bloco síncrono que chama `pool.connect()` (S6, com mutação nova).
+  - **Preservados:** V1–V13, F-08, fencing, token, CAS, G1, G2, ordem de locks, atomicidade e idempotência da evidência, regras de `COMMIT` desconhecido, limite de 5 devoluções, ausência de payload/PII, sobrevivência da evidência ao `jobs.cleanup`, D-5; os 11 blocos SQL não mudam.
+  - Rastreabilidade na seção 11.35 da SYSTEM_ARCHITECTURE. Nenhum teste foi executado.
+
+### Documentação (S0.2: especificação v3.6.21 — não implementada; reprovada, um P2 e cinco P3 corrigidos na v3.6.22)
+- **v3.6.21 (base `7212978`, v3.6.20 aprovada com ressalvas, nove P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **auditada depois: reprovada, com um P2 e cinco P3**):**
   - **TPG4 e S6 (V3620-01):** critério positivo e ordenado; S6 com as funções de agendamento nomeadas.
   - **TPG5 (V3620-02):** esvaziamento das ociosas por `connect()` + `release(true)`; `totalCount < max`; `waitingCount === 0`; âncora no proxy.
   - **Identidade (V3620-03):** `pg.defaults.options` na S3; `?options=` em TID1 e TID2.
