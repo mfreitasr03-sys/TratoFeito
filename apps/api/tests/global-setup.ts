@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import pg from 'pg';
 import type { GlobalSetupContext } from 'vitest/node';
-import { provisionS02 } from './support/s02-provision.js';
+import { acquireClusterLock, deactivateLoginRoles, provisionS02 } from './support/s02-provision.js';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -16,6 +16,22 @@ export default async function setup({ provide }: GlobalSetupContext) {
   dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
   const url = process.env.TEST_DATABASE_URL ?? 'postgres://tratofeito:tratofeito_dev@localhost:5432/tratofeito_test';
   if (!/test/.test(new URL(url).pathname)) throw new Error('TEST_DATABASE_URL deve apontar para um banco de teste');
+  // S0.2 (PR2A-05): trava por cluster antes de qualquer alteração; mantida até o teardown.
+  const lock = await acquireClusterLock(url);
+  lock.on('error', () => {}); // queda da conexão: a trava some com ela; o erro aparece nas próprias suítes
+  const release = async () => { await lock.end().catch(() => {}); };
+  try {
+    return await setupWithLock(url, provide, release);
+  } catch (e) {
+    // falha no meio do setup: não deixa credencial temporária ativa
+    const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
+    await t.connect().then(() => deactivateLoginRoles(t)).catch(() => {}).finally(() => t.end().catch(() => {}));
+    await release();
+    throw e;
+  }
+}
+
+async function setupWithLock(url: string, provide: GlobalSetupContext['provide'], release: () => Promise<void>) {
   const c = new pg.Client({ connectionString: url });
   await c.connect();
   await c.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
@@ -35,4 +51,15 @@ export default async function setup({ provide }: GlobalSetupContext) {
   } finally {
     await a.end();
   }
+  // Teardown (PR2A-06): desativa as credenciais temporárias e libera a trava do cluster.
+  return async () => {
+    const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
+    try {
+      await t.connect();
+      await deactivateLoginRoles(t);
+    } finally {
+      await t.end().catch(() => {});
+      await release();
+    }
+  };
 }

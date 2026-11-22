@@ -2809,6 +2809,23 @@ Nenhuma delas altera fencing, CAS, G1/G2, ordem de locks, evidência, F-08, V1�
 
 **Desvio registrado:** `tf_proto_diag` também recebe `INSERT` no registro (a especificação listava só `tf_proto_hostile` e `tf_test_admin`), porque a escrita do (m19)(n) dispara o *trigger* com a role da sessão.
 
+**Correções da auditoria do PR 2a (commit `670be9e`; um P2 e doze P3; correções autorizadas pelo responsável):**
+
+| Achado | Severidade | Correção | Evidência |
+|---|---|---|---|
+| PR2A-01 estado da transação lido antes do `ReadyForQuery` no caminho de erro | P2 | o registro do R1 lê o `status` da própria mensagem `ReadyForQuery` (ouvinte anteposto e posposto em `client.connection`): consulta que termina durante o processamento do `ReadyForQuery` recebe o estado dele; erro do servidor (`pg.DatabaseError`) aguarda o próximo; sem `ReadyForQuery` (conexão encerrada, erro local, *pipeline*, *submittable*), estado `null` e consulta não resolvida | `tests/s02-infra.test.ts`: regressão da ordem do pg 8.23.1; erro em transação (callback, promessa, protocolo estendido, `config.callback`); proxy que separa `E` e `Z`; sucesso; `SAVEPOINT`; conexão terminada; mutação "ler `getTransactionStatus()` no callback" detectada |
+| PR2A-02 `config.callback` e *submittable* | P3 | `config.callback` tratado; *submittable* marcado como não resolvido | mesmos testes |
+| PR2A-03 pilha da primeira operação, não da criação | P3 | registrado como desvio: o R1 guarda a pilha da primeira operação vista (`connect` ou `query`), só diagnóstica; o módulo de origem sai dela | texto |
+| PR2A-04 teste de NOLOGIN pelo motivo errado | P3 | senha temporária só no caso, como verificador SCRAM; exige `28000` e "not permitted to log in" | `s02-infra.test.ts`; mutação "admin com LOGIN" detectada |
+| PR2A-05 roles globais e execuções simultâneas | P3 | trava consultiva por cluster no banco de manutenção; criação de role tolerante à corrida; conferências de configuração filtradas pelo banco corrente | teste da segunda trava; corrida de `CREATE ROLE` (10 repetições); duas execuções simultâneas em bancos diferentes (a segunda falhou na hora com a mensagem) |
+| PR2A-06 senha em texto e credenciais ativas depois da suíte | P3 | verificador SCRAM calculado no cliente; teardown com `NOLOGIN PASSWORD NULL` (também na falha do setup) | log do servidor com `log_statement = all`: só `PASSWORD 'SCRAM-SHA-256$…'` e `PASSWORD NULL`, nenhuma senha em texto; roles com `rolcanlogin = false` depois da suíte |
+| PR2A-07 role homônima com pertenças | P3 | recusada | teste com role membro de `tf_test_admin` |
+| PR2A-09 linhas forjáveis no registro | P3 | `INSERT` só nas colunas gravadas pelo *trigger* | `has_column_privilege`; `INSERT` forjado recusado com `42501` |
+| PR2A-10 testes fracos do relógio | P3 | `vi.isFakeTimers() === false` e `setImmediate === realSetImmediate`; teste das 200 repetições descrito como teste de suporte | `s02-infra.test.ts` |
+| PR2A-11 `ManualClock` | P3 | atraso normalizado como no `setTimeout` do Node; limite de disparos sem erro de um | `s02-infra.test.ts` |
+
+**Não corrigidos por decisão (sem risco para a infraestrutura atual):** PR2A-08 (tolerância às tabelas da 016: revisar quando a 016 existir, no PR 2b/2c), PR2A-12 (frase editorial da 11.35), PR2A-13 (conferência de `SELECT`/`UPDATE` nas sequências).
+
 ## Créditos
 Módulo `credits` independente do Radar: `policy.ts` (catálogo de ações + leitura da política), `credits.service.ts` (`consume`, `withCredits`, `refund`, `addCredits`, `runMonthlyGrants`, `getWallet`), `admin.service.ts` e `credits.routes.ts`. Qualquer funcionalidade futura passa a cobrar créditos chamando `withCredits(storeId, userId, '<ação>', fn)`; para acrescentar uma ação basta incluí-la em `CREDIT_ACTIONS` (o custo é configurado no admin). O job `credits.monthly_grant` (6 h, idempotente) roda no `worker`. Hoje nenhuma rota consome créditos: o primeiro consumidor será a análise aprofundada (PR 5).
 

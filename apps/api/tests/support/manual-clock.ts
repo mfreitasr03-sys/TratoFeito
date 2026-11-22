@@ -11,7 +11,7 @@
 import type { Clock, Scheduler, TimeSource, TimerHandle } from '../../src/shared/clock.js';
 
 /** `setImmediate` real, capturado na carga do módulo: continua real mesmo se alguém instalar fake timers depois. */
-const realSetImmediate = globalThis.setImmediate;
+export const realSetImmediate = globalThis.setImmediate;
 
 interface Pending { id: number; due: number; order: number; fn: () => void }
 
@@ -27,9 +27,11 @@ export class ManualClock implements Clock {
     this.time = { now: () => this.current };
     this.timers = {
       setTimer: (delayMs, fn) => {
-        if (!Number.isFinite(delayMs) || delayMs < 0) throw new Error(`atraso inválido: ${delayMs}`);
+        // mesma normalização do `setTimeout` do Node: atraso não finito, menor que 1 ou maior que 2^31-1 vira 1 ms
+        // (PR2A-11: um prazo já vencido não pode reprovar no teste e passar em produção)
+        const d = Number.isFinite(delayMs) && delayMs >= 1 && delayMs <= 2_147_483_647 ? delayMs : 1;
         const id = ++this.seq;
-        this.pending.set(id, { id, due: this.current + delayMs, order: id, fn });
+        this.pending.set(id, { id, due: this.current + d, order: id, fn });
         return { id } as unknown as TimerHandle;
       },
       clearTimer: (h) => { this.pending.delete((h as unknown as { id: number }).id); },
@@ -48,10 +50,11 @@ export class ManualClock implements Clock {
     for (;;) {
       const due = [...this.pending.values()].filter((p) => p.due <= this.current).sort((a, b) => a.due - b.due || a.order - b.order);
       if (!due.length) return n;
+      if (n >= limit) throw new Error('runDueTimers: limite de disparos atingido (laço de temporizadores?)');
       const next = due[0];
       this.pending.delete(next.id);
       next.fn();
-      if (++n >= limit) throw new Error('runDueTimers: limite de disparos atingido (laço de temporizadores?)');
+      n++;
     }
   }
 

@@ -11,11 +11,12 @@
  * - `tf_proto_diag`: LOGIN; sem NENHUMA configuração de role ou de banco (o (m19)(n) aplica e reverte a sua).
  *
  * A senha das roles com LOGIN é aleatória, gerada a cada execução e entregue aos testes por `provide`/`inject`;
- * não fica no repositório nem na CI. Nenhuma das roles tem atributo privilegiado; se já existir uma role com
+ * não fica no repositório nem na CI, e só vai ao servidor como verificador SCRAM. No fim da suíte, as roles com LOGIN
+ * voltam a NOLOGIN sem senha. Uma trava por cluster impede duas execuções simultâneas. Nenhuma das roles tem atributo privilegiado; se já existir uma role com
  * esse nome e algum atributo privilegiado, o provisionamento falha em vez de reutilizá-la.
  */
 import crypto from 'node:crypto';
-import type pg from 'pg';
+import pg from 'pg';
 
 export const ROLES = {
   admin: 'tf_test_admin',
@@ -49,6 +50,100 @@ const ident = (s: string) => {
 
 const PRIVILEGED = `rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls`;
 
+/**
+ * Verificador SCRAM-SHA-256 calculado no cliente (RFC 5802/7677; formato do PostgreSQL). O servidor guarda o
+ * verificador como recebido, e a senha em texto nunca é enviada: nem o log do servidor (`log_statement`) nem o
+ * `pg_stat_statements` a veem (PR2A-06). A senha é base64url (ASCII), para a qual o SASLprep é a identidade.
+ */
+export function scramVerifier(password: string, iterations = 4096): string {
+  const salt = crypto.randomBytes(16);
+  const salted = crypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256');
+  const hmac = (k: Buffer, m: string) => crypto.createHmac('sha256', k).update(m).digest();
+  const storedKey = crypto.createHash('sha256').update(hmac(salted, 'Client Key')).digest();
+  const serverKey = hmac(salted, 'Server Key');
+  return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey.toString('base64')}:${serverKey.toString('base64')}`;
+}
+
+/**
+ * Trava de execução por **cluster** (PR2A-05): as roles são globais no cluster e a senha muda a cada execução, então
+ * duas execuções simultâneas da suíte no mesmo cluster (mesmo em bancos diferentes) se atrapalhariam. Como as travas
+ * consultivas do PostgreSQL valem por banco, a trava é tomada sempre no mesmo banco de manutenção
+ * (`TF_TEST_LOCK_DATABASE`, padrão `postgres`), numa conexão própria mantida até o fim da suíte. A segunda execução
+ * falha na hora, com mensagem explícita, em vez de esperar ou de trocar a senha da primeira. Se o processo morrer, a
+ * conexão cai e a trava é liberada pelo servidor.
+ */
+export const CLUSTER_LOCK = [0x54460002, 2] as const;
+
+export async function acquireClusterLock(adminUrl: string): Promise<pg.Client> {
+  const u = new URL(adminUrl);
+  u.pathname = `/${process.env.TF_TEST_LOCK_DATABASE ?? 'postgres'}`;
+  const c = new pg.Client({ connectionString: u.toString(), application_name: 'tf_test_cluster_lock' });
+  try {
+    await c.connect();
+  } catch (e) {
+    throw new Error(`provisionamento S0.2: não foi possível conectar ao banco de manutenção ${u.pathname.slice(1)} para a trava `
+      + `de execução por cluster (defina TF_TEST_LOCK_DATABASE): ${(e as Error).message}`);
+  }
+  const ok = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [...CLUSTER_LOCK])).rows[0].ok;
+  if (!ok) {
+    await c.end().catch(() => {});
+    throw new Error('provisionamento S0.2: outra execução da suíte está em andamento neste cluster PostgreSQL '
+      + '(as roles de teste são globais no cluster); aguarde o fim dela ou use outro cluster');
+  }
+  return c;
+}
+
+/**
+ * Cria a role se não existir, de forma segura sob concorrência (a criação simultânea por outra sessão é tratada
+ * como "já existe"), e recusa reutilizar uma role homônima com atributo privilegiado ou com qualquer pertença a
+ * outra role (PR2A-07). Reafirma só LOGIN/NOLOGIN (com CREATEROLE, o PostgreSQL 16 recusa repetir NOSUPERUSER,
+ * NOREPLICATION e NOBYPASSRLS).
+ */
+export async function ensureRole(c: pg.Client, name: string, login: boolean): Promise<void> {
+  const check = async () => (await c.query(`SELECT ${PRIVILEGED} AS priv, rolcanlogin AS login,
+      EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid) AS member_of
+    FROM pg_roles r WHERE rolname = $1`, [name])).rows[0] as { priv: boolean; login: boolean; member_of: boolean } | undefined;
+  let ex = await check();
+  if (!ex) {
+    try {
+      await c.query(`CREATE ROLE ${ident(name)} ${login ? 'LOGIN' : 'NOLOGIN'} NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code !== '42710' && code !== '23505') throw e; // criada por outra sessão entre a conferência e o CREATE
+    }
+    ex = await check();
+    if (!ex) throw new Error(`provisionamento S0.2: a role ${name} não existe depois da criação`);
+  }
+  if (ex.priv) throw new Error(`provisionamento S0.2: a role existente ${name} tem atributo privilegiado; recusada`);
+  if (ex.member_of) throw new Error(`provisionamento S0.2: a role existente ${name} é membro de outra role; recusada`);
+  if (ex.login !== login) await c.query(`ALTER ROLE ${ident(name)} ${login ? 'LOGIN' : 'NOLOGIN'}`);
+}
+
+/** Roles e configurações (V3622-01). A senha das roles com LOGIN vai só como verificador SCRAM. */
+export async function provisionRoles(c: pg.Client, db: string, loginPassword: string): Promise<void> {
+  for (const [name, login] of [[ROLES.admin, false], [ROLES.hostile, true], [ROLES.diag, true]] as const) {
+    await ensureRole(c, name, login);
+    await c.query(`ALTER ROLE ${ident(name)} PASSWORD ${login ? `'${scramVerifier(loginPassword)}'` : 'NULL'}`);
+    // Configurações de role: zera as deste banco e as globais da role (setdatabase = 0), inclusive resíduo de execução interrompida.
+    await c.query(`ALTER ROLE ${ident(name)} IN DATABASE ${ident(db)} RESET ALL`);
+    await c.query(`ALTER ROLE ${ident(name)} RESET ALL`);
+  }
+  // Padrões hostis SÓ em tf_proto_hostile (o tf_proto_diag fica sem nenhuma configuração).
+  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_read_only = on`);
+  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_isolation = 'serializable'`);
+}
+
+/**
+ * Desativação das credenciais temporárias no fim da suíte (PR2A-06): as roles com LOGIN voltam a NOLOGIN e ficam sem
+ * senha. Idempotente; a execução seguinte as reativa com senha nova.
+ */
+export async function deactivateLoginRoles(c: pg.Client): Promise<void> {
+  for (const name of [ROLES.hostile, ROLES.diag]) {
+    const ex = (await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [name])).rowCount;
+    if (ex) await c.query(`ALTER ROLE ${ident(name)} NOLOGIN PASSWORD NULL`);
+  }
+}
+
 export async function provisionS02(c: pg.Client): Promise<S02Provisioned> {
   const who = (await c.query(`SELECT current_user AS u, current_database() AS db,
       (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
@@ -62,30 +157,14 @@ export async function provisionS02(c: pg.Client): Promise<S02Provisioned> {
   const me = who.u as string;
   const loginPassword = crypto.randomBytes(24).toString('base64url');
 
-  // 1) Roles: criação idempotente; nunca reaproveita uma role privilegiada com o mesmo nome.
-  for (const [name, login] of [[ROLES.admin, false], [ROLES.hostile, true], [ROLES.diag, true]] as const) {
-    const ex = (await c.query(`SELECT ${PRIVILEGED} AS priv FROM pg_roles WHERE rolname = $1`, [name])).rows[0];
-    if (ex?.priv) throw new Error(`provisionamento S0.2: a role existente ${name} tem atributo privilegiado; recusada`);
-    const attrs = `${login ? 'LOGIN' : 'NOLOGIN'} NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`;
-    // Role existente já foi conferida sem atributo privilegiado; só o LOGIN/NOLOGIN é reafirmado (com CREATEROLE, o
-    // PostgreSQL 16 recusa repetir NOSUPERUSER, NOREPLICATION e NOBYPASSRLS).
-    if (!ex) await c.query(`CREATE ROLE ${ident(name)} ${attrs}`);
-    else await c.query(`ALTER ROLE ${ident(name)} ${login ? 'LOGIN' : 'NOLOGIN'}`);
-    if (login) await c.query(`ALTER ROLE ${ident(name)} PASSWORD '${loginPassword}'`);
-    else await c.query(`ALTER ROLE ${ident(name)} PASSWORD NULL`);
-    // Configurações de role: zera as deste banco e as globais da role (setdatabase = 0), inclusive resíduo de execução interrompida.
-    await c.query(`ALTER ROLE ${ident(name)} IN DATABASE ${ident(db)} RESET ALL`);
-    await c.query(`ALTER ROLE ${ident(name)} RESET ALL`);
-  }
+  // 1) Roles: criação idempotente e segura sob concorrência; nunca reaproveita role privilegiada ou com pertenças.
+  await provisionRoles(c, db, loginPassword);
   // A conexão de fixture usa a credencial administrativa e `SET ROLE tf_test_admin` (precisa de SET; INHERIT desnecessário).
   if (!who.su) {
     const v = Number((await c.query(`SELECT current_setting('server_version_num') AS v`)).rows[0].v);
     // PostgreSQL 16+: opções explícitas de concessão; 14/15: a pertença já permite SET ROLE.
     await c.query(`GRANT ${ident(ROLES.admin)} TO ${ident(me)}${v >= 160000 ? ' WITH SET TRUE, INHERIT FALSE' : ''}`);
   }
-  // Padrões hostis SÓ em tf_proto_hostile (o tf_proto_diag fica sem nenhuma configuração).
-  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_read_only = on`);
-  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_isolation = 'serializable'`);
 
   // 2) Tabela de registro e *triggers* (SECURITY INVOKER: current_user é o da sessão que escreveu).
   await c.query(`CREATE TABLE public.test_write_audit (
@@ -131,7 +210,10 @@ export async function provisionS02(c: pg.Client): Promise<S02Provisioned> {
   await c.query(`GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO ${all}`);
   // Registro: as roles de teste só inserem (pelo *trigger*); leitura e limpeza só pela credencial administrativa.
   await c.query(`REVOKE ALL ON public.test_write_audit FROM ${all}`);
-  await c.query(`GRANT INSERT ON public.test_write_audit TO ${all}`);
+  // INSERT só nas colunas que o *trigger* grava: as roles não conseguem forjar session_role, current_role_name, seq,
+  // backend_pid nem o instante (PR2A-09); essas colunas vêm dos DEFAULT, avaliados na sessão que escreveu.
+  await c.query(`GRANT INSERT (application_name, transaction_isolation, transaction_read_only, client_min_messages,
+      idle_in_transaction_session_timeout, table_name, operation) ON public.test_write_audit TO ${all}`);
   await c.query(`REVOKE ALL ON SEQUENCE public.test_write_audit_seq_seq FROM ${all}`);
   await c.query(`GRANT USAGE ON SEQUENCE public.test_write_audit_seq_seq TO ${all}`);
   await c.query(`GRANT EXECUTE ON FUNCTION public.tf_test_record_write() TO ${all}`);
