@@ -3,6 +3,12 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Testes (S0.2 PR 2a: infraestrutura de teste; sem código do protocolo e sem migrations)
+- **Provisionamento no `global-setup`** (autorização expressa, V3622-01 e V3622-02): roles `tf_test_admin` (NOLOGIN, por `SET ROLE`), `tf_proto_hostile` e `tf_proto_diag` (LOGIN, senha aleatória por execução, entregue por `provide`/`inject`); padrões hostis só na hostil; `tf_proto_diag` sem configuração; privilégios de schema, tabelas e sequências depois do `migrate()`; registro `test_write_audit` com *triggers* `SECURITY INVOKER` nas tabelas da lista do R3 que já existem.
+- **Suporte das suítes:** `tests/support/s02-db.ts` (fixture, conexões das roles, marco por `seq`), `tests/support/pg-recorder.ts` (registro do R1 com a marca de papel), `src/shared/clock.ts` e `tests/support/manual-clock.ts` (relógio injetado dos TPG, sem fake timers globais).
+- **`tests/s02-infra.test.ts`:** testa a própria infraestrutura (20 casos). Errata dos seis P3 da v3.6.22 na SYSTEM_ARCHITECTURE §11.36.
+- Requisito novo para rodar a suíte localmente: a credencial de `TEST_DATABASE_URL` precisa de `SUPERUSER` ou `CREATEROLE` (na CI, já é superusuário).
+
 ### Documentação (S0.2: especificação v3.6.22 — não implementada; aguarda auditoria independente)
 - **v3.6.22 (base `8e66347`, v3.6.21 reprovada com um P2 e cinco P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
   - **TY3 (e1) (V3621-01, P2):** a devolução depois de claim confirmado é conferida campo a campo contra o `UPDATE` da §5: `attempts` igual ao anterior ao claim, `prestart_returns + 1`, `prestart_error` com a causa, `last_error` preservado, `run_at` imediato na primeira devolução; TR6, R4, tabela de mutações e 11.34 alinhados. A regra normativa não mudou.
