@@ -3,8 +3,21 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
-### Documentação (S0.2: especificação v3.6.20 — não implementada; aguarda auditoria independente)
-- **v3.6.20 (base `25c95dd`, v3.6.19 aprovada com ressalvas, doze P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+### Documentação (S0.2: especificação v3.6.21 — não implementada; aguarda auditoria independente)
+- **v3.6.21 (base `7212978`, v3.6.20 aprovada com ressalvas, nove P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+  - **TPG4 e S6 (V3620-01):** critério positivo e ordenado; S6 com as funções de agendamento nomeadas.
+  - **TPG5 (V3620-02):** esvaziamento das ociosas por `connect()` + `release(true)`; `totalCount < max`; `waitingCount === 0`; âncora no proxy.
+  - **Identidade (V3620-03):** `pg.defaults.options` na S3; `?options=` em TID1 e TID2.
+  - **Abertura (V3620-04):** modo `pipeline` proibido nas conexões do protocolo; S7.
+  - **Lista de teste (V3620-05):** listas de produção constantes e congeladas; injeção só por módulo de teste (S8); TSQ1.
+  - **R1 (V3620-06):** marca de papel `autotest` no `Client`; pilha só diagnóstico.
+  - **Referências e rastreabilidade (V3620-07, V3620-08):** TY3 (e1), (e2), (e2b) e TR7; (m19)(n) e (o); 11.32 corrigida.
+  - **R3 (V3620-09):** fixtures por conexão administrativa separada; `vehicle_catalog`; `session_user`/`current_user` nos *triggers*.
+  - **Preservados:** V1–V13, F-08, fencing, token, CAS, G1, G2, ordem de locks, atomicidade e idempotência da evidência, limite de 5 devoluções, D-5; os 11 blocos SQL não mudam.
+  - Rastreabilidade na seção 11.34 da SYSTEM_ARCHITECTURE. Nenhum teste foi executado.
+
+### Documentação (S0.2: especificação v3.6.20 — não implementada; aprovada com ressalvas, nove P3 corrigidos na v3.6.21)
+- **v3.6.20 (base `25c95dd`, v3.6.19 aprovada com ressalvas, doze P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **auditada depois: aprovada com ressalvas, sem P0, P1 ou P2, com nove P3**):**
   - **Testes da F1 (V3619-01, V3619-02):** TPG4 com gatilho síncrono, sem banco nem proxy; TPG5 com pool sem conexão ociosa, âncora no proxy, liberação antes de CA e evidência positiva.
   - **Abertura (V3619-05):** cada instrução da sequência imediata só depois do `ReadyForQuery` da anterior, sem enfileirar no `Client`; (m19)(m).
   - **Inventário (V3619-04):** `prestart_return_claim` passa a desfecho de `claim_release`; S4 e R4 filtrados pelo PR.
