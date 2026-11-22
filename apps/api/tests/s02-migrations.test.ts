@@ -6,6 +6,7 @@
  * duas posteriores (016 e 015) com o próprio `migrate:down`, conferindo em `schema_migrations` que a de maior nome é a 014.
  */
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,16 +17,47 @@ const url = (() => { const u = new URL(base); u.pathname = `/${MIG_DB}`; return 
 // Guard por nome exato (TEST_STRATEGY, MIG): só este banco é criado, alterado e apagado por este arquivo.
 if (new URL(url).pathname !== `/${MIG_DB}`) throw new Error(`TMIG15/16: banco inesperado ${new URL(url).pathname}`);
 const api = path.resolve(__dirname, '..');
+/**
+ * Prazo do processo do migrate (MIG-02): uma execução normal leva poucos segundos e a desistência por lock_timeout ~5 s; uma
+ * migration sem o lock_timeout esperado ficaria esperando o lock para sempre. O processo filho é morto (SIGKILL) ao fim do prazo,
+ * e o teste falha com a marca MIGRATE_TIMEOUT, em vez de travar a CI.
+ */
+const MIGRATE_TIMEOUT_MS = 60_000;
 const run = (...args: string[]) => execFileSync('npx', ['tsx', 'src/db/migrate.ts', ...args],
-  { cwd: api, env: { ...process.env, DATABASE_URL: url, NODE_ENV: 'test' }, encoding: 'utf8', stdio: 'pipe' });
+  { cwd: api, env: { ...process.env, DATABASE_URL: url, NODE_ENV: 'test' }, encoding: 'utf8', stdio: 'pipe',
+    timeout: MIGRATE_TIMEOUT_MS, killSignal: 'SIGKILL' });
 /** Executa o migrate esperando falha; devolve a saída de erro e a duração. */
 const runFail = (...args: string[]) => {
   const t0 = Date.now();
-  try { run(...args); } catch (e: any) { return { failed: true, out: String(e.stderr ?? '') + String(e.stdout ?? ''), ms: Date.now() - t0 }; }
+  try { run(...args); } catch (e: any) {
+    const timedOut = e.code === 'ETIMEDOUT' || e.signal === 'SIGKILL';
+    return { failed: true, out: (timedOut ? 'MIGRATE_TIMEOUT ' : '') + String(e.stderr ?? '') + String(e.stdout ?? ''), ms: Date.now() - t0 };
+  }
   return { failed: false, out: '', ms: Date.now() - t0 };
 };
 
 let c: pg.Client;
+const MIG_DIR = path.join(api, 'src', 'db', 'migrations');
+/**
+ * SQLSTATE produzido pelo arquivo da migration executado numa transação própria, sempre desfeita (MIG-08): confere o código do
+ * erro sem depender do idioma das mensagens do servidor (o `migrate` embrulha o erro e descarta o SQLSTATE).
+ */
+const sqlStateOf = async (file: string): Promise<string | null> => {
+  const t = new pg.Client({ connectionString: url, application_name: 'tf_test_mig_sqlstate' });
+  await t.connect();
+  try {
+    await t.query('BEGIN');
+    // salvaguarda contra espera indefinida; o SET LOCAL lock_timeout do próprio arquivo prevalece quando existe
+    await t.query(`SET LOCAL lock_timeout = '30s'`);
+    await t.query(fs.readFileSync(path.join(MIG_DIR, file), 'utf8'));
+    return null;
+  } catch (e) {
+    return (e as { code?: string }).code ?? 'sem-código';
+  } finally {
+    await t.query('ROLLBACK').catch(() => {});
+    await t.end();
+  }
+};
 const q = async (sql: string, params: unknown[] = []) => (await c.query(sql, params)).rows;
 const migrations = async () => (await q('SELECT name FROM schema_migrations ORDER BY name')).map((r) => r.name as string);
 const latest = async () => (await migrations()).at(-1);
@@ -97,25 +129,38 @@ const check016 = async () => {
   expect(jc).toEqual([['prestart_returns', 'integer', 'NO', '0'], ['prestart_error', 'text', 'YES', null]]);
   expect(await colDefs('job_prestart_evidence')).toEqual(EVIDENCE_COLS);
   expect(await colDefs('worker_commit_probe')).toEqual(PROBE_COLS);
-  const cons = await q(`SELECT conrelid::regclass::text AS t, contype, pg_get_constraintdef(oid) AS def FROM pg_constraint
-    WHERE conrelid IN ('public.job_prestart_evidence'::regclass, 'public.worker_commit_probe'::regclass) ORDER BY 1, 2, 3`);
-  const defs = cons.map((r) => `${r.t}|${r.contype}|${r.def}`);
-  expect(defs).toEqual(expect.arrayContaining([
-    'job_prestart_evidence|p|PRIMARY KEY (id)',
-    'job_prestart_evidence|u|UNIQUE (job_id, reason, claim_token)',
-    'worker_commit_probe|p|PRIMARY KEY (worker_id)',
-  ]));
-  expect(cons.filter((r) => r.contype === 'c').map((r) => r.def).sort()).toEqual([
-    "CHECK ((job_status_after = ANY (ARRAY['queued'::text, 'dead'::text])))",
-    "CHECK ((reason = ANY (ARRAY['prestart_limit'::text, 'o14_suspect'::text])))",
-    "CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'resolved_reexecuted'::text, 'resolved_dismissed'::text])))",
+  // MIG-08: só os tipos de constraint que a 016 cria (p, u, c, f); o PostgreSQL 18 também cataloga NOT NULL ('n')
+  const cons = await q(`SELECT conrelid::regclass::text AS t, contype, pg_get_constraintdef(oid) AS def,
+      (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(conkey) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = conrelid AND a.attnum = k.attnum) AS cols
+    FROM pg_constraint WHERE contype IN ('p', 'u', 'c', 'f')
+      AND conrelid IN ('public.job_prestart_evidence'::regclass, 'public.worker_commit_probe'::regclass) ORDER BY 1, 2, 3`);
+  const keys = cons.filter((r) => r.contype === 'p' || r.contype === 'u').map((r) => `${r.t}|${r.contype}|${r.cols.join(',')}`).sort();
+  expect(keys).toEqual([
+    'job_prestart_evidence|p|id',
+    'job_prestart_evidence|u|job_id,reason,claim_token',
+    'worker_commit_probe|p|worker_id',
   ]);
+  // CHECKs: um por coluna, sobre a coluna certa e com exatamente os valores permitidos (o comportamento é conferido por 23514 no teste)
+  const checks = cons.filter((r) => r.contype === 'c');
+  expect(checks.map((r) => r.cols.join(',')).sort()).toEqual(['job_status_after', 'reason', 'state']);
+  const literals = (def: string) => [...def.matchAll(/'([^']*)'/g)].map((m) => m[1]).sort();
+  const allowed: Record<string, string[]> = {
+    job_status_after: ['dead', 'queued'],
+    reason: ['o14_suspect', 'prestart_limit'],
+    state: ['acknowledged', 'pending', 'resolved_dismissed', 'resolved_reexecuted'],
+  };
+  for (const r of checks) expect(literals(r.def), r.cols[0]).toEqual(allowed[r.cols[0]]);
   expect(cons.filter((r) => r.contype === 'f')).toEqual([]); // sem FK: a evidência sobrevive ao jobs.cleanup
   expect(cons).toHaveLength(6);
-  const ix = await q(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'job_prestart_evidence'
-    AND indexname = 'job_prestart_evidence_state_recorded_idx'`);
-  expect(ix.map((r) => r.indexdef)).toEqual([
-    'CREATE INDEX job_prestart_evidence_state_recorded_idx ON public.job_prestart_evidence USING btree (state, recorded_at)']);
+  // índice (state, recorded_at): conferido no catálogo, sem depender do texto de pg_indexes
+  const ix = await q(`SELECT x.indisunique, x.indpred IS NULL AS nopred, x.indexprs IS NULL AS noexprs, x.indisvalid, am.amname,
+      (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum) AS cols
+    FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_am am ON am.oid = i.relam
+    WHERE i.relname = 'job_prestart_evidence_state_recorded_idx' AND x.indrelid = 'public.job_prestart_evidence'::regclass`);
+  expect(ix.map((r) => [r.cols, r.indisunique, r.nopred, r.noexprs, r.indisvalid, r.amname]))
+    .toEqual([[['state', 'recorded_at'], false, true, true, true, 'btree']]);
 };
 const absent016 = async () => {
   expect(await tableExists('job_prestart_evidence')).toBe(false);
@@ -188,7 +233,9 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
       await holder.query(`UPDATE jobs SET last_error = last_error WHERE id = $1`, [job.id]); // ROW EXCLUSIVE: bloqueia o SHARE do CREATE INDEX
       const r = runFail();
       expect(r.failed).toBe(true);
-      expect(r.out).toMatch(/Falha na migration 015_jobs_ownership_key\.sql: canceling statement due to lock timeout/);
+      expect(r.out).not.toMatch(/MIGRATE_TIMEOUT/);
+      expect(r.out).toMatch(/Falha na migration 015_jobs_ownership_key\.sql: /);
+      expect(await sqlStateOf('015_jobs_ownership_key.sql')).toBe('55P03'); // o mesmo bloqueio, SQLSTATE sem depender do idioma
       expect(r.ms).toBeGreaterThanOrEqual(4500);
       expect(r.ms).toBeLessThan(15_000); // 5 s de lock_timeout + partida do processo tsx
     } finally {
@@ -208,7 +255,8 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     await q(`CREATE INDEX jobs_ownership_key_uq ON jobs (id)`); // definição errada, criada à mão
     const r = runFail();
     expect(r.failed).toBe(true);
-    expect(r.out).toMatch(/Falha na migration 015_jobs_ownership_key\.sql: relation "jobs_ownership_key_uq" already exists/);
+    expect(r.out).toMatch(/Falha na migration 015_jobs_ownership_key\.sql: .*jobs_ownership_key_uq/);
+    expect(await sqlStateOf('015_jobs_ownership_key.sql')).toBe('42P07');
     expect(await latest()).toBe('014_job_leases.sql');
     await q(`DROP INDEX jobs_ownership_key_uq`);
     run();
@@ -291,7 +339,9 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
       await holder.query(`SELECT id FROM jobs WHERE id = $1 FOR KEY SHARE`, [job.id]); // ROW SHARE: bloqueia o ACCESS EXCLUSIVE
       const r = runFail();
       expect(r.failed).toBe(true);
-      expect(r.out).toMatch(/Falha na migration 016_job_prestart_evidence\.sql: canceling statement due to lock timeout/);
+      expect(r.out).not.toMatch(/MIGRATE_TIMEOUT/);
+      expect(r.out).toMatch(/Falha na migration 016_job_prestart_evidence\.sql: /);
+      expect(await sqlStateOf('016_job_prestart_evidence.sql')).toBe('55P03'); // o mesmo bloqueio, SQLSTATE sem depender do idioma
       expect(r.ms).toBeGreaterThanOrEqual(4500);
       expect(r.ms).toBeLessThan(15_000); // 5 s de lock_timeout + partida do processo tsx
     } finally {

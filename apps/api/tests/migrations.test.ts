@@ -8,7 +8,8 @@ const base = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL!;
 const dbName = 'tratofeito_rollback_test';
 const url = (() => { const u = new URL(base); u.pathname = `/${dbName}`; return u.toString(); })();
 const api = path.resolve(__dirname, '..');
-const run = (...args: string[]) => execFileSync('npx', ['tsx', 'src/db/migrate.ts', ...args], { cwd: api, env: { ...process.env, DATABASE_URL: url, NODE_ENV: 'test' }, encoding: 'utf8', stdio: 'pipe' });
+// prazo do processo do migrate (MIG-02): uma migration presa num lock mata o processo e falha o teste, em vez de travar a CI
+const run = (...args: string[]) => execFileSync('npx', ['tsx', 'src/db/migrate.ts', ...args], { cwd: api, env: { ...process.env, DATABASE_URL: url, NODE_ENV: 'test' }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000, killSignal: 'SIGKILL' });
 const tables = async () => {
   const c = new pg.Client({ connectionString: url }); await c.connect();
   const r = await c.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'");
