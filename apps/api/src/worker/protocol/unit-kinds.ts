@@ -1,0 +1,10 @@
+/**
+ * Lista fechada de `unitKind` (SYSTEM_ARCHITECTURE §3.4, inventário). A S4 exige que este conjunto seja igual aos
+ * tipos do inventário com PR menor ou igual ao corrente: no PR 2b, só `probe`. Os tipos do 2c entram no 2c.
+ */
+export const UNIT_KINDS = Object.freeze(['probe'] as const);
+export type UnitKind = (typeof UNIT_KINDS)[number];
+
+export function isUnitKind(v: unknown): v is UnitKind {
+  return typeof v === 'string' && (UNIT_KINDS as readonly string[]).includes(v);
+}
