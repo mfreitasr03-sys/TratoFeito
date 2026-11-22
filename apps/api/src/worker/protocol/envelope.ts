@@ -1,0 +1,410 @@
+import type pg from 'pg';
+import type { Clock } from '../../shared/clock.js';
+import type { ChannelId, OrphanRegistry } from './channels.js';
+import { classifyCommit, type CommitOutcome } from './commit-classify.js';
+import { runInProtocolContext } from './context.js';
+import type { ProtocolEvents } from './events.js';
+import { identityOf, type SessionIdentity } from './init-query.js';
+import { classifyOpenFailure, levelOfGroup, pauseReasonOfGroup, type OpenCategory, type OpenGroup, type SqlStateLists } from './open-classify.js';
+import { SYNC_COMMIT_LEVELS, type SyncCommitLevel } from './params.js';
+import { RateLimiter } from './rate-limit.js';
+import { isUnitKind, type UnitKind } from './unit-kinds.js';
+
+/**
+ * Envoltório comum de unidade (SYSTEM_ARCHITECTURE §3.4, "Envoltório comum de unidade", "Fase de abertura",
+ * "Grupos da fase de abertura" e "`COMMIT`: limite, classificação da resposta e contenção").
+ *
+ * Toda unidade do caminho J roda só por aqui: aquisição com CA, abertura em sequência imediata (modo A e `SET LOCAL`),
+ * `query_timeout` em cada consulta, classificação da abertura e do `COMMIT`, regra do canal e entrega do `COMMIT`
+ * pendente à contenção. O corpo recebe um `UnitTx` que só este módulo cria e nunca abre, confirma nem desfaz.
+ *
+ * Listas de produção dos grupos 1 e 2: constantes vazias e congeladas, sem configuração que as altere. Este módulo
+ * não aceita listas nem o gancho `onRfqListenerInstall` como opção; só a subclasse do módulo interno
+ * (`envelope-internal.ts`, restrito pela S8 ao suporte de testes) os define.
+ *
+ * Prazos de I/O (resto do QT, CA) usam temporizadores reais; o `Clock` injetado só mede tempo para os eventos.
+ */
+export const PRODUCTION_GROUP1: readonly string[] = Object.freeze([]);
+export const PRODUCTION_GROUP2: readonly string[] = Object.freeze([]);
+export const PRODUCTION_SQLSTATE_LISTS: SqlStateLists = Object.freeze({ group1: PRODUCTION_GROUP1, group2: PRODUCTION_GROUP2 });
+
+export const OPEN_MODE_A = 'BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE';
+
+const UNIT_TX = Symbol('tf.protocol.UnitTx');
+
+/** Transação já aberta pelo envoltório. Só expõe `query`. */
+export interface UnitTx {
+  readonly [UNIT_TX]: true;
+  query<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values?: unknown[]): Promise<pg.QueryResult<R>>;
+}
+
+export function isUnitTx(v: unknown): v is UnitTx {
+  return typeof v === 'object' && v !== null && (v as Record<symbol, unknown>)[UNIT_TX] === true;
+}
+
+export interface UnitTimeouts {
+  readonly lockTimeoutMs: number;
+  readonly statementTimeoutMs: number;
+  readonly idleInTxTimeoutMs: number;
+}
+
+export interface UnitSpec<T> {
+  readonly kind: UnitKind;
+  readonly channel: ChannelId;
+  readonly timeouts: UnitTimeouts;
+  readonly syncCommit: SyncCommitLevel;
+  /** QT de cada consulta da unidade. */
+  readonly queryTimeoutMs: number;
+  /** CA da aquisição. */
+  readonly acquireTimeoutMs: number;
+  /**
+   * Chamado no mesmo bloco síncrono que `pool.connect()`, imediatamente antes (captura da geração pela sonda; S6).
+   */
+  readonly beforeAcquire?: () => void;
+  body(tx: UnitTx): Promise<T>;
+}
+
+export type PauseEntryReason = 'unit_open_permanent' | 'unit_open_unclassified' | 'commit_unknown';
+
+export type UnitOutcome<T> =
+  | { readonly status: 'committed'; readonly value: T }
+  | { readonly status: 'channel_blocked' }
+  | { readonly status: 'acquire_failed'; readonly reason: 'timeout' | 'error' }
+  | { readonly status: 'open_failed'; readonly group: OpenGroup; readonly category: OpenCategory; readonly sqlstate?: string }
+  | { readonly status: 'body_failed'; readonly error: unknown; readonly unknown: boolean }
+  | { readonly status: 'commit_not_confirmed'; readonly value: T; readonly sqlstate?: string }
+  | { readonly status: 'commit_unknown'; readonly orphan: boolean };
+
+/** `COMMIT` pendente entregue à contenção (passo 1 em diante). */
+export interface SuspectCommit {
+  readonly channel: ChannelId;
+  readonly identity: SessionIdentity;
+  /** Socket ainda aberto (estouro de QT): a contenção espera a resposta tardia no passo 3. */
+  readonly socketOpen: boolean;
+  /** Resolve quando chega `ReadyForQuery` depois do `COMMIT` suspeito. */
+  readonly lateResponse: Promise<void>;
+  /** Destrói a conexão suspeita (passo 3 ou 4); idempotente. */
+  destroy(): void;
+}
+
+export interface EnvelopeDeps {
+  readonly pool: pg.Pool;
+  readonly orphans: OrphanRegistry;
+  readonly events: ProtocolEvents;
+  readonly clock: Clock;
+  readonly workerId: string;
+  /** Entrada na pausa de reivindicação (grupos 2 e 4; `COMMIT` desconhecido). */
+  onPauseEntry(reason: PauseEntryReason): void;
+  /** Abre a contenção do `COMMIT` pendente; o envoltório não espera por ela. */
+  contain(suspect: SuspectCommit): void;
+}
+
+interface Loan {
+  client: pg.PoolClient;
+  ended: boolean;
+  localDestroyed: boolean;
+  destroyed: boolean;
+  notices: number;
+  rfq: number;
+  rfqWaiters: (() => void)[];
+  endWaiters: (() => void)[];
+  rfqListenerInstalled: boolean;
+  cleanup: (() => void)[];
+}
+
+class OpenFailure {
+  constructor(readonly category: OpenCategory, readonly sqlstate?: string, readonly severity?: string) {}
+}
+
+function isQueryTimeout(e: unknown): boolean {
+  return e instanceof Error && !(e as { code?: string }).code && /query read timeout/i.test(e.message);
+}
+
+function isServerError(e: unknown): e is Error & { code: string; severity?: string } {
+  const code = (e as { code?: unknown } | null)?.code;
+  return e instanceof Error && typeof code === 'string' && code.length === 5;
+}
+
+export class UnitEnvelope {
+  /** Listas dos grupos 1 e 2: as constantes de produção. Só a subclasse do módulo interno as troca. */
+  protected lists: SqlStateLists = PRODUCTION_SQLSTATE_LISTS;
+  /** Gancho só de teste do (m19)(o): inerte por padrão. */
+  protected onRfqListenerInstall: () => void = () => {};
+  private readonly openFailureLimiter: RateLimiter;
+  private readonly inflight = new Map<ChannelId, Loan>();
+
+  constructor(private readonly deps: EnvelopeDeps) {
+    this.openFailureLimiter = new RateLimiter(deps.clock.time);
+  }
+
+  /** Listas em uso (TSQ1 confere a identidade com as constantes de produção). */
+  get sqlstateLists(): SqlStateLists { return this.lists; }
+
+  /**
+   * Destruição local da conexão em uso no canal (timer de SF e encerramento ligam aqui no PR 2c). Na abertura é
+   * grupo 3; com `COMMIT` pendente, contenção sem o passo 3.
+   */
+  abortLocal(channel: ChannelId): boolean {
+    const loan = this.inflight.get(channel);
+    if (!loan) return false;
+    loan.localDestroyed = true;
+    this.destroyStream(loan);
+    return true;
+  }
+
+  async run<T>(spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
+    if (!isUnitKind(spec.kind)) throw new Error(`unitKind desconhecido: ${String(spec.kind)}`);
+    if (!SYNC_COMMIT_LEVELS.includes(spec.syncCommit)) throw new Error('synchronous_commit fora da lista fechada');
+    for (const v of [spec.timeouts.lockTimeoutMs, spec.timeouts.statementTimeoutMs, spec.timeouts.idleInTxTimeoutMs]) {
+      if (!Number.isInteger(v) || v <= 0) throw new Error('timeout de unidade inválido');
+    }
+    return runInProtocolContext({ kind: 'unit', unitKind: spec.kind }, () => this.runInContext(spec));
+  }
+
+  private async runInContext<T>(spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
+    if (this.deps.orphans.blocked(spec.channel)) return { status: 'channel_blocked' };
+    const t0 = this.deps.clock.time.now();
+    const client = await this.acquire(spec);
+    if (!client) return { status: 'acquire_failed', reason: 'timeout' };
+    if (client instanceof Error) return { status: 'acquire_failed', reason: 'error' };
+    const loan = this.lend(client);
+    this.inflight.set(spec.channel, loan);
+    try {
+      const failure = await this.open(loan, spec);
+      if (failure) {
+        this.destroy(loan);
+        return this.reportOpenFailure(spec, failure, t0);
+      }
+      return await this.bodyAndCommit(loan, spec);
+    } finally {
+      if (this.inflight.get(spec.channel) === loan) this.inflight.delete(spec.channel);
+    }
+  }
+
+  private acquire<T>(spec: UnitSpec<T>): Promise<pg.PoolClient | Error | null> {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => { done = true; resolve(null); }, spec.acquireTimeoutMs);
+      // @s6-capture-begin: a captura (beforeAcquire) e o pedido de conexão no mesmo bloco síncrono.
+      spec.beforeAcquire?.();
+      const pending = this.deps.pool.connect();
+      // @s6-capture-end
+      pending.then(
+        (c) => { if (done) { c.release(); return; } done = true; clearTimeout(timer); resolve(c); },
+        (e: Error) => { if (done) return; done = true; clearTimeout(timer); resolve(e); },
+      );
+    });
+  }
+
+  private lend(client: pg.PoolClient): Loan {
+    const loan: Loan = { client, ended: false, localDestroyed: false, destroyed: false, notices: 0, rfq: 0, rfqWaiters: [], endWaiters: [], rfqListenerInstalled: false, cleanup: [] };
+    const onError = () => { loan.ended = true; for (const w of loan.endWaiters.splice(0)) w(); };
+    const onEnd = onError;
+    const onNotice = () => { loan.notices++; };
+    client.on('error', onError);
+    client.on('end', onEnd);
+    client.on('notice', onNotice);
+    loan.cleanup.push(() => { client.removeListener('error', onError); client.removeListener('end', onEnd); client.removeListener('notice', onNotice); });
+    const stream = (client as unknown as { connection?: { stream?: NodeJS.EventEmitter } }).connection?.stream;
+    if (stream) {
+      const onClose = () => onError();
+      stream.on('close', onClose);
+      loan.cleanup.push(() => stream.removeListener('close', onClose));
+    }
+    return loan;
+  }
+
+  private installRfqListener(loan: Loan): void {
+    try {
+      this.onRfqListenerInstall();
+      const con = (loan.client as unknown as { connection: NodeJS.EventEmitter }).connection;
+      const onRfq = () => { loan.rfq++; for (const w of loan.rfqWaiters.splice(0)) w(); };
+      con.on('readyForQuery', onRfq);
+      loan.cleanup.push(() => con.removeListener('readyForQuery', onRfq));
+      loan.rfqListenerInstalled = true;
+    } catch {
+      loan.rfqListenerInstalled = false;
+    }
+  }
+
+  private openingStatements<T>(spec: UnitSpec<T>): string[] {
+    const t = spec.timeouts;
+    return [
+      OPEN_MODE_A,
+      "SET LOCAL client_min_messages = 'warning'",
+      `SET LOCAL synchronous_commit = ${spec.syncCommit}`,
+      `SET LOCAL lock_timeout = ${t.lockTimeoutMs}`,
+      `SET LOCAL statement_timeout = ${t.statementTimeoutMs}`,
+      `SET LOCAL idle_in_transaction_session_timeout = ${t.idleInTxTimeoutMs}`,
+    ];
+  }
+
+  /** Fase de abertura. Devolve `null` no sucesso ou a falha a classificar. Nunca envia `ROLLBACK`. */
+  private async open<T>(loan: Loan, spec: UnitSpec<T>): Promise<OpenFailure | null> {
+    const status = (loan.client as unknown as { getTransactionStatus(): string | null }).getTransactionStatus();
+    if (status !== 'I') return new OpenFailure('tx_status_not_idle');
+    this.installRfqListener(loan);
+    const statements = this.openingStatements(spec);
+    for (let i = 0; i < statements.length; i++) {
+      if (loan.ended || loan.localDestroyed) return new OpenFailure(loan.localDestroyed ? 'local_destroy' : 'connection_ended');
+      const rfqBefore = loan.rfq;
+      const sentAt = Date.now();
+      let res: pg.QueryResult;
+      try {
+        res = await loan.client.query({ text: statements[i], query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
+      } catch (e) {
+        if (loan.localDestroyed) return new OpenFailure('local_destroy');
+        if (isQueryTimeout(e)) return new OpenFailure('query_timeout');
+        if (isServerError(e)) {
+          if (!loan.rfqListenerInstalled) return new OpenFailure('rfq_listener_unavailable', e.code, e.severity);
+          const rest = Math.max(0, spec.queryTimeoutMs - (Date.now() - sentAt));
+          const seen = await this.waitRfqOrEnd(loan, rfqBefore, rest);
+          if (loan.localDestroyed) return new OpenFailure('local_destroy');
+          if (seen === 'rfq') return new OpenFailure('sqlstate', e.code, e.severity);
+          return new OpenFailure(seen === 'end' ? 'error_then_end' : 'error_without_rfq', e.code, e.severity);
+        }
+        return new OpenFailure(loan.ended ? 'connection_ended' : 'protocol_error');
+      }
+      if (loan.localDestroyed) return new OpenFailure('local_destroy');
+      if (loan.ended) return new OpenFailure('connection_ended');
+      if (loan.notices > 0) return new OpenFailure('notice');
+      const expected = i === 0 ? 'BEGIN' : 'SET';
+      if (res.command !== expected || (loan.rfqListenerInstalled && loan.rfq <= rfqBefore)) return new OpenFailure('unexpected_results');
+    }
+    return null;
+  }
+
+  private waitRfqOrEnd(loan: Loan, rfqBefore: number, timeoutMs: number): Promise<'rfq' | 'end' | 'timeout'> {
+    if (loan.rfq > rfqBefore) return Promise.resolve('rfq');
+    if (loan.ended) return Promise.resolve('end');
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v: 'rfq' | 'end' | 'timeout') => { if (done) return; done = true; clearTimeout(t); resolve(v); };
+      const t = setTimeout(() => finish('timeout'), timeoutMs);
+      loan.rfqWaiters.push(() => finish('rfq'));
+      loan.endWaiters.push(() => finish('end'));
+    });
+  }
+
+  private reportOpenFailure<T>(spec: UnitSpec<T>, f: OpenFailure, t0: number): UnitOutcome<T> {
+    const group = classifyOpenFailure(f.category, f.sqlstate, this.lists);
+    const key = `${spec.kind}|${group}|${f.sqlstate ?? ''}`;
+    const r = this.openFailureLimiter.hit(key);
+    if (r.emit) {
+      this.deps.events('worker.unit_open_failure', levelOfGroup(group), {
+        unit_kind: spec.kind, channel: spec.channel, group, category: f.category, sqlstate: f.sqlstate ?? null,
+        severity_raw: f.severity ?? null, worker_id: this.deps.workerId, pid: null,
+        elapsed_ms: this.deps.clock.time.now() - t0, suppressed: r.suppressed,
+      });
+    }
+    const reason = pauseReasonOfGroup(group);
+    if (reason) this.deps.onPauseEntry(reason);
+    return { status: 'open_failed', group, category: f.category, sqlstate: f.sqlstate };
+  }
+
+  private makeTx<T>(loan: Loan, spec: UnitSpec<T>, state: { unknown: boolean }): UnitTx {
+    const tx = {
+      [UNIT_TX]: true as const,
+      query: async <R extends pg.QueryResultRow>(text: string, values?: unknown[]) => {
+        try {
+          return await loan.client.query<R>({ text, values, query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
+        } catch (e) {
+          if (isQueryTimeout(e) || loan.ended || loan.localDestroyed || !isServerError(e)) state.unknown = true;
+          throw e;
+        }
+      },
+    };
+    return Object.freeze(tx) as UnitTx;
+  }
+
+  private async bodyAndCommit<T>(loan: Loan, spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
+    const state = { unknown: false };
+    let value: T;
+    try {
+      value = await spec.body(this.makeTx(loan, spec, state));
+    } catch (error) {
+      if (state.unknown || loan.ended || loan.localDestroyed) {
+        this.destroy(loan); // resultado desconhecido numa instrução do corpo: sem ROLLBACK na mesma conexão
+        return { status: 'body_failed', error, unknown: true };
+      }
+      try {
+        await loan.client.query({ text: 'ROLLBACK', query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
+        this.release(loan);
+      } catch {
+        this.destroy(loan);
+      }
+      return { status: 'body_failed', error, unknown: false };
+    }
+    return this.commit(loan, spec, value);
+  }
+
+  private async commit<T>(loan: Loan, spec: UnitSpec<T>, value: T): Promise<UnitOutcome<T>> {
+    if (this.deps.orphans.blocked(spec.channel)) {
+      // Inalcançável com uma unidade por canal; por segurança, nenhum segundo COMMIT no canal.
+      this.destroy(loan);
+      return { status: 'commit_unknown', orphan: false };
+    }
+    const identity = identityOf(loan.client);
+    const noticesBefore = loan.notices;
+    let late!: () => void;
+    const lateResponse = new Promise<void>((r) => { late = r; });
+    const rfqBefore = loan.rfq;
+    loan.rfqWaiters.push(() => { if (loan.rfq > rfqBefore) late(); });
+    let tag: string | undefined;
+    let error: { sqlstate?: string; severity?: string } | undefined;
+    let timedOut = false;
+    try {
+      const res = await loan.client.query({ text: 'COMMIT', query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
+      tag = res.command;
+    } catch (e) {
+      if (isQueryTimeout(e)) timedOut = true;
+      else if (isServerError(e)) error = { sqlstate: e.code, severity: e.severity };
+    }
+    const connectionLost = loan.ended || loan.localDestroyed || (!timedOut && !error && tag === undefined);
+    const outcome: CommitOutcome = classifyCommit({ tag, notices: loan.notices - noticesBefore, error, connectionLost, timedOut, cancelRequested: false });
+    if (outcome === 'confirmed') { this.release(loan); return { status: 'committed', value }; }
+    if (outcome === 'not_confirmed') {
+      this.release(loan);
+      return { status: 'commit_not_confirmed', value, sqlstate: error?.sqlstate };
+    }
+    // Desconhecido: conexão suspeita, nunca ROLLBACK; pausa.
+    this.deps.onPauseEntry('commit_unknown');
+    const responseReceived = !timedOut && !connectionLost; // aviso: a resposta chegou, o processo está livre
+    if (responseReceived || !identity) {
+      this.destroy(loan);
+      return { status: 'commit_unknown', orphan: false };
+    }
+    const socketOpen = timedOut && !loan.ended && !loan.localDestroyed;
+    if (!socketOpen) this.destroyStream(loan);
+    this.deps.orphans.add(spec.channel, identity);
+    this.deps.contain({ channel: spec.channel, identity, socketOpen, lateResponse, destroy: () => this.destroy(loan) });
+    return { status: 'commit_unknown', orphan: true };
+  }
+
+  private destroyStream(loan: Loan): void {
+    const stream = (loan.client as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream;
+    try { stream?.destroy(); } catch { /* já destruído */ }
+  }
+
+  /** Destrói sem `ROLLBACK`: socket primeiro (nenhum byte a mais), depois `release(true)`. Idempotente. */
+  private destroy(loan: Loan): void {
+    if (loan.destroyed) return;
+    loan.destroyed = true;
+    this.destroyStream(loan);
+    for (const f of loan.cleanup.splice(0)) f();
+    loan.client.on('error', () => {}); // o pg pode emitir 'error' depois da destruição; sem ouvinte, o processo cairia
+    loan.client.release(true);
+  }
+
+  private release(loan: Loan): void {
+    if (loan.destroyed) return;
+    loan.destroyed = true;
+    for (const f of loan.cleanup.splice(0)) f();
+    loan.client.release();
+  }
+}
+
+/** Envoltório de produção: sempre com as constantes congeladas e o gancho inerte. */
+export function createEnvelope(deps: EnvelopeDeps): UnitEnvelope {
+  return new UnitEnvelope(deps);
+}

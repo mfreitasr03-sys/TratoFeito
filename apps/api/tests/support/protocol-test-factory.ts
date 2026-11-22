@@ -1,0 +1,26 @@
+/**
+ * Módulo de suporte a testes que injeta a lista de teste de SQLSTATE (SYSTEM_ARCHITECTURE §3.4, "Lista de teste").
+ * A S8 exige que só arquivos de `apps/api/tests/` o importem. Lança se `NODE_ENV` não for `test`.
+ *
+ * Códigos fictícios da classe `ZT`, que o PostgreSQL não usa (apêndice "PostgreSQL Error Codes" do PostgreSQL 16:
+ * classes 00–58, F0, HV, P0 e XX). Não é evidência de homologação e não altera as listas de produção.
+ */
+import type { EnvelopeDeps } from '../../src/worker/protocol/envelope.js';
+import { InternalUnitEnvelope } from '../../src/worker/protocol/envelope-internal.js';
+import type { SqlStateLists } from '../../src/worker/protocol/open-classify.js';
+
+export const TEST_GROUP1_CODE = 'ZT001';
+export const TEST_GROUP2_CODE = 'ZT002';
+
+function assertTestEnv(): void {
+  if (process.env.NODE_ENV !== 'test') throw new Error('a lista de teste de SQLSTATE só existe com NODE_ENV=test');
+}
+
+export function testSqlStateLists(): SqlStateLists {
+  assertTestEnv();
+  return { group1: [TEST_GROUP1_CODE], group2: [TEST_GROUP2_CODE] };
+}
+
+export function createTestEnvelope(deps: EnvelopeDeps, opts: { onRfqListenerInstall?: () => void } = {}): InternalUnitEnvelope {
+  return new InternalUnitEnvelope(deps, { lists: testSqlStateLists(), onRfqListenerInstall: opts.onRfqListenerInstall });
+}
