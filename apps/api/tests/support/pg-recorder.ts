@@ -19,14 +19,20 @@
  * próprio `ReadyForQuery`) recebe o estado dessa mensagem; uma consulta que termina com erro do **servidor**
  * (`pg.DatabaseError`) fora dele aguarda o próximo `ReadyForQuery` da mesma conexão, que o protocolo envia depois
  * de todo `ErrorResponse` de consulta e antes de o `Client` enviar a consulta seguinte. Um erro que não vem do
- * servidor (conexão encerrada, cliente não consultável, erro de envio) não tem `ReadyForQuery` próprio: o estado
- * fica `null`, com `rfq = 'none'`, e a consulta conta como não resolvida; o mesmo vale para a consulta que aguardava
- * um `ReadyForQuery` quando a conexão terminou.
+ * servidor não tem `ReadyForQuery` próprio: o estado fica `null`, com `rfq = 'none'`, e o motivo (`noneReason`) é
+ * `ended` (a conexão terminou com a consulta emitida, inclusive a que aguardava um `ReadyForQuery`), `timeout` (o prazo
+ * de leitura do pg estourou com a conexão viva; a consulta fica acompanhada até o fim da conexão, PR2A3-01) ou `local`
+ * (erro produzido no cliente com a conexão viva: erro de envio, cliente não consultável).
  *
- * Regra de resolução (`evaluateR1`, PR2A2-01): a última consulta de um `Client` cuja conexão terminou antes do
- * `ReadyForQuery` é terminal (não reprova, e o estado dela fica desconhecido); consultas com *pipeline*, objetos
- * *submittable*, consultas sem desfecho, com estado desconhecido e a conexão viva, emitidas depois do fim, ou
- * posteriores a uma consulta não resolvida no mesmo `Client` reprovam. Estado ausente nunca vira sucesso. A isenção do autoteste é decidida SÓ pela marca de papel (`=== 'autotest'`).
+ * Regra de resolução (`evaluateR1`, PR2A2-01, PR2A3-01, PR2A3-02, PR2A2-02): por `Client`, em ordem de emissão, é
+ * **terminal** (não reprova; estado desconhecido, nunca sucesso) só a ÚLTIMA consulta, emitida com a conexão viva e
+ * consultável, cuja conexão terminou antes do `ReadyForQuery` (`ended`) ou terminou depois de um estouro de prazo
+ * (`timeout` com `connEndedAfterTimeout`). Reprovam: *pipeline*, *submittable*, desfecho pendente, callback chamado
+ * mais de uma vez, estado desconhecido com a conexão viva (`local`, ou `timeout` sem o fim da conexão), consulta
+ * emitida depois do fim (`after-end`: stream já destruído, fim ou erro já observados, ou `Client` não consultável),
+ * conexão terminada numa consulta que não é a última, e qualquer consulta posterior a uma não resolvida no mesmo
+ * `Client`. Estado ausente nunca vira sucesso. A isenção do autoteste é decidida SÓ pela marca de papel
+ * (`=== 'autotest'`).
  * Limite: só vê o `pg` resolvido pela aplicação e os caminhos exercitados.
  */
 import pg from 'pg';
@@ -59,8 +65,10 @@ export interface QueryRecord {
   untracked?: 'pipeline' | 'submittable';
   /**
    * Por que não haverá `ReadyForQuery` (`rfq = 'none'`): `ended` — a conexão terminou (fechada pelo servidor,
-   * destruída ou com erro de socket) com a consulta já emitida; `local` — erro produzido no cliente com a conexão viva
-   * (erro de envio, cliente não consultável), estado desconhecido.
+   * destruída ou com erro de socket) com a consulta já emitida; `timeout` — o prazo de leitura do pg
+   * (`query_timeout`) estourou com a conexão viva; só pode virar terminal se a conexão terminar depois
+   * (`connEndedAfterTimeout`), e reprova enquanto ela continuar viva (PR2A3-01); `local` — erro produzido no cliente
+   * com a conexão viva (erro de envio, cliente não consultável), estado desconhecido, sempre reprova.
    */
   noneReason?: 'ended' | 'local' | 'timeout';
   /**
@@ -83,7 +91,7 @@ export interface QueryRecord {
 export type R1Violation =
   | 'pending'           // sem desfecho
   | 'untracked'         // pipeline ou submittable
-  | 'unknown-state'     // ReadyForQuery sem estado válido, erro local com conexão viva, ou ReadyForQuery que não veio com a conexão viva
+  | 'unknown-state'     // estado desconhecido com a conexão viva: ReadyForQuery sem estado válido, erro local, estouro de prazo sem o fim da conexão, ou ReadyForQuery aguardado que não veio
   | 'after-end'         // emitida depois de a conexão terminar
   | 'after-unresolved'  // emitida no mesmo Client depois de uma consulta não resolvida
   | 'ended-not-last'    // conexão terminou nela, mas há consulta posterior no mesmo Client (que também reprova)
@@ -92,7 +100,11 @@ export type R1Violation =
 export interface R1Evaluation {
   /** Consultas com estado informado pelo servidor. */
   resolved: QueryRecord[];
-  /** Última consulta de um Client cuja conexão terminou antes do ReadyForQuery: terminal, não reprova. */
+  /**
+   * Última consulta de um Client, emitida com a conexão viva e consultável, cuja conexão terminou antes do
+   * ReadyForQuery (`ended`) ou depois de um estouro de prazo (`timeout` + `connEndedAfterTimeout`): terminal, não
+   * reprova, estado `null`.
+   */
   terminal: QueryRecord[];
   /** Consultas que reprovam o R1. */
   violations: { query: QueryRecord; kind: R1Violation }[];
@@ -101,12 +113,15 @@ export interface R1Evaluation {
 /**
  * Regra do R1 para o estado das consultas (PR2A2-01). Por `Client`, em ordem de emissão:
  * - `resolved`: desfecho conhecido e estado `I`/`T`/`E` lido do `ReadyForQuery` da própria consulta;
- * - `terminal`: a ÚLTIMA consulta do `Client`, emitida com a conexão viva, cuja conexão terminou antes do
- *   `ReadyForQuery` (`rfq = 'none'`, `noneReason = 'ended'`). Não reprova: não existe consulta posterior cujo estado de
- *   partida dependa dela (por exemplo, os casos de conexão destruída ou fechada do TY3 (m19)(iii)). Nunca conta como
- *   sucesso: o estado da transação dela fica desconhecido (`txStatusAfter = null`);
- * - reprova (`violations`): desfecho pendente; consulta não acompanhada; estado desconhecido com a conexão viva;
- *   consulta emitida depois do fim da conexão; e **qualquer consulta posterior, no mesmo `Client`, a uma consulta
+ * - `terminal`: a ÚLTIMA consulta do `Client`, emitida com a conexão viva e consultável, cuja conexão terminou antes do
+ *   `ReadyForQuery` (`rfq = 'none'`, `noneReason = 'ended'`) ou terminou depois de um estouro do prazo de leitura
+ *   (`noneReason = 'timeout'`, `connEndedAfterTimeout`; PR2A3-01). Não reprova: não existe consulta posterior cujo
+ *   estado de partida dependa dela (por exemplo, os casos de conexão destruída ou fechada do TY3 (m19)(iii)). Nunca
+ *   conta como sucesso: o estado da transação dela fica desconhecido (`txStatusAfter = null`);
+ * - reprova (`violations`): desfecho pendente; consulta não acompanhada; callback chamado mais de uma vez (PR2A2-02);
+ *   estado desconhecido com a conexão viva (inclusive estouro de prazo sem o fim da conexão); consulta emitida depois
+ *   do fim da conexão (`after-end`, inclusive com o stream já destruído antes do `'close'`; PR2A3-02); conexão
+ *   terminada numa consulta que não é a última; e **qualquer consulta posterior, no mesmo `Client`, a uma consulta
  *   não resolvida** (inclusive a uma que seria terminal se fosse a última).
  */
 export function evaluateR1(queries: QueryRecord[]): R1Evaluation {
@@ -296,7 +311,9 @@ export function installPgRecorder(): Recorder {
     if (track?.broken || this.connection?.stream?.destroyed === true || this._ending === true || this._queryable === false) {
       q.issuedAfterEnd = true;
     }
-    const readTimeout = (config && typeof config === 'object' ? config.query_timeout : undefined) ?? this.connectionParameters?.query_timeout;
+    // PR2A4-01: mesma semântica do pg 8.23.1 (`config.query_timeout || this.connectionParameters.query_timeout`,
+    // client.js:702): um `query_timeout` falso na consulta (0, null, false) cede ao prazo da conexão
+    const readTimeout = (config && typeof config === 'object' ? config.query_timeout : undefined) || this.connectionParameters?.query_timeout;
     const finish = (err: unknown) => {
       // PR2A2-02: o pg pode chamar o callback mais de uma vez; o primeiro desfecho prevalece, um erro nunca vira sucesso,
       // e a consulta reprova (`multiple-callbacks`)

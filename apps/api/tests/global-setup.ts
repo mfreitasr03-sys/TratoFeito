@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import pg from 'pg';
 import type { GlobalSetupContext } from 'vitest/node';
-import { acquireClusterLock, deactivateOwned, provisionS02, releaseClusterLock } from './support/s02-provision.js';
+import { acquireClusterLock, cleanupSteps, deactivateOwnedAt, errorAfterSetupFailure, provisionS02, releaseClusterLock, runCleanup } from './support/s02-provision.js';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -26,11 +26,8 @@ export default async function setup({ provide }: GlobalSetupContext) {
   try {
     return await setupWithLock(url, provide, release, owned);
   } catch (e) {
-    // falha no meio do setup: não deixa credencial temporária ativa, e não toca em role de terceiros
-    const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
-    await t.connect().then(() => deactivateOwned(t, owned)).catch(() => {}).finally(() => t.end().catch(() => {}));
-    await release().catch(() => {});
-    throw e;
+    // falha no meio do setup: tenta a limpeza inteira (credenciais desta execução e trava) e preserva todos os erros
+    throw await errorAfterSetupFailure(e, cleanupSteps(() => deactivateOwnedAt(url, owned), release, owned));
   }
 }
 
@@ -54,16 +51,8 @@ async function setupWithLock(url: string, provide: GlobalSetupContext['provide']
   } finally {
     await a.end();
   }
-  // Teardown (PR2A-06, PR2A2-05): desativa as credenciais temporárias desta execução e libera a trava do cluster;
-  // falha explicitamente se a trava tiver sido perdida durante a suíte.
-  return async () => {
-    const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
-    try {
-      await t.connect();
-      await deactivateOwned(t, owned);
-    } finally {
-      await t.end().catch(() => {});
-      await release();
-    }
-  };
+  // Teardown (PR2A-06, PR2A2-05, PR2A4-03): desativa as credenciais temporárias desta execução e libera a trava do
+  // cluster; as duas etapas sempre rodam, e qualquer falha (inclusive a perda da trava) faz o teardown falhar com
+  // todas as falhas visíveis.
+  return () => runCleanup(cleanupSteps(() => deactivateOwnedAt(url, owned), release, owned));
 }

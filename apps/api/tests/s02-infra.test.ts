@@ -6,8 +6,10 @@
 import net from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
-import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, deactivateOwned, ensureRole, provisionRoles, releaseClusterLock, ROLES, scramVerifier } from './support/s02-provision.js';
-import { adminClient, auditAfter, fixtureClient, fixtureLeaks, roleClient, writeMarker, FIXTURE_APP } from './support/s02-db.js';
+import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, cleanupSteps, deactivateOwned, deactivateOwnedAt, ensureRole, errorAfterSetupFailure, provisionRoles, releaseClusterLock, ROLES, runCleanup, scramVerifier } from './support/s02-provision.js';
+import { adminClient, auditAfter, fixtureClient, fixtureLeaks, roleClient, roleClientConfig, writeMarker, FIXTURE_APP } from './support/s02-db.js';
+
+const roleClientConfigFor = (app: string) => roleClientConfig(ROLES.diag, app);
 import { evaluateR1, installPgRecorder, PROTOCOL_ROLE, splitStatements, type QueryRecord } from './support/pg-recorder.js';
 import { ManualClock, macrotaskTurn, realSetImmediate, signal } from './support/manual-clock.js';
 import { systemClock } from '../src/shared/clock.js';
@@ -963,5 +965,99 @@ describe('S0.2 PR 2a — role de terceiros e trava por cluster (PR2A2-04, PR2A2-
     try { await other.query('SELECT pg_terminate_backend($1)', [pid]); } finally { await releaseClusterLock(other, [0x54460002, 98]); }
     await new Promise((r) => setTimeout(r, 100));
     await expect(releaseClusterLock(lost, key)).rejects.toThrow(/trava por cluster caiu durante a suíte/);
+  });
+});
+
+describe('S0.2 PR 2a — query_timeout 0 na consulta com prazo na conexão (PR2A4-01)', () => {
+  const SLOW = 'SELECT pg_sleep(5)';
+  const until = (c: pg.Client, ev: string) => new Promise((r) => (c as any).connection.once(ev, r));
+
+  it('o pg aplica o prazo da conexão (||); o registro acompanha o estouro e, com a conexão destruída, é terminal', async () => {
+    const rec = installPgRecorder();
+    const d = new pg.Client({ ...roleClientConfigFor('tfp1:s02infra-qt0c'), query_timeout: 150 } as any);
+    d.on('error', () => {});
+    let err: Error | null = null;
+    try {
+      await d.connect();
+      await d.query(MODE_A);
+      err = await d.query({ text: SLOW, query_timeout: 0 } as any).then(() => null, (e: unknown) => e as Error);
+      const ended = until(d, 'end');
+      (d as any).connection.stream.destroy();
+      await ended;
+      await macrotaskTurn();
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    expect(err?.message).toBe('Query read timeout'); // o prazo da conexão valeu, apesar do 0 na consulta
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.violations).toEqual([]);
+    expect(ev.terminal.map((q) => [q.text, q.noneReason, q.connEndedAfterTimeout])).toEqual([[SLOW, 'timeout', true]]);
+  });
+
+  it('com a conexão viva, o mesmo estouro reprova (estado desconhecido)', async () => {
+    const rec = installPgRecorder();
+    const d = new pg.Client({ ...roleClientConfigFor('tfp1:s02infra-qt0v'), query_timeout: 150 } as any);
+    d.on('error', () => {});
+    let ev;
+    try {
+      await d.connect();
+      await expect(d.query({ text: SLOW, query_timeout: 0 } as any)).rejects.toThrow('Query read timeout');
+      ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    } finally { (d as any).connection.stream.destroy(); await d.end().catch(() => {}); rec.uninstall(); }
+    expect(ev.violations.map((v) => [v.kind, v.query.noneReason])).toEqual([['unknown-state', 'timeout']]);
+  });
+});
+
+describe('S0.2 PR 2a — falhas simultâneas na limpeza (PR2A4-03)', () => {
+  const badUrl = () => { const u = new URL(process.env.DATABASE_URL!); u.port = '1'; return u.toString(); };
+  const lostLock = async (key: readonly [number, number]) => {
+    const lost = await acquireClusterLock(process.env.DATABASE_URL!, key);
+    lost.on('error', () => {});
+    const pid = (await lost.query('SELECT pg_backend_pid() AS p')).rows[0].p;
+    const other = await acquireClusterLock(process.env.DATABASE_URL!, [0x54460002, 97]);
+    try { await other.query('SELECT pg_terminate_backend($1)', [pid]); } finally { await releaseClusterLock(other, [0x54460002, 97]); }
+    await new Promise((r) => setTimeout(r, 100));
+    return lost;
+  };
+
+  it('desativação e liberação da trava falham juntas: as duas etapas rodam e as duas falhas aparecem', async () => {
+    const key = [0x54460002, 96] as const;
+    const lost = await lostLock(key);
+    let ran = 0;
+    const owned = new Set([ROLES.hostile, ROLES.diag]);
+    const steps = cleanupSteps(
+      async () => { ran++; await deactivateOwnedAt(badUrl(), owned); },
+      async () => { ran++; await releaseClusterLock(lost, key); },
+      owned,
+    );
+    const err = await runCleanup(steps).then(() => null, (e: unknown) => e as AggregateError);
+    expect(ran).toBe(2);
+    expect(err).toBeInstanceOf(AggregateError);
+    expect(err!.errors).toHaveLength(2);
+    expect(err!.message).toMatch(/limpeza incompleta \(2 de 2 etapas falharam\)/);
+    expect(err!.message).toMatch(/desativação das credenciais temporárias falhou \(roles desta execução: tf_proto_hostile, tf_proto_diag; podem continuar com LOGIN\)/);
+    expect(err!.message).toMatch(/trava por cluster caiu durante a suíte/);
+    expect((err!.errors[0] as Error).cause).toBeInstanceOf(Error);
+  });
+
+  it('só a desativação falha: a trava ainda é liberada, e o erro nomeia a desativação', async () => {
+    const key = [0x54460002, 95] as const;
+    const lock = await acquireClusterLock(process.env.DATABASE_URL!, key);
+    const owned = new Set([ROLES.diag]);
+    const err = await runCleanup(cleanupSteps(() => deactivateOwnedAt(badUrl(), owned), () => releaseClusterLock(lock, key), owned))
+      .then(() => null, (e: unknown) => e as AggregateError);
+    expect(err!.errors).toHaveLength(1);
+    expect(err!.message).toMatch(/1 de 2 etapas falharam\): desativação das credenciais temporárias falhou/);
+    const again = await acquireClusterLock(process.env.DATABASE_URL!, key); // liberada mesmo com a falha anterior
+    await releaseClusterLock(again, key);
+  });
+
+  it('sem falhas, a limpeza termina sem erro; falha do setup preserva o erro original e os da limpeza', async () => {
+    await expect(runCleanup([{ name: 'a', run: async () => {} }, { name: 'b', run: async () => {} }])).resolves.toBeUndefined();
+    const original = new Error('falha original do setup');
+    const ok = await errorAfterSetupFailure(original, [{ name: 'a', run: async () => {} }]);
+    expect(ok).toBe(original);
+    const both = await errorAfterSetupFailure(original, [{ name: 'desativação', run: async () => { throw new Error('x'); } }, { name: 'trava', run: async () => { throw new Error('y'); } }]) as AggregateError;
+    expect(both).toBeInstanceOf(AggregateError);
+    expect(both.errors[0]).toBe(original);
+    expect(both.message).toMatch(/o setup falhou \(falha original do setup\) e a limpeza também: .*desativação: x \| trava: y/);
   });
 });

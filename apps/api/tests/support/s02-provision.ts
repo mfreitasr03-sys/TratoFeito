@@ -175,6 +175,60 @@ export async function deactivateOwned(c: pg.Client, owned: ReadonlySet<string>, 
   }
 }
 
+/** Desativa, por uma conexão própria, as credenciais das roles desta execução (`owned`). */
+export async function deactivateOwnedAt(url: string, owned: ReadonlySet<string>): Promise<void> {
+  const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
+  try {
+    await t.connect();
+    await deactivateOwned(t, owned);
+  } finally {
+    await t.end().catch(() => {});
+  }
+}
+
+export interface CleanupStep { name: string; run: () => Promise<void> }
+
+/**
+ * Limpeza obrigatória da suíte (PR2A4-03): executa TODAS as etapas, mesmo que alguma falhe, e só termina sem erro se
+ * todas tiverem terminado. Se alguma falhar, lança um `AggregateError` com um erro por etapa (com a causa original em
+ * `cause`) e uma mensagem que nomeia cada etapa que falhou, para que nenhuma falha esconda outra.
+ */
+export async function runCleanup(steps: CleanupStep[]): Promise<void> {
+  const errors: Error[] = [];
+  for (const st of steps) {
+    try {
+      await st.run();
+    } catch (e) {
+      const cause = e instanceof Error ? e : new Error(String(e));
+      errors.push(new Error(`${st.name}: ${cause.message}`, { cause }));
+    }
+  }
+  if (errors.length) {
+    throw new AggregateError(errors, `provisionamento S0.2: limpeza incompleta (${errors.length} de ${steps.length} etapas falharam): `
+      + errors.map((e) => e.message).join(' | '));
+  }
+}
+
+/** Etapas da limpeza: credenciais primeiro (para outra execução nunca começar com elas ativas), trava depois. */
+export function cleanupSteps(deactivate: () => Promise<void>, release: () => Promise<void>, owned: ReadonlySet<string>): CleanupStep[] {
+  const names = [...owned].join(', ') || 'nenhuma';
+  return [
+    { name: `desativação das credenciais temporárias falhou (roles desta execução: ${names}; podem continuar com LOGIN)`, run: deactivate },
+    { name: 'liberação da trava por cluster falhou', run: release },
+  ];
+}
+
+/** Falha do setup: tenta a limpeza inteira e devolve um erro que preserva a falha original e as da limpeza. */
+export async function errorAfterSetupFailure(original: unknown, steps: CleanupStep[]): Promise<unknown> {
+  try {
+    await runCleanup(steps);
+    return original;
+  } catch (cleanupErr) {
+    const o = original instanceof Error ? original : new Error(String(original));
+    return new AggregateError([o, cleanupErr], `provisionamento S0.2: o setup falhou (${o.message}) e a limpeza também: ${(cleanupErr as Error).message}`);
+  }
+}
+
 export async function provisionS02(c: pg.Client, owned?: Set<string>): Promise<S02Provisioned> {
   const who = (await c.query(`SELECT current_user AS u, current_database() AS db,
       (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
