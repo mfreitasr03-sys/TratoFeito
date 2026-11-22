@@ -59,3 +59,11 @@ export function deriveParams(p: ProtocolParams): DerivedParams {
   return Object.freeze({ ...p, queryTimeoutMs, acquireTimeoutMs, containmentWaitMs, containmentBoundMs,
     terminateAgeMs: queryTimeoutMs + containmentBoundMs });
 }
+
+/** Violação de configuração do protocolo: no boot, saída com código 1 (PR 2c liga o boot). */
+export class ProtocolConfigViolation extends Error {
+  constructor(readonly code: string, message: string, readonly detail?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ProtocolConfigViolation';
+  }
+}
