@@ -62,9 +62,21 @@ export interface QueryRecord {
    * destruída ou com erro de socket) com a consulta já emitida; `local` — erro produzido no cliente com a conexão viva
    * (erro de envio, cliente não consultável), estado desconhecido.
    */
-  noneReason?: 'ended' | 'local';
-  /** A consulta foi emitida depois de a conexão já ter terminado. */
+  noneReason?: 'ended' | 'local' | 'timeout';
+  /**
+   * A consulta foi emitida com a conexão já terminada ou não consultável: stream destruído
+   * (`connection.stream.destroyed`, API pública do Node, verdadeiro logo depois de `destroy()`, antes do `'close'`),
+   * fim ou erro já observados na conexão, ou `Client` encerrando/não consultável (`_ending`, `_queryable`, só leitura).
+   * Nunca pode ser terminal (PR2A3-02).
+   */
   issuedAfterEnd?: boolean;
+  /**
+   * Prazo de leitura do pg (`query_timeout`) estourado com a conexão viva (PR2A3-01): `true` quando a conexão terminou
+   * depois do estouro. Enquanto a conexão continuar viva, a consulta reprova (estado desconhecido).
+   */
+  connEndedAfterTimeout?: boolean;
+  /** Quantas vezes o pg chamou o callback da consulta (PR2A2-02: pode chamar duas vezes, por exemplo no Bind). */
+  callbacks: number;
 }
 
 /** Classificação do R1 para o estado de cada consulta (PR2A2-01). */
@@ -74,7 +86,8 @@ export type R1Violation =
   | 'unknown-state'     // ReadyForQuery sem estado válido, erro local com conexão viva, ou ReadyForQuery que não veio com a conexão viva
   | 'after-end'         // emitida depois de a conexão terminar
   | 'after-unresolved'  // emitida no mesmo Client depois de uma consulta não resolvida
-  | 'ended-not-last';   // conexão terminou nela, mas há consulta posterior no mesmo Client (que também reprova)
+  | 'ended-not-last'    // conexão terminou nela, mas há consulta posterior no mesmo Client (que também reprova)
+  | 'multiple-callbacks'; // o pg chamou o callback mais de uma vez (desfecho ambíguo; PR2A2-02)
 
 export interface R1Evaluation {
   /** Consultas com estado informado pelo servidor. */
@@ -113,9 +126,11 @@ export function evaluateR1(queries: QueryRecord[]): R1Evaluation {
       if (q.outcome === 'pending') kind = 'pending';
       else if (q.untracked) kind = 'untracked';
       else if (q.issuedAfterEnd) kind = 'after-end';
+      else if (q.callbacks > 1) kind = 'multiple-callbacks';
       else if (q.rfq === 'observed' && q.txStatusAfter !== null) kind = null;
       else if (q.rfq === 'none' && q.noneReason === 'ended') ended = true;
-      else kind = 'unknown-state';
+      else if (q.rfq === 'none' && q.noneReason === 'timeout' && q.connEndedAfterTimeout) ended = true;
+      else kind = 'unknown-state'; // inclui estouro de prazo com a conexão ainda viva e erro local
       if (unresolvedBefore) kind = 'after-unresolved';
       if (!kind && ended && !last) kind = 'ended-not-last';
       if (kind) out.violations.push({ query: q, kind });
@@ -165,7 +180,7 @@ export interface Recorder {
   uninstall(): void;
 }
 
-interface ConnTrack { current: { status?: string } | null; awaiting: QueryRecord[]; broken: boolean }
+interface ConnTrack { current: { status?: string } | null; awaiting: QueryRecord[]; timedOut: QueryRecord[]; broken: boolean }
 
 let active: Recorder | null = null;
 
@@ -208,7 +223,7 @@ export function installPgRecorder(): Recorder {
     if (!con || typeof con.prependListener !== 'function') return null;
     let t = tracks.get(con);
     if (!t) {
-      const track: ConnTrack = { current: null, awaiting: [], broken: false };
+      const track: ConnTrack = { current: null, awaiting: [], timedOut: [], broken: false };
       const pre = (msg: any) => { track.current = msg ?? {}; };
       const post = (msg: any) => {
         const st = asStatus(msg?.status);
@@ -216,7 +231,12 @@ export function installPgRecorder(): Recorder {
         track.current = null;
       };
       // conexão encerrada: o ReadyForQuery aguardado não virá (por exemplo, sessão terminada pelo servidor)
-      const end = () => { for (const q of track.awaiting.splice(0)) { q.rfq = 'none'; q.noneReason = 'ended'; } track.current = null; };
+      const end = () => {
+        for (const q of track.awaiting.splice(0)) { q.rfq = 'none'; q.noneReason = 'ended'; }
+        // estouro de prazo seguido do fim da conexão (o envoltório destrói a conexão suspeita): candidato a terminal
+        for (const q of track.timedOut.splice(0)) q.connEndedAfterTimeout = true;
+        track.current = null;
+      };
       // antepostos ao `Client`: a conexão é marcada como terminada ANTES de o `Client` falhar as consultas em voo
       // (`_errorAllQueries`), para que o desfecho delas seja classificado como fim da conexão, e não como erro local
       const broke = () => { track.broken = true; };
@@ -263,7 +283,7 @@ export function installPgRecorder(): Recorder {
     const text: string = typeof config === 'string' ? config : (config?.text ?? '');
     const q: QueryRecord = {
       client: cr, text, statements: splitStatements(text), stack: new Error('pg-recorder').stack ?? '',
-      outcome: 'pending', txStatusAfter: null, rfq: 'pending',
+      outcome: 'pending', txStatusAfter: null, rfq: 'pending', callbacks: 0,
     };
     rec.queries.push(q);
     if (config && typeof config.submit === 'function') {
@@ -272,15 +292,33 @@ export function installPgRecorder(): Recorder {
     }
     if (cr.pipeline) q.untracked = 'pipeline';
     const track = q.untracked ? null : trackOf(this);
-    if (track?.broken) q.issuedAfterEnd = true;
+    // PR2A3-02: não depende só do 'close' — o stream já destruído (antes do 'close') ou o Client não consultável contam
+    if (track?.broken || this.connection?.stream?.destroyed === true || this._ending === true || this._queryable === false) {
+      q.issuedAfterEnd = true;
+    }
+    const readTimeout = (config && typeof config === 'object' ? config.query_timeout : undefined) ?? this.connectionParameters?.query_timeout;
     const finish = (err: unknown) => {
+      // PR2A2-02: o pg pode chamar o callback mais de uma vez; o primeiro desfecho prevalece, um erro nunca vira sucesso,
+      // e a consulta reprova (`multiple-callbacks`)
+      if (++q.callbacks > 1) {
+        if (err) { q.outcome = 'error'; q.error ??= err; }
+        return;
+      }
       q.outcome = err ? 'error' : 'ok';
       if (err) q.error = err;
       if (!track) { q.rfq = 'none'; q.noneReason = 'local'; return; }
       if (track.current) { q.txStatusAfter = asStatus(track.current.status); q.rfq = 'observed'; return; }
       if (err instanceof pg.DatabaseError && !track.broken) { track.awaiting.push(q); return; }
       q.rfq = 'none';
-      q.noneReason = track.broken ? 'ended' : 'local';
+      if (track.broken) { q.noneReason = 'ended'; return; }
+      // PR2A3-01: estouro do prazo de leitura do pg com a conexão viva (`client.js:702-711` cria exatamente este erro;
+      // fixado pela regressão do pg 8.23.1 em s02-infra.test.ts). Fica acompanhado até o fim da conexão.
+      if (readTimeout && err instanceof Error && err.message === 'Query read timeout') {
+        q.noneReason = 'timeout';
+        track.timedOut.push(q);
+        return;
+      }
+      q.noneReason = 'local';
     };
     // callback do chamador: explícito (2º ou 3º argumento) ou em `config.callback`
     let userCb: ((err: unknown, res?: unknown) => void) | undefined;

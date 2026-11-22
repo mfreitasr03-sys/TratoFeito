@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import pg from 'pg';
 import type { GlobalSetupContext } from 'vitest/node';
-import { acquireClusterLock, deactivateLoginRoles, provisionS02 } from './support/s02-provision.js';
+import { acquireClusterLock, deactivateOwned, provisionS02, releaseClusterLock } from './support/s02-provision.js';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -18,20 +18,23 @@ export default async function setup({ provide }: GlobalSetupContext) {
   if (!/test/.test(new URL(url).pathname)) throw new Error('TEST_DATABASE_URL deve apontar para um banco de teste');
   // S0.2 (PR2A-05): trava por cluster antes de qualquer alteração; mantida até o teardown.
   const lock = await acquireClusterLock(url);
-  lock.on('error', () => {}); // queda da conexão: a trava some com ela; o erro aparece nas próprias suítes
-  const release = async () => { await lock.end().catch(() => {}); };
+  // queda da conexão da trava: não derruba o processo aqui; o teardown (releaseClusterLock) falha explicitamente
+  lock.on('error', () => {});
+  const release = () => releaseClusterLock(lock);
+  // PR2A2-04: só as roles criadas ou validadas por esta execução podem ser desativadas na limpeza
+  const owned = new Set<string>();
   try {
-    return await setupWithLock(url, provide, release);
+    return await setupWithLock(url, provide, release, owned);
   } catch (e) {
-    // falha no meio do setup: não deixa credencial temporária ativa
+    // falha no meio do setup: não deixa credencial temporária ativa, e não toca em role de terceiros
     const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
-    await t.connect().then(() => deactivateLoginRoles(t)).catch(() => {}).finally(() => t.end().catch(() => {}));
-    await release();
+    await t.connect().then(() => deactivateOwned(t, owned)).catch(() => {}).finally(() => t.end().catch(() => {}));
+    await release().catch(() => {});
     throw e;
   }
 }
 
-async function setupWithLock(url: string, provide: GlobalSetupContext['provide'], release: () => Promise<void>) {
+async function setupWithLock(url: string, provide: GlobalSetupContext['provide'], release: () => Promise<void>, owned: Set<string>) {
   const c = new pg.Client({ connectionString: url });
   await c.connect();
   await c.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
@@ -47,16 +50,17 @@ async function setupWithLock(url: string, provide: GlobalSetupContext['provide']
   const a = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
   await a.connect();
   try {
-    provide('s02', await provisionS02(a));
+    provide('s02', await provisionS02(a, owned));
   } finally {
     await a.end();
   }
-  // Teardown (PR2A-06): desativa as credenciais temporárias e libera a trava do cluster.
+  // Teardown (PR2A-06, PR2A2-05): desativa as credenciais temporárias desta execução e libera a trava do cluster;
+  // falha explicitamente se a trava tiver sido perdida durante a suíte.
   return async () => {
     const t = new pg.Client({ connectionString: url, application_name: 'tf_test_provision' });
     try {
       await t.connect();
-      await deactivateLoginRoles(t);
+      await deactivateOwned(t, owned);
     } finally {
       await t.end().catch(() => {});
       await release();

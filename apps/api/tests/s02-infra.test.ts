@@ -6,7 +6,7 @@
 import net from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
-import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, deactivateLoginRoles, ensureRole, provisionRoles, ROLES, scramVerifier } from './support/s02-provision.js';
+import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, deactivateOwned, ensureRole, provisionRoles, releaseClusterLock, ROLES, scramVerifier } from './support/s02-provision.js';
 import { adminClient, auditAfter, fixtureClient, fixtureLeaks, roleClient, writeMarker, FIXTURE_APP } from './support/s02-db.js';
 import { evaluateR1, installPgRecorder, PROTOCOL_ROLE, splitStatements, type QueryRecord } from './support/pg-recorder.js';
 import { ManualClock, macrotaskTurn, realSetImmediate, signal } from './support/manual-clock.js';
@@ -561,9 +561,33 @@ describe('S0.2 PR 2a — concorrência das roles globais do cluster (PR2A-05)', 
 
 // Por último: reprovisiona as roles (provisionRoles) e não pode mascarar as conferências do estado deixado pelo global-setup.
 describe('S0.2 PR 2a — desativação das credenciais temporárias (PR2A-06)', () => {
+  it('provisionRoles nunca envia a senha em texto: todas as consultas capturadas, com texto e parâmetros (PR2A2-03)', async () => {
+    const pwd = inject('s02').loginPassword;
+    const cap = await adminClient('tf_test_capture');
+    const seen: { text: string; values: unknown[] }[] = [];
+    const orig = cap.query.bind(cap) as (...a: unknown[]) => unknown;
+    (cap as any).query = (...a: any[]) => {
+      const cfg = a[0];
+      seen.push({ text: typeof cfg === 'string' ? cfg : String(cfg?.text ?? ''), values: Array.isArray(a[1]) ? a[1] : (cfg?.values ?? []) });
+      return orig(...a);
+    };
+    try {
+      await provisionRoles(cap, db, pwd);
+    } finally { await cap.end(); }
+    // só booleanos nas asserções: uma falha nunca imprime a senha
+    const leaked = seen.some((q) => q.text.includes(pwd) || q.values.some((v) => String(v).includes(pwd)));
+    expect(leaked, 'senha em texto numa consulta de provisionRoles').toBe(false);
+    const pwdStatements = seen.filter((q) => /\bPASSWORD\b/.test(q.text));
+    expect(pwdStatements.length).toBe(3);
+    expect(pwdStatements.filter((q) => /PASSWORD 'SCRAM-SHA-256\$4096:[^']+'$/.test(q.text)).length).toBe(2);
+    expect(pwdStatements.filter((q) => /PASSWORD NULL$/.test(q.text)).length).toBe(1);
+    const c = await roleClient(ROLES.hostile, 'tfp1:s02infra-scram2'); // a senha continua válida (verificador correto)
+    await c.end();
+  });
+
   it('desativação das credenciais (teardown): NOLOGIN sem senha recusa o login; reprovisionar reativa', async () => {
     const pwd = inject('s02').loginPassword;
-    await deactivateLoginRoles(admin);
+    await deactivateOwned(admin, new Set([ROLES.admin, ROLES.hostile, ROLES.diag]));
     try {
       const err = await roleClient(ROLES.diag, 'tfp1:s02infra-off').then(async (c) => { await c.end(); return null; }, (e) => e);
       expect(err).not.toBeNull();
@@ -658,7 +682,7 @@ describe('S0.2 PR 2a — regra terminal do R1 (PR2A2-01)', () => {
     expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([[SLOW, 'ended-not-last'], ['SELECT 1', 'after-unresolved']]);
     // conexão viva: estado desconhecido seguido de outra consulta (registros sintéticos da mesma forma que o registro produz)
     const cr = { client: {} } as any;
-    const base = { client: cr, statements: [] as string[], stack: '', outcome: 'ok' as const };
+    const base = { client: cr, statements: [] as string[], stack: '', outcome: 'ok' as const, callbacks: 1 };
     const synth: QueryRecord[] = [
       { ...base, text: 'A', txStatusAfter: 'T', rfq: 'observed' },
       { ...base, text: 'B', outcome: 'error', error: new Error('local'), txStatusAfter: null, rfq: 'none', noneReason: 'local' },
@@ -731,5 +755,213 @@ describe('S0.2 PR 2a — regra terminal do R1 (PR2A2-01)', () => {
     const ev = evalOf(rec, d);
     expect(ev.terminal).toEqual([]);
     expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([['SELECT 2', 'after-end']]);
+  });
+});
+
+describe('S0.2 PR 2a — prazo de leitura estourado (PR2A3-01)', () => {
+  const SLOW = 'SELECT pg_sleep(5)';
+  const until = (c: pg.Client, ev: string) => new Promise((r) => (c as any).connection.once(ev, r));
+
+  it('regressão do pg 8.23.1: o estouro de query_timeout entrega Error("Query read timeout"), sem DatabaseError, com a conexão viva', async () => {
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-qt0');
+    d.on('error', () => {});
+    try {
+      const err = await d.query({ text: SLOW, query_timeout: 150 } as any).then(() => null, (e: unknown) => e as Error);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(pg.DatabaseError);
+      expect(err.message).toBe('Query read timeout');
+      expect((d as any).connection.stream.destroyed).toBe(false);
+    } finally { (d as any).connection.stream.destroy(); await d.end().catch(() => {}); }
+  });
+
+  it('estouro seguido da destruição da conexão: terminal (estado null), sem reprovação', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-qt1');
+    d.on('error', () => {});
+    try {
+      await d.query(MODE_A);
+      await expect(d.query({ text: SLOW, query_timeout: 150 } as any)).rejects.toThrow('Query read timeout');
+      const ended = until(d, 'end');
+      (d as any).connection.stream.destroy(); // a conexão suspeita é destruída, como manda o envoltório
+      await ended;
+      await macrotaskTurn();
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.violations).toEqual([]);
+    expect(ev.terminal.map((q) => [q.text, q.noneReason, q.connEndedAfterTimeout, q.txStatusAfter])).toEqual([[SLOW, 'timeout', true, null]]);
+  });
+
+  it('estouro sem destruição (conexão viva): reprova com estado desconhecido', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-qt2');
+    d.on('error', () => {});
+    let ev;
+    try {
+      await d.query(MODE_A);
+      await expect(d.query({ text: SLOW, query_timeout: 150 } as any)).rejects.toThrow('Query read timeout');
+      ev = evaluateR1(rec.queries.filter((q) => q.client.client === d)); // avaliada com a conexão ainda viva
+    } finally { (d as any).connection.stream.destroy(); await d.end().catch(() => {}); rec.uninstall(); }
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind, v.query.noneReason])).toEqual([[SLOW, 'unknown-state', 'timeout']]);
+  });
+
+  it('estouro seguido de consulta posterior no mesmo Client: reprova, mesmo com a conexão destruída depois', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-qt3');
+    d.on('error', () => {});
+    try {
+      await d.query(MODE_A);
+      await expect(d.query({ text: SLOW, query_timeout: 150 } as any)).rejects.toThrow('Query read timeout');
+      const later = d.query('SELECT 1').then(() => null, (e) => e);
+      const ended = until(d, 'end');
+      (d as any).connection.stream.destroy();
+      await ended;
+      expect(await later).toBeInstanceOf(Error);
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([[SLOW, 'ended-not-last'], ['SELECT 1', 'after-unresolved']]);
+  });
+});
+
+describe('S0.2 PR 2a — consulta depois da destruição da conexão (PR2A3-02)', () => {
+  const SLOW = 'SELECT pg_sleep(5)';
+
+  it('consulta emitida ANTES da destruição, em voo: terminal', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-d1');
+    d.on('error', () => {});
+    try {
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 50));
+      (d as any).connection.stream.destroy();
+      await slow;
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect([ev.violations, ev.terminal.map((q) => q.text)]).toEqual([[], [SLOW]]);
+  });
+
+  it('consulta emitida depois de stream.destroy() e ANTES do close: reprova (after-end), nunca terminal', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-d2');
+    d.on('error', () => {});
+    let closedBefore = true;
+    try {
+      await d.query('SELECT 1');
+      (d as any).connection.stream.destroy();
+      let closed = false;
+      (d as any).connection.once('end', () => { closed = true; });
+      const late = d.query('SELECT 2').then(() => null, (e) => e); // no mesmo tick: o 'close' ainda não veio
+      closedBefore = closed;
+      expect(await late).toBeInstanceOf(Error);
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    expect(closedBefore).toBe(false);
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([['SELECT 2', 'after-end']]);
+    expect(ev.resolved.map((q) => q.text)).toEqual(['SELECT 1']);
+  });
+
+  it('consulta emitida depois do encerramento (close já observado): reprova (after-end)', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-d3');
+    d.on('error', () => {});
+    try {
+      await d.query('SELECT 1');
+      const ended = new Promise((r) => (d as any).connection.once('end', r));
+      (d as any).connection.stream.destroy();
+      await ended;
+      await macrotaskTurn();
+      await expect(d.query('SELECT 2')).rejects.toThrow();
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([['SELECT 2', 'after-end']]);
+  });
+
+  it('consulta posterior no mesmo Client depois de uma não resolvida (em voo na destruição): as duas reprovam', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-d4');
+    d.on('error', () => {});
+    try {
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 50));
+      (d as any).connection.stream.destroy();
+      const late = d.query('SELECT 2').then(() => null, (e) => e);
+      await slow; await late;
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evaluateR1(rec.queries.filter((q) => q.client.client === d));
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([[SLOW, 'ended-not-last'], ['SELECT 2', 'after-unresolved']]);
+  });
+});
+
+describe('S0.2 PR 2a — callback chamado duas vezes pelo pg (PR2A2-02)', () => {
+  const boom = { toPostgres: () => { throw new Error('falha-no-bind'); } };
+
+  it('erro de conversão no Bind: o pg chama o callback duas vezes; o registro mantém o erro e reprova', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-cb2');
+    const calls: (string | null)[] = [];
+    try {
+      await new Promise<void>((resolve) => {
+        d.query('SELECT $1::text AS v', [boom], (err: Error | null) => {
+          calls.push(err ? err.message : null);
+          if (calls.length === 2) resolve();
+        });
+      });
+      await expect(d.query('SELECT $1::text AS v', [boom])).rejects.toThrow('falha-no-bind');
+      await d.query('SELECT 1'); // ainda serve para provar que a conexão ficou utilizável
+    } finally { await d.end(); rec.uninstall(); }
+    expect(calls).toEqual(['falha-no-bind', null]); // comportamento do pg 8.23.1 (query.js:229-243)
+    const mine = rec.queries.filter((q) => q.client.client === d);
+    expect(mine.slice(0, 2).map((q) => [q.outcome, (q.error as Error).message, q.callbacks])).toEqual([
+      ['error', 'falha-no-bind', 2], ['error', 'falha-no-bind', 2]]);
+    const ev = evaluateR1(mine);
+    expect(ev.violations.map((v) => v.kind)).toEqual(['multiple-callbacks', 'after-unresolved', 'after-unresolved']);
+  });
+});
+
+describe('S0.2 PR 2a — role de terceiros e trava por cluster (PR2A2-04, PR2A2-05)', () => {
+  it('role homônima de terceiros recusada fica intacta, inclusive na limpeza depois da falha do setup', async () => {
+    const third = 'tf_test_third_probe';
+    const ownA = 'tf_test_own_a';
+    const ownD = 'tf_test_own_d';
+    const tmp = 'third-' + Math.random().toString(36).slice(2);
+    for (const r of [third, ownA, ownD]) await admin.query(`DROP ROLE IF EXISTS ${r}`);
+    await admin.query(`CREATE ROLE ${third} LOGIN PASSWORD '${scramVerifier(tmp)}'`);
+    await admin.query(`ALTER ROLE ${third} IN DATABASE "${db}" SET work_mem = '8MB'`);
+    await admin.query(`GRANT ${ROLES.admin} TO ${third}`); // pertença: o setup recusa a role
+    const snap = async () => (await admin.query(`SELECT r.rolcanlogin, r.rolvaliduntil,
+        (SELECT array_agg(s.setconfig::text) FROM pg_db_role_setting s WHERE s.setrole = r.oid) AS cfg,
+        (SELECT array_agg(m.roleid::regrole::text) FROM pg_auth_members m WHERE m.member = r.oid) AS member_of
+      FROM pg_roles r WHERE rolname = $1`, [third])).rows[0];
+    const before = await snap();
+    const owned = new Set<string>();
+    try {
+      const roles = { admin: ownA, hostile: third, diag: ownD };
+      await expect(provisionRoles(admin, db, 'x-' + Math.random(), { roles, owned })).rejects.toThrow(/é membro de outra role; recusada/);
+      expect([...owned]).toEqual([ownA]);
+      await deactivateOwned(admin, owned, roles); // a limpeza da falha do setup
+      expect(await snap()).toEqual(before);
+      const u = new URL(process.env.DATABASE_URL!);
+      const c = new pg.Client({ host: u.hostname, port: Number(u.port || 5432), database: db, user: third, password: tmp });
+      await c.connect(); // a senha da role de terceiros continua valendo
+      await c.end();
+    } finally {
+      for (const r of [third, ownA, ownD]) await admin.query(`DROP ROLE IF EXISTS ${r}`);
+    }
+  });
+
+  it('trava: liberação normal funciona; conexão da trava perdida faz a liberação falhar explicitamente', async () => {
+    const key = [0x54460002, 99] as const; // chave só deste caso; a da suíte está detida pelo global-setup
+    const ok = await acquireClusterLock(process.env.DATABASE_URL!, key);
+    await releaseClusterLock(ok, key);
+    const lost = await acquireClusterLock(process.env.DATABASE_URL!, key);
+    lost.on('error', () => {});
+    const pid = (await lost.query('SELECT pg_backend_pid() AS p')).rows[0].p;
+    const other = await acquireClusterLock(process.env.DATABASE_URL!, [0x54460002, 98]); // conexão no banco da trava
+    try { await other.query('SELECT pg_terminate_backend($1)', [pid]); } finally { await releaseClusterLock(other, [0x54460002, 98]); }
+    await new Promise((r) => setTimeout(r, 100));
+    await expect(releaseClusterLock(lost, key)).rejects.toThrow(/trava por cluster caiu durante a suíte/);
   });
 });

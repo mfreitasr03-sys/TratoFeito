@@ -68,13 +68,16 @@ export function scramVerifier(password: string, iterations = 4096): string {
  * Trava de execução por **cluster** (PR2A-05): as roles são globais no cluster e a senha muda a cada execução, então
  * duas execuções simultâneas da suíte no mesmo cluster (mesmo em bancos diferentes) se atrapalhariam. Como as travas
  * consultivas do PostgreSQL valem por banco, a trava é tomada sempre no mesmo banco de manutenção
- * (`TF_TEST_LOCK_DATABASE`, padrão `postgres`), numa conexão própria mantida até o fim da suíte. A segunda execução
- * falha na hora, com mensagem explícita, em vez de esperar ou de trocar a senha da primeira. Se o processo morrer, a
- * conexão cai e a trava é liberada pelo servidor.
+ * (`TF_TEST_LOCK_DATABASE`, padrão `postgres`), numa conexão própria mantida até o fim da suíte. Uma segunda execução
+ * que use o MESMO banco de trava falha na hora, com mensagem explícita, em vez de esperar ou de trocar a senha da
+ * primeira. **Alcance (PR2A2-05):** não é exclusão mútua global — execuções com `TF_TEST_LOCK_DATABASE` diferentes
+ * no mesmo cluster NÃO se excluem; todas as execuções num cluster precisam usar o mesmo valor. Se o processo morrer, a
+ * conexão cai e o servidor libera a trava. Se a conexão da trava cair durante a suíte, o teardown falha explicitamente
+ * (`releaseClusterLock`), porque a exclusão deixou de valer no meio da execução.
  */
 export const CLUSTER_LOCK = [0x54460002, 2] as const;
 
-export async function acquireClusterLock(adminUrl: string): Promise<pg.Client> {
+export async function acquireClusterLock(adminUrl: string, key: readonly [number, number] = CLUSTER_LOCK): Promise<pg.Client> {
   const u = new URL(adminUrl);
   u.pathname = `/${process.env.TF_TEST_LOCK_DATABASE ?? 'postgres'}`;
   const c = new pg.Client({ connectionString: u.toString(), application_name: 'tf_test_cluster_lock' });
@@ -84,13 +87,30 @@ export async function acquireClusterLock(adminUrl: string): Promise<pg.Client> {
     throw new Error(`provisionamento S0.2: não foi possível conectar ao banco de manutenção ${u.pathname.slice(1)} para a trava `
       + `de execução por cluster (defina TF_TEST_LOCK_DATABASE): ${(e as Error).message}`);
   }
-  const ok = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [...CLUSTER_LOCK])).rows[0].ok;
+  const ok = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [...key])).rows[0].ok;
   if (!ok) {
     await c.end().catch(() => {});
     throw new Error('provisionamento S0.2: outra execução da suíte está em andamento neste cluster PostgreSQL '
       + '(as roles de teste são globais no cluster); aguarde o fim dela ou use outro cluster');
   }
   return c;
+}
+
+/**
+ * Libera a trava e fecha a conexão dela. Falha explicitamente se a conexão tiver caído ou se a trava não estiver mais
+ * detida por ela (PR2A2-05): nesse caso a exclusão entre execuções deixou de valer durante a suíte.
+ */
+export async function releaseClusterLock(c: pg.Client, key: readonly [number, number] = CLUSTER_LOCK): Promise<void> {
+  let held: boolean;
+  try {
+    held = (await c.query('SELECT pg_advisory_unlock($1, $2) AS ok', [...key])).rows[0].ok === true;
+  } catch (e) {
+    await c.end().catch(() => {});
+    throw new Error('provisionamento S0.2: a conexão da trava por cluster caiu durante a suíte; a exclusão entre execuções '
+      + `deixou de valer (${(e as Error).message})`);
+  }
+  await c.end().catch(() => {});
+  if (!held) throw new Error('provisionamento S0.2: a trava por cluster não estava mais detida no fim da suíte');
 }
 
 /**
@@ -119,32 +139,43 @@ export async function ensureRole(c: pg.Client, name: string, login: boolean): Pr
   if (ex.login !== login) await c.query(`ALTER ROLE ${ident(name)} ${login ? 'LOGIN' : 'NOLOGIN'}`);
 }
 
-/** Roles e configurações (V3622-01). A senha das roles com LOGIN vai só como verificador SCRAM. */
-export async function provisionRoles(c: pg.Client, db: string, loginPassword: string): Promise<void> {
-  for (const [name, login] of [[ROLES.admin, false], [ROLES.hostile, true], [ROLES.diag, true]] as const) {
+export interface RoleNames { admin: string; hostile: string; diag: string }
+
+/**
+ * Roles e configurações (V3622-01). A senha das roles com LOGIN vai só como verificador SCRAM. Cada role só entra em
+ * `owned` depois de criada ou validada por `ensureRole` (PR2A2-04): a limpeza nunca toca em role homônima recusada.
+ * `roles` só é trocado nos testes do próprio provisionamento.
+ */
+export async function provisionRoles(c: pg.Client, db: string, loginPassword: string,
+  opts: { roles?: RoleNames; owned?: Set<string> } = {}): Promise<void> {
+  const roles = opts.roles ?? ROLES;
+  for (const [name, login] of [[roles.admin, false], [roles.hostile, true], [roles.diag, true]] as const) {
     await ensureRole(c, name, login);
+    opts.owned?.add(name);
     await c.query(`ALTER ROLE ${ident(name)} PASSWORD ${login ? `'${scramVerifier(loginPassword)}'` : 'NULL'}`);
     // Configurações de role: zera as deste banco e as globais da role (setdatabase = 0), inclusive resíduo de execução interrompida.
     await c.query(`ALTER ROLE ${ident(name)} IN DATABASE ${ident(db)} RESET ALL`);
     await c.query(`ALTER ROLE ${ident(name)} RESET ALL`);
   }
   // Padrões hostis SÓ em tf_proto_hostile (o tf_proto_diag fica sem nenhuma configuração).
-  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_read_only = on`);
-  await c.query(`ALTER ROLE ${ident(ROLES.hostile)} IN DATABASE ${ident(db)} SET default_transaction_isolation = 'serializable'`);
+  await c.query(`ALTER ROLE ${ident(roles.hostile)} IN DATABASE ${ident(db)} SET default_transaction_read_only = on`);
+  await c.query(`ALTER ROLE ${ident(roles.hostile)} IN DATABASE ${ident(db)} SET default_transaction_isolation = 'serializable'`);
 }
 
 /**
- * Desativação das credenciais temporárias no fim da suíte (PR2A-06): as roles com LOGIN voltam a NOLOGIN e ficam sem
- * senha. Idempotente; a execução seguinte as reativa com senha nova.
+ * Desativação das credenciais temporárias no fim da suíte (PR2A-06): as roles com LOGIN **criadas ou validadas por esta
+ * execução** (`owned`; PR2A2-04) voltam a NOLOGIN e ficam sem senha. Role homônima recusada não está em `owned` e não é
+ * tocada, inclusive quando o setup falha. Idempotente; a execução seguinte as reativa com senha nova.
  */
-export async function deactivateLoginRoles(c: pg.Client): Promise<void> {
-  for (const name of [ROLES.hostile, ROLES.diag]) {
+export async function deactivateOwned(c: pg.Client, owned: ReadonlySet<string>, roles: RoleNames = ROLES): Promise<void> {
+  for (const name of [roles.hostile, roles.diag]) {
+    if (!owned.has(name)) continue;
     const ex = (await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [name])).rowCount;
     if (ex) await c.query(`ALTER ROLE ${ident(name)} NOLOGIN PASSWORD NULL`);
   }
 }
 
-export async function provisionS02(c: pg.Client): Promise<S02Provisioned> {
+export async function provisionS02(c: pg.Client, owned?: Set<string>): Promise<S02Provisioned> {
   const who = (await c.query(`SELECT current_user AS u, current_database() AS db,
       (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
       (SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user) AS cr`)).rows[0];
@@ -158,7 +189,7 @@ export async function provisionS02(c: pg.Client): Promise<S02Provisioned> {
   const loginPassword = crypto.randomBytes(24).toString('base64url');
 
   // 1) Roles: criação idempotente e segura sob concorrência; nunca reaproveita role privilegiada ou com pertenças.
-  await provisionRoles(c, db, loginPassword);
+  await provisionRoles(c, db, loginPassword, { owned });
   // A conexão de fixture usa a credencial administrativa e `SET ROLE tf_test_admin` (precisa de SET; INHERIT desnecessário).
   if (!who.su) {
     const v = Number((await c.query(`SELECT current_setting('server_version_num') AS v`)).rows[0].v);
