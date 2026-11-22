@@ -3,8 +3,20 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
-### Documentação (S0.2: especificação v3.6.19 — não implementada; aguarda auditoria independente)
-- **v3.6.19 (base `cfc3991`, v3.6.18 reprovada na auditoria independente com 1 P2 e 15 P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+### Documentação (S0.2: especificação v3.6.20 — não implementada; aguarda auditoria independente)
+- **v3.6.20 (base `25c95dd`, v3.6.19 aprovada com ressalvas, doze P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+  - **Testes da F1 (V3619-01, V3619-02):** TPG4 com gatilho síncrono, sem banco nem proxy; TPG5 com pool sem conexão ociosa, âncora no proxy, liberação antes de CA e evidência positiva.
+  - **Abertura (V3619-05):** cada instrução da sequência imediata só depois do `ReadyForQuery` da anterior, sem enfileirar no `Client`; (m19)(m).
+  - **Inventário (V3619-04):** `prestart_return_claim` passa a desfecho de `claim_release`; S4 e R4 filtrados pelo PR.
+  - **Grupos 1 e 2 (V3619-07):** lista só de teste; listas de produção vazias até a homologação.
+  - **Identidade (V3619-08):** origem `pg.defaults.*application_name`; S3; TID2 com quatro casos.
+  - **R1 e R3 (V3619-09, V3619-12):** pilha por consulta; `db/pool.ts` da suíte hostil na role `tf_proto_hostile` a partir do PR 4.
+  - **Texto (V3619-03, V3619-06, V3619-10, V3619-11):** limite de frequência do `claim_pause`; estados desatualizados; referências; regras omitidas na 11.32.
+  - **Preservados:** V1–V13, F-08, fencing, token, CAS, G1, G2, ordem de locks, atomicidade e idempotência da evidência, limite de 5 devoluções, D-5; os 11 blocos SQL não mudam.
+  - Rastreabilidade na seção 11.33 da SYSTEM_ARCHITECTURE. Nenhum teste foi executado.
+
+### Documentação (S0.2: especificação v3.6.19 — não implementada; aprovada com ressalvas, doze P3 corrigidos na v3.6.20)
+- **v3.6.19 (base `cfc3991`, v3.6.18 reprovada na auditoria independente com 1 P2 e 15 P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **auditada depois: aprovada com ressalvas, sem P0, P1 ou P2, com doze P3**):**
   - **V3618-01 (P2):** TPG1 restrito ao que detecta; TPG4 e TPG5 determinísticos, com pontos de injeção só de teste, para o `await` indevido na saída da pausa e a captura tardia da geração; regra estática S6; tabela de mutações corrigida.
   - **Inventário e caminho D (V3618-03, V3618-04):** uma linha por tipo de unidade (`unitKind`); `tx3` com upload, linhas brutas e `enqueue`; `ingest_blocked_audit` e `probe_cleanup`; `registerSchedule` fora do protocolo; `TxHandle` para os corpos compartilhados, com `UnitTx` no caminho J e `PoolClient` no D; espera por LT só no J.
   - **Fase de abertura (V3618-05 a V3618-08):** espera por `ReadyForQuery` depois da `ErrorResponse` pelo resto do prazo; `getTransactionStatus()` antes do `BEGIN`; retentativa pelo orçamento do canal; zeramento da contagem do grupo 3.
