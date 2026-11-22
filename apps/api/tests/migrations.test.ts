@@ -28,6 +28,8 @@ describe('migrations reversíveis', () => {
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     // da mais recente para a mais antiga; ao criar uma migration reversível, acrescente UMA linha aqui
     const CHAIN: [string, string[]][] = [
+      ['016', ['worker_commit_probe', 'job_prestart_evidence']], // colunas de jobs cobertas pelo TMIG16 (s02-migrations.test.ts)
+      ['015', []], // só o índice jobs_ownership_key_uq (coberto pelo TMIG15)
       ['014', []], // só colunas e índice (cobertos no teste da 014 abaixo)
       ['013', []], // só colunas (coberta no teste de colunas abaixo)
       ['012', ['market_freshness_snapshots', 'market_run_metrics']],
@@ -76,7 +78,7 @@ describe('migrations reversíveis', () => {
       const r = (await c.query("SELECT source_as_of::text AS d, feed_upload_id FROM market_ingestion_runs WHERE id = $1", [runId])).rows[0];
       expect(r).toEqual({ d: '2026-11-18', feed_upload_id: null });
       // down remove exatamente as seis colunas e nenhuma outra
-      run('--down'); // a mais recente agora é a 014: desfaz-a primeiro; o passo seguinte desfaz a 013, objeto deste teste
+      run('--down', '--steps=3'); // as mais recentes agora são 016, 015 e 014: desfaz as três; o passo seguinte desfaz a 013, objeto deste teste
       const before = await cols();
       run('--down');
       const after = await cols();
@@ -97,8 +99,10 @@ describe('migrations reversíveis', () => {
     const NEW_JOBS = "- 'lease_token' - 'lease_expires_at' - 'claimed_at'", NEW_RUNS = "- 'job_id' - 'job_lease_token'";
     const snapJobs = async () => (await c.query(`SELECT to_jsonb(j) ${NEW_JOBS} AS r FROM jobs j WHERE j.type LIKE 't.legacy%' ORDER BY j.type`)).rows.map((x) => x.r);
     const snapRuns = async () => (await c.query(`SELECT to_jsonb(r) ${NEW_RUNS} AS r FROM market_ingestion_runs r WHERE r.source_id = (SELECT id FROM market_sources WHERE code = 'lease-test') ORDER BY r.error_code`)).rows.map((x) => x.r);
+    // este teste trata da 014: trabalha sempre no estado "após a 014" (016 e 015, posteriores, desfeitas; elas têm o TMIG15/16)
+    const upTo014 = () => { run(); run('--down', '--steps=2'); };
     try {
-      run();
+      upTo014();
       // definição: cinco colunas, todas anuláveis e sem default
       const d = await defs();
       expect(d.map((x) => [x.n, x.data_type, x.is_nullable, x.column_default])).toEqual([
@@ -133,7 +137,7 @@ describe('migrations reversíveis', () => {
       expect(jobs0).toHaveLength(3); expect(runs0).toHaveLength(3);
 
       // up: registros preservados idênticos; campos novos NULL (sem backfill)
-      run();
+      upTo014();
       expect(await snapJobs()).toEqual(jobs0);
       expect(await snapRuns()).toEqual(runs0);
       const nj = (await c.query("SELECT count(*)::int AS n FROM jobs WHERE type LIKE 't.legacy%' AND lease_token IS NULL AND lease_expires_at IS NULL AND claimed_at IS NULL")).rows[0].n;
@@ -153,7 +157,7 @@ describe('migrations reversíveis', () => {
       expect((await allCols()).length).toBe(old.length);
       expect(await snapJobs()).toEqual(jobs0);
       expect(await snapRuns()).toEqual(runs0);
-      run();
+      upTo014();
       expect(await defs()).toHaveLength(5);
       expect(await index()).toHaveLength(1);
       expect(await snapJobs()).toEqual(jobs0);

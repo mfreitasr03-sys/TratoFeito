@@ -3,6 +3,11 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Migrations (S0.2: PR preparatório das migrations 015 e 016; só schema)
+- **015 (`015_jobs_ownership_key.sql`):** índice de locking `jobs_ownership_key_uq` em `(id, status, lease_token)` (btree, único, sem `INCLUDE`, `WHERE`, expressões nem constraint), com `SET LOCAL lock_timeout = '5s'`; down `DROP INDEX`.
+- **016 (`016_job_prestart_evidence.sql`):** `jobs.prestart_returns integer NOT NULL DEFAULT 0` e `jobs.prestart_error text`; tabela `job_prestart_evidence` (sem FK e sem payload; `CHECK`s, `UNIQUE (job_id, reason, claim_token)`, índice `(state, recorded_at)`); tabela sentinela da sonda `worker_commit_probe (worker_id, probed_at, pause_generation)`; com `lock_timeout`; down destrutivo documentado.
+- **Testes:** `tests/s02-migrations.test.ts` (TMIG15 e TMIG16 no banco descartável `tratofeito_s02_mig_test`, com guard por nome exato: up/down/up, conferência em `pg_index` e no catálogo, `55P03` com rollback completo e nada registrado, `42P07` com índice avulso); `tests/migrations.test.ts` ajustado (cadeia com 016 e 015; os testes da 013 e da 014 descem as posteriores antes). Nenhum código lê ou grava os objetos novos; sonda, envoltório e controlador ficam para o PR 2b; claim, liberação e recuperação para o PR 2c.
+
 ### Testes (S0.2 PR 2a: infraestrutura de teste; sem código do protocolo e sem migrations)
 - **Provisionamento no `global-setup`** (autorização expressa, V3622-01 e V3622-02): roles `tf_test_admin` (NOLOGIN, por `SET ROLE`), `tf_proto_hostile` e `tf_proto_diag` (LOGIN, senha aleatória por execução, entregue por `provide`/`inject`); padrões hostis só na hostil; `tf_proto_diag` sem configuração; privilégios de schema, tabelas e sequências depois do `migrate()`; registro `test_write_audit` com *triggers* `SECURITY INVOKER` nas tabelas da lista do R3 que já existem.
 - **Suporte das suítes:** `tests/support/s02-db.ts` (fixture, conexões das roles, marco por `seq`), `tests/support/pg-recorder.ts` (registro do R1 com a marca de papel), `src/shared/clock.ts` e `tests/support/manual-clock.ts` (relógio injetado dos TPG, sem fake timers globais).
