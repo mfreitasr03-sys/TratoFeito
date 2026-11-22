@@ -3,8 +3,20 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
-### Documentação (S0.2: especificação v3.6.18 — não implementada; aguarda auditoria independente)
-- **v3.6.18 (base `6fe18f7`, v3.6.17 na `main`; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+### Documentação (S0.2: especificação v3.6.19 — não implementada; aguarda auditoria independente)
+- **v3.6.19 (base `cfc3991`, v3.6.18 reprovada na auditoria independente com 1 P2 e 15 P3; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **não auditada e não aprovada**):**
+  - **V3618-01 (P2):** TPG1 restrito ao que detecta; TPG4 e TPG5 determinísticos, com pontos de injeção só de teste, para o `await` indevido na saída da pausa e a captura tardia da geração; regra estática S6; tabela de mutações corrigida.
+  - **Inventário e caminho D (V3618-03, V3618-04):** uma linha por tipo de unidade (`unitKind`); `tx3` com upload, linhas brutas e `enqueue`; `ingest_blocked_audit` e `probe_cleanup`; `registerSchedule` fora do protocolo; `TxHandle` para os corpos compartilhados, com `UnitTx` no caminho J e `PoolClient` no D; espera por LT só no J.
+  - **Fase de abertura (V3618-05 a V3618-08):** espera por `ReadyForQuery` depois da `ErrorResponse` pelo resto do prazo; `getTransactionStatus()` antes do `BEGIN`; retentativa pelo orçamento do canal; zeramento da contagem do grupo 3.
+  - **Pausa (V3618-09, V3618-16):** termos e limite de saídas precisados; `worker.claim_pause` com `renewed = true` limitado a um por minuto por motivo.
+  - **Identidade (V3618-10):** sete origens do `application_name`; três níveis de verificação; antes do `migrate()` na API; CLIs incluídos.
+  - **Testes (V3618-11, V3618-12):** R1, R3 e TID3 com mecanismo concreto e limites; role exclusiva `tf_proto_hostile`; (m17) separado; TID4; TMIG16 com `pause_generation`.
+  - **Texto e fontes (V3618-02, V3618-13 a V3618-15):** `attempts`; estado nas BUSINESS_RULES; `VISIBILITY_TIMEOUT_SECONDS`; documentação do PostgreSQL 14 e 16 e message-id do commit.
+  - **Preservados:** matriz V1–V13, F-08, fencing, token, CAS, G1, G2, ordem de locks, atomicidade e idempotência da evidência, limite de 5 devoluções, D-5. Os 11 blocos SQL não mudam em relação à v3.6.18.
+  - Rastreabilidade na seção 11.32 da SYSTEM_ARCHITECTURE. Nenhum teste foi executado.
+
+### Documentação (S0.2: especificação v3.6.18 — não implementada; reprovada na auditoria independente, com um P2 e quinze P3, corrigidos na v3.6.19)
+- **v3.6.18 (base `6fe18f7`, v3.6.17 na `main`; autorização do usuário: só documental; sem código, migration, teste, CI, banco ou deploy; **auditada depois: reprovada, um P2 e quinze P3**):**
   - **Modo de transação (V3617-03, A + C):** `BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE` nas 11 linhas de abertura dos blocos SQL e na da sonda; proibição de reload e de mudança de configuração durante a operação no DEPLOYMENT, como proteção complementar.
   - **Condição (v):** recusa só com o servidor em recuperação; padrão de isolamento e de `read_only` só como diagnóstico; recusa em `options` mantida (D-2).
   - **Fase de abertura:** resposta completa antes do corpo; destruição sem `ROLLBACK`; quatro grupos, com as listas comprovadas de SQLSTATE vazias até a homologação; V364-03 restrito às instruções do corpo.
