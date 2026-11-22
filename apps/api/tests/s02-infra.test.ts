@@ -8,7 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, deactivateLoginRoles, ensureRole, provisionRoles, ROLES, scramVerifier } from './support/s02-provision.js';
 import { adminClient, auditAfter, fixtureClient, fixtureLeaks, roleClient, writeMarker, FIXTURE_APP } from './support/s02-db.js';
-import { installPgRecorder, PROTOCOL_ROLE, splitStatements } from './support/pg-recorder.js';
+import { evaluateR1, installPgRecorder, PROTOCOL_ROLE, splitStatements, type QueryRecord } from './support/pg-recorder.js';
 import { ManualClock, macrotaskTurn, realSetImmediate, signal } from './support/manual-clock.js';
 import { systemClock } from '../src/shared/clock.js';
 
@@ -337,10 +337,12 @@ describe('S0.2 PR 2a — relógio injetado dos TPG (V3622-05 e N1)', () => {
  * Proxy TCP de teste que entrega o ReadyForQuery ('Z') que vem depois de um ErrorResponse ('E') num pedaço TCP
  * separado e atrasado: reproduz o caso em que o erro chega ao cliente antes do estado da transação (PR2A-01).
  */
-async function splitErrorProxy(delayMs = 40): Promise<{ port: number; close: () => Promise<void>; delayedZ: () => number }> {
+async function splitErrorProxy(delayMs = 40, opts: { dropZAfterE?: boolean } = {}): Promise<{ port: number; close: () => Promise<void>; delayedZ: () => number; cut: () => void }> {
   const u = new URL(process.env.DATABASE_URL!);
   let delayed = 0;
+  const sockets = new Set<net.Socket>();
   const server = net.createServer((client) => {
+    sockets.add(client);
     const upstream = net.connect(Number(u.port || 5432), u.hostname);
     client.pipe(upstream);
     let buf = Buffer.alloc(0);
@@ -356,6 +358,12 @@ async function splitErrorProxy(delayMs = 40): Promise<{ port: number; close: () 
         buf = buf.subarray(1 + len);
       }
       for (const m of msgs) {
+        if (opts.dropZAfterE && m.type === 'Z' && lastType === 'E') {
+          // ErrorResponse entregue; o ReadyForQuery nunca chega: o proxy fecha as duas pontas
+          chain = chain.then(() => { client.destroy(); upstream.destroy(); });
+          lastType = m.type;
+          continue;
+        }
         const hold = m.type === 'Z' && lastType === 'E';
         lastType = m.type;
         chain = chain.then(() => (hold ? new Promise<void>((r) => { delayed++; setTimeout(r, delayMs); }) : undefined)).then(() => { client.write(m.bytes); });
@@ -369,6 +377,8 @@ async function splitErrorProxy(delayMs = 40): Promise<{ port: number; close: () 
     port: (server.address() as net.AddressInfo).port,
     close: () => new Promise((r) => server.close(() => r())),
     delayedZ: () => delayed,
+    /** Fecha as conexões em curso sem enviar nada ao cliente (fechamento de socket sem ErrorResponse). */
+    cut: () => { for (const c of sockets) c.destroy(); },
   };
 }
 
@@ -566,5 +576,160 @@ describe('S0.2 PR 2a — desativação das credenciais temporárias (PR2A-06)', 
     await c.end();
     expect(await settings(ROLES.diag)).toEqual([]);
     expect(await settings(ROLES.hostile)).toHaveLength(1);
+  });
+});
+
+describe('S0.2 PR 2a — regra terminal do R1 (PR2A2-01)', () => {
+  const SLOW = 'SELECT pg_sleep(5)';
+  const proxied = async (app: string, proxy: { port: number }) => {
+    const cfg = { ...(await import('./support/s02-db.js')).roleClientConfig(ROLES.diag, app), host: '127.0.0.1', port: proxy.port };
+    const c = new pg.Client(cfg);
+    c.on('error', () => {});
+    await c.connect();
+    return c;
+  };
+  const mine = (rec: ReturnType<typeof installPgRecorder>, c: pg.Client) => rec.queries.filter((q) => q.client.client === c);
+  const evalOf = (rec: ReturnType<typeof installPgRecorder>, c: pg.Client) => evaluateR1(mine(rec, c));
+
+  it('1. última consulta com a conexão DESTRUÍDA pelo cliente antes do ReadyForQuery: terminal, sem reprovação e sem estado', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t1');
+    d.on('error', () => {});
+    try {
+      await d.query(MODE_A);
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 100));
+      (d as any).connection.stream.destroy(); // como o temporizador do envoltório que destrói a conexão
+      expect(await slow).toBeInstanceOf(Error);
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evalOf(rec, d);
+    expect(ev.violations).toEqual([]);
+    expect(ev.terminal.map((q) => [q.text, q.outcome, q.txStatusAfter, q.rfq, q.noneReason])).toEqual([[SLOW, 'error', null, 'none', 'ended']]);
+    expect(ev.resolved.map((q) => q.txStatusAfter)).toEqual(['T']);
+  });
+
+  it('2. última consulta com a conexão FECHADA antes do ReadyForQuery (pelo servidor, 57P01; e por fechamento de socket sem mensagem): terminal', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t2a');
+    d.on('error', () => {});
+    const proxy = await splitErrorProxy();
+    let p: pg.Client | undefined;
+    try {
+      await d.query(MODE_A);
+      const pid = (await d.query('SELECT pg_backend_pid() AS p')).rows[0].p;
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 100));
+      const killer = await roleClient(ROLES.diag, 'tfp1:s02infra-t2k');
+      try { await killer.query('SELECT pg_terminate_backend($1)', [pid]); } finally { await killer.end(); }
+      expect(await slow).toMatchObject({ code: '57P01' });
+      p = await proxied('tfp1:s02infra-t2b', proxy);
+      await p.query(MODE_A);
+      const slow2 = p.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 100));
+      proxy.cut();
+      expect(await slow2).toBeInstanceOf(Error);
+    } finally {
+      await d.end().catch(() => {});
+      await p?.end().catch(() => {});
+      rec.uninstall();
+      await proxy.close();
+    }
+    for (const c of [d, p!]) {
+      const ev = evalOf(rec, c);
+      expect(ev.violations).toEqual([]);
+      expect(ev.terminal.map((q) => [q.text, q.txStatusAfter, q.noneReason])).toEqual([[SLOW, null, 'ended']]);
+    }
+  });
+
+  it('3. consulta posterior no mesmo Client depois de uma não resolvida: reprova (após conexão terminada e com conexão viva)', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t3');
+    d.on('error', () => {});
+    try {
+      await d.query(MODE_A);
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 100));
+      (d as any).connection.stream.destroy();
+      await slow;
+      await expect(d.query('SELECT 1')).rejects.toThrow();
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const ev = evalOf(rec, d);
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([[SLOW, 'ended-not-last'], ['SELECT 1', 'after-unresolved']]);
+    // conexão viva: estado desconhecido seguido de outra consulta (registros sintéticos da mesma forma que o registro produz)
+    const cr = { client: {} } as any;
+    const base = { client: cr, statements: [] as string[], stack: '', outcome: 'ok' as const };
+    const synth: QueryRecord[] = [
+      { ...base, text: 'A', txStatusAfter: 'T', rfq: 'observed' },
+      { ...base, text: 'B', outcome: 'error', error: new Error('local'), txStatusAfter: null, rfq: 'none', noneReason: 'local' },
+      { ...base, text: 'C', txStatusAfter: 'T', rfq: 'observed' },
+    ];
+    expect(evaluateR1(synth).violations.map((v) => [v.query.text, v.kind])).toEqual([['B', 'unknown-state'], ['C', 'after-unresolved']]);
+  });
+
+  it('4. consulta com erro seguida do encerramento da conexão (ErrorResponse sem ReadyForQuery): terminal, sem estado', async () => {
+    const proxy = await splitErrorProxy(0, { dropZAfterE: true });
+    const rec = installPgRecorder();
+    let p: pg.Client | undefined;
+    try {
+      p = await proxied('tfp1:s02infra-t4', proxy);
+      await p.query(MODE_A);
+      await expect(p.query('SELECT 1/0')).rejects.toMatchObject({ code: '22012' });
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      await p?.end().catch(() => {});
+      rec.uninstall();
+      await proxy.close();
+    }
+    const ev = evalOf(rec, p!);
+    expect(ev.violations).toEqual([]);
+    expect(ev.terminal.map((q) => [q.outcome, (q.error as { code?: string }).code, q.txStatusAfter, q.noneReason])).toEqual([['error', '22012', null, 'ended']]);
+  });
+
+  it('5. consulta bem-sucedida com ReadyForQuery: resolvida, nada terminal, nada reprovado', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t5');
+    try {
+      await d.query(MODE_A);
+      await d.query('SELECT 1');
+      await d.query('COMMIT');
+    } finally { await d.end(); rec.uninstall(); }
+    const ev = evalOf(rec, d);
+    expect([ev.violations, ev.terminal]).toEqual([[], []]);
+    expect(ev.resolved.map((q) => q.txStatusAfter)).toEqual(['T', 'T', 'I']);
+  });
+
+  it('6. regressão do PR2A2-01: nos casos terminais o ReadyForQuery não veio (a regra antiga reprovaria), e a regra nova não reprova nem os conta como sucesso', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t6');
+    d.on('error', () => {});
+    try {
+      await d.query(MODE_A);
+      const slow = d.query(SLOW).then(() => null, (e) => e);
+      await new Promise((r) => setTimeout(r, 100));
+      (d as any).connection.stream.destroy();
+      await slow;
+    } finally { await d.end().catch(() => {}); rec.uninstall(); }
+    const qs = mine(rec, d);
+    const old = qs.filter((q) => q.outcome === 'pending' || q.rfq !== 'observed' || q.untracked !== undefined); // regra antiga
+    expect(old).toHaveLength(1);
+    const ev = evaluateR1(qs);
+    expect(ev.violations).toEqual([]);
+    expect(ev.resolved).not.toContain(old[0]);
+    expect(ev.terminal).toEqual(old);
+    expect(old[0].txStatusAfter).toBeNull();
+  });
+
+  it('7. consulta emitida depois do fim ordenado da conexão: reprova (after-end), mesmo sendo a última', async () => {
+    const rec = installPgRecorder();
+    const d = await roleClient(ROLES.diag, 'tfp1:s02infra-t7');
+    try {
+      await d.query('SELECT 1');
+      await d.end();
+      await expect(d.query('SELECT 2')).rejects.toThrow();
+    } finally { rec.uninstall(); }
+    const ev = evalOf(rec, d);
+    expect(ev.terminal).toEqual([]);
+    expect(ev.violations.map((v) => [v.query.text, v.kind])).toEqual([['SELECT 2', 'after-end']]);
   });
 });

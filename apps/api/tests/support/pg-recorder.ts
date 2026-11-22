@@ -23,9 +23,10 @@
  * fica `null`, com `rfq = 'none'`, e a consulta conta como não resolvida; o mesmo vale para a consulta que aguardava
  * um `ReadyForQuery` quando a conexão terminou.
  *
- * Conservador: consultas em `Client` com `pipeline`, objetos *submittable* (cursores, streams), consultas sem
- * desfecho e consultas cujo `ReadyForQuery` não chegou ficam em `unresolved()`; o R1 deve reprovar se houver alguma,
- * em vez de aprovar com estado ausente. A isenção do autoteste é decidida SÓ pela marca de papel (`=== 'autotest'`).
+ * Regra de resolução (`evaluateR1`, PR2A2-01): a última consulta de um `Client` cuja conexão terminou antes do
+ * `ReadyForQuery` é terminal (não reprova, e o estado dela fica desconhecido); consultas com *pipeline*, objetos
+ * *submittable*, consultas sem desfecho, com estado desconhecido e a conexão viva, emitidas depois do fim, ou
+ * posteriores a uma consulta não resolvida no mesmo `Client` reprovam. Estado ausente nunca vira sucesso. A isenção do autoteste é decidida SÓ pela marca de papel (`=== 'autotest'`).
  * Limite: só vê o `pg` resolvido pela aplicação e os caminhos exercitados.
  */
 import pg from 'pg';
@@ -56,6 +57,74 @@ export interface QueryRecord {
   rfq: 'pending' | 'observed' | 'none';
   /** Motivo de não acompanhamento (`pipeline`, `submittable`), quando houver. */
   untracked?: 'pipeline' | 'submittable';
+  /**
+   * Por que não haverá `ReadyForQuery` (`rfq = 'none'`): `ended` — a conexão terminou (fechada pelo servidor,
+   * destruída ou com erro de socket) com a consulta já emitida; `local` — erro produzido no cliente com a conexão viva
+   * (erro de envio, cliente não consultável), estado desconhecido.
+   */
+  noneReason?: 'ended' | 'local';
+  /** A consulta foi emitida depois de a conexão já ter terminado. */
+  issuedAfterEnd?: boolean;
+}
+
+/** Classificação do R1 para o estado de cada consulta (PR2A2-01). */
+export type R1Violation =
+  | 'pending'           // sem desfecho
+  | 'untracked'         // pipeline ou submittable
+  | 'unknown-state'     // ReadyForQuery sem estado válido, erro local com conexão viva, ou ReadyForQuery que não veio com a conexão viva
+  | 'after-end'         // emitida depois de a conexão terminar
+  | 'after-unresolved'  // emitida no mesmo Client depois de uma consulta não resolvida
+  | 'ended-not-last';   // conexão terminou nela, mas há consulta posterior no mesmo Client (que também reprova)
+
+export interface R1Evaluation {
+  /** Consultas com estado informado pelo servidor. */
+  resolved: QueryRecord[];
+  /** Última consulta de um Client cuja conexão terminou antes do ReadyForQuery: terminal, não reprova. */
+  terminal: QueryRecord[];
+  /** Consultas que reprovam o R1. */
+  violations: { query: QueryRecord; kind: R1Violation }[];
+}
+
+/**
+ * Regra do R1 para o estado das consultas (PR2A2-01). Por `Client`, em ordem de emissão:
+ * - `resolved`: desfecho conhecido e estado `I`/`T`/`E` lido do `ReadyForQuery` da própria consulta;
+ * - `terminal`: a ÚLTIMA consulta do `Client`, emitida com a conexão viva, cuja conexão terminou antes do
+ *   `ReadyForQuery` (`rfq = 'none'`, `noneReason = 'ended'`). Não reprova: não existe consulta posterior cujo estado de
+ *   partida dependa dela (por exemplo, os casos de conexão destruída ou fechada do TY3 (m19)(iii)). Nunca conta como
+ *   sucesso: o estado da transação dela fica desconhecido (`txStatusAfter = null`);
+ * - reprova (`violations`): desfecho pendente; consulta não acompanhada; estado desconhecido com a conexão viva;
+ *   consulta emitida depois do fim da conexão; e **qualquer consulta posterior, no mesmo `Client`, a uma consulta
+ *   não resolvida** (inclusive a uma que seria terminal se fosse a última).
+ */
+export function evaluateR1(queries: QueryRecord[]): R1Evaluation {
+  const out: R1Evaluation = { resolved: [], terminal: [], violations: [] };
+  const byClient = new Map<object, QueryRecord[]>();
+  for (const q of queries) {
+    const list = byClient.get(q.client.client) ?? [];
+    list.push(q);
+    byClient.set(q.client.client, list);
+  }
+  for (const list of byClient.values()) {
+    let unresolvedBefore = false;
+    list.forEach((q, i) => {
+      const last = i === list.length - 1;
+      let kind: R1Violation | null = null;
+      let ended = false;
+      if (q.outcome === 'pending') kind = 'pending';
+      else if (q.untracked) kind = 'untracked';
+      else if (q.issuedAfterEnd) kind = 'after-end';
+      else if (q.rfq === 'observed' && q.txStatusAfter !== null) kind = null;
+      else if (q.rfq === 'none' && q.noneReason === 'ended') ended = true;
+      else kind = 'unknown-state';
+      if (unresolvedBefore) kind = 'after-unresolved';
+      if (!kind && ended && !last) kind = 'ended-not-last';
+      if (kind) out.violations.push({ query: q, kind });
+      else if (ended) out.terminal.push(q);
+      else out.resolved.push(q);
+      if (kind || ended) unresolvedBefore = true;
+    });
+  }
+  return out;
 }
 
 /** Divide um texto SQL em instruções: `;` fora de aspas simples/duplas, dollar-quoting e comentários. */
@@ -89,12 +158,14 @@ export interface Recorder {
   queries: QueryRecord[];
   /** `true` só se o `Client` tiver a marca de papel `autotest`. */
   isAutotest(c: ClientRecord): boolean;
-  /** Consultas sem estado da transação confiável: o R1 reprova se houver alguma. */
+  /** Aplica a regra do R1 (`evaluateR1`) às consultas registradas. */
+  evaluate(): R1Evaluation;
+  /** Consultas que reprovam o R1 (`evaluate().violations`). */
   unresolved(): QueryRecord[];
   uninstall(): void;
 }
 
-interface ConnTrack { current: { status?: string } | null; awaiting: QueryRecord[] }
+interface ConnTrack { current: { status?: string } | null; awaiting: QueryRecord[]; broken: boolean }
 
 let active: Recorder | null = null;
 
@@ -109,12 +180,13 @@ export function installPgRecorder(): Recorder {
   Error.stackTraceLimit = Infinity;
   const byClient = new WeakMap<object, ClientRecord>();
   const tracks = new WeakMap<object, ConnTrack>();
-  const listeners: { con: any; pre: (m: any) => void; post: (m: any) => void; end: () => void }[] = [];
+  const listeners: { con: any; pre: (m: any) => void; post: (m: any) => void; end: () => void; broke: () => void }[] = [];
   const rec: Recorder = {
     clients: [],
     queries: [],
     isAutotest: (c) => c.role === 'autotest',
-    unresolved: () => rec.queries.filter((q) => q.outcome === 'pending' || q.rfq !== 'observed' || q.untracked !== undefined),
+    evaluate: () => evaluateR1(rec.queries),
+    unresolved: () => evaluateR1(rec.queries).violations.map((v) => v.query),
     uninstall: () => {
       proto.connect = origConnect;
       proto.query = origQuery;
@@ -122,6 +194,8 @@ export function installPgRecorder(): Recorder {
         l.con.removeListener('readyForQuery', l.pre);
         l.con.removeListener('readyForQuery', l.post);
         l.con.removeListener('end', l.end);
+        l.con.removeListener('end', l.broke);
+        l.con.removeListener('error', l.broke);
       }
       Error.stackTraceLimit = prevLimit;
       active = null;
@@ -134,7 +208,7 @@ export function installPgRecorder(): Recorder {
     if (!con || typeof con.prependListener !== 'function') return null;
     let t = tracks.get(con);
     if (!t) {
-      const track: ConnTrack = { current: null, awaiting: [] };
+      const track: ConnTrack = { current: null, awaiting: [], broken: false };
       const pre = (msg: any) => { track.current = msg ?? {}; };
       const post = (msg: any) => {
         const st = asStatus(msg?.status);
@@ -142,11 +216,16 @@ export function installPgRecorder(): Recorder {
         track.current = null;
       };
       // conexão encerrada: o ReadyForQuery aguardado não virá (por exemplo, sessão terminada pelo servidor)
-      const end = () => { for (const q of track.awaiting.splice(0)) q.rfq = 'none'; track.current = null; };
+      const end = () => { for (const q of track.awaiting.splice(0)) { q.rfq = 'none'; q.noneReason = 'ended'; } track.current = null; };
+      // antepostos ao `Client`: a conexão é marcada como terminada ANTES de o `Client` falhar as consultas em voo
+      // (`_errorAllQueries`), para que o desfecho delas seja classificado como fim da conexão, e não como erro local
+      const broke = () => { track.broken = true; };
       con.prependListener('readyForQuery', pre);
+      con.prependListener('end', broke);
+      con.prependListener('error', broke);
       con.on('readyForQuery', post);
       con.on('end', end);
-      listeners.push({ con, pre, post, end });
+      listeners.push({ con, pre, post, end, broke });
       tracks.set(con, track);
       t = track;
     }
@@ -193,13 +272,15 @@ export function installPgRecorder(): Recorder {
     }
     if (cr.pipeline) q.untracked = 'pipeline';
     const track = q.untracked ? null : trackOf(this);
+    if (track?.broken) q.issuedAfterEnd = true;
     const finish = (err: unknown) => {
       q.outcome = err ? 'error' : 'ok';
       if (err) q.error = err;
-      if (!track) { q.rfq = 'none'; return; }
+      if (!track) { q.rfq = 'none'; q.noneReason = 'local'; return; }
       if (track.current) { q.txStatusAfter = asStatus(track.current.status); q.rfq = 'observed'; return; }
-      if (err instanceof pg.DatabaseError) { track.awaiting.push(q); return; }
+      if (err instanceof pg.DatabaseError && !track.broken) { track.awaiting.push(q); return; }
       q.rfq = 'none';
+      q.noneReason = track.broken ? 'ended' : 'local';
     };
     // callback do chamador: explícito (2º ou 3º argumento) ou em `config.callback`
     let userCb: ((err: unknown, res?: unknown) => void) | undefined;

@@ -2824,6 +2824,15 @@ Nenhuma delas altera fencing, CAS, G1/G2, ordem de locks, evidência, F-08, V1�
 | PR2A-10 testes fracos do relógio | P3 | `vi.isFakeTimers() === false` e `setImmediate === realSetImmediate`; teste das 200 repetições descrito como teste de suporte | `s02-infra.test.ts` |
 | PR2A-11 `ManualClock` | P3 | atraso normalizado como no `setTimeout` do Node; limite de disparos sem erro de um | `s02-infra.test.ts` |
 
+**Correção da segunda auditoria do PR 2a (commit `db3dea3`; um P2 e seis P3):**
+
+| Achado | Severidade | Correção | Evidência |
+|---|---|---|---|
+| PR2A2-01 regra do R1 reprovava conexão terminal válida | P2 | regra de resolução por `Client` (`evaluateR1`): consulta resolvida, **terminal** (a última do `Client`, emitida com a conexão viva, cuja conexão terminou antes do `ReadyForQuery`; não reprova e não conta como sucesso, estado `null`) ou reprovada (pendente; *pipeline*/*submittable*; estado desconhecido com a conexão viva; emitida depois do fim; conexão terminada sem ser a última; consulta posterior a uma não resolvida); o fim da conexão é marcado por ouvintes antepostos de `'end'` e `'error'` em `client.connection` | `tests/s02-infra.test.ts`, "regra terminal do R1": conexão destruída; fechada pelo servidor (57P01) e por fechamento de socket; consulta posterior (conexão terminada e conexão viva); erro seguido de encerramento; sucesso; regressão da regra antiga; consulta depois do fim ordenado. Mutações detectadas: terminal reprova, sem reprovação da posterior, terminal sem ser a última, consulta depois do fim ignorada, terminal como resolvida, fim sem motivo. Mutação equivalente no pg 8.23.1: ouvinte de fim posposto (o `Client` falha as consultas em `process.nextTick`, `client.js:133-151`); o anteposto fica como defesa |
+| PR2A2-07 contagem do CHANGELOG | P3 | "20 casos" → 33 (contagem conferida no `db3dea3`) | `CHANGELOG.md` |
+
+PR2A2-02 a PR2A2-06 aguardam decisão do responsável.
+
 **Não corrigidos por decisão (sem risco para a infraestrutura atual):** PR2A-08 (tolerância às tabelas da 016: revisar quando a 016 existir, no PR 2b/2c), PR2A-12 (frase editorial da 11.35), PR2A-13 (conferência de `SELECT`/`UPDATE` nas sequências).
 
 ## Créditos
