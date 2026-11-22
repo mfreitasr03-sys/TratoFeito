@@ -1,5 +1,7 @@
+import type { DedicatedClient } from './dedicated-client.js';
 import { UnitEnvelope, type EnvelopeDeps } from './envelope.js';
 import type { SqlStateLists } from './open-classify.js';
+import { OrphanSweep, type SweepDeps, type SweepRow, type WaitEventPredicate } from './sweep.js';
 
 /**
  * Construtor interno do envoltório (SYSTEM_ARCHITECTURE §3.4, "Lista de teste" e "Entrada interna").
@@ -18,5 +20,39 @@ export class InternalUnitEnvelope extends UnitEnvelope {
     super(deps);
     this.lists = Object.freeze({ group1: Object.freeze([...opts.lists.group1]), group2: Object.freeze([...opts.lists.group2]) });
     if (opts.onRfqListenerInstall) this.onRfqListenerInstall = opts.onRfqListenerInstall;
+  }
+}
+
+/**
+ * Varredura de teste: troca o predicado do evento de espera (no CI não há réplica; o processo preso fica em
+ * `Timeout`/`PgSleep`, TY3 (m)) e permite injetar linhas sintéticas na fonte de dados das amostras (TY3 (m14)).
+ * Restrita pela S8 como o resto deste módulo.
+ */
+export interface InternalSweepOptions {
+  readonly waitEvent?: WaitEventPredicate;
+  readonly injectRows?: (sample: number, rows: SweepRow[]) => SweepRow[];
+  readonly injectReread?: (row: { pid: number; bs: string }) => string | null | undefined | 'real';
+  readonly sampleDelayMs?: number;
+}
+
+export class InternalOrphanSweep extends OrphanSweep {
+  private sampleNo = 0;
+  constructor(deps: SweepDeps, private readonly opts: InternalSweepOptions) {
+    super(deps);
+    if (opts.waitEvent) this.waitEvent = Object.freeze({ ...opts.waitEvent });
+  }
+
+  protected override async sample(c: DedicatedClient, timeoutMs: number): Promise<SweepRow[]> {
+    const n = (this.sampleNo % 3) + 1;
+    this.sampleNo++;
+    if (this.opts.sampleDelayMs) await new Promise((r) => setTimeout(r, this.opts.sampleDelayMs));
+    const rows = await super.sample(c, timeoutMs);
+    return this.opts.injectRows ? this.opts.injectRows(n, rows) : rows;
+  }
+
+  protected override async reread(c: DedicatedClient, row: { pid: number; bs: string }, timeoutMs: number): Promise<string | null | undefined> {
+    if (!this.opts.injectReread) return super.reread(c, row, timeoutMs);
+    const v = this.opts.injectReread(row);
+    return v === 'real' ? super.reread(c, row, timeoutMs) : v;
   }
 }

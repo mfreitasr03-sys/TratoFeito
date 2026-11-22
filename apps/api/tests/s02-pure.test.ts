@@ -90,3 +90,28 @@ describe('S0.2 PR 2b — limite de frequência', () => {
     expect(r.hit('a')).toEqual({ emit: true, suppressed: 2 });
   });
 });
+
+describe('M2B-channels — regra do canal, cota e conjunto de órfãos', () => {
+  it('um órfão por canal; segundo no mesmo canal viola a regra; cota = 5 canais no PR 2; confirmação só com a mesma identidade', async () => {
+    const { OrphanRegistry, CHANNELS, ORPHAN_QUOTA } = await import('../src/worker/protocol/channels.js');
+    const clock = new ManualClock();
+    const reg = new OrphanRegistry(clock.time, () => {});
+    let changes = 0;
+    const off = reg.onChange(() => changes++);
+    expect(ORPHAN_QUOTA).toBe(5);
+    expect([...CHANNELS]).toEqual(['job_unit', 'heartbeat', 'graceful', 'deferred_release', 'probe']);
+    const id = { processID: 1, secretKey: 2, pid: 3, bs: 'b' };
+    reg.add('probe', id);
+    expect(() => reg.add('probe', id)).toThrow(/regra do canal/);
+    expect(reg.blocked('probe')).toBe(true);
+    expect(reg.has(3, 'b')).toBe(true);
+    reg.confirm('probe', { ...id, bs: 'outro' });
+    expect(reg.blocked('probe')).toBe(true);
+    reg.confirm('probe', id);
+    expect(reg.isEmpty).toBe(true);
+    for (const c of CHANNELS) reg.add(c, { ...id, pid: CHANNELS.indexOf(c) });
+    expect(reg.size).toBe(ORPHAN_QUOTA);
+    off();
+    expect(changes).toBe(3);
+  });
+});

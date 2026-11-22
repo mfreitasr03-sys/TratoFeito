@@ -6,7 +6,8 @@
  * classes 00–58, F0, HV, P0 e XX). Não é evidência de homologação e não altera as listas de produção.
  */
 import type { EnvelopeDeps } from '../../src/worker/protocol/envelope.js';
-import { InternalUnitEnvelope } from '../../src/worker/protocol/envelope-internal.js';
+import { InternalOrphanSweep, InternalUnitEnvelope, type InternalSweepOptions } from '../../src/worker/protocol/envelope-internal.js';
+import type { SweepDeps } from '../../src/worker/protocol/sweep.js';
 import type { SqlStateLists } from '../../src/worker/protocol/open-classify.js';
 
 export const TEST_GROUP1_CODE = 'ZT001';
@@ -23,4 +24,12 @@ export function testSqlStateLists(): SqlStateLists {
 
 export function createTestEnvelope(deps: EnvelopeDeps, opts: { onRfqListenerInstall?: () => void } = {}): InternalUnitEnvelope {
   return new InternalUnitEnvelope(deps, { lists: testSqlStateLists(), onRfqListenerInstall: opts.onRfqListenerInstall });
+}
+
+/** Predicado do CI sem réplica: o `COMMIT` preso por `pg_sleep` fica em `Timeout`/`PgSleep` (TY3 (m)). */
+export const PG_SLEEP_WAIT = Object.freeze({ type: 'Timeout', event: 'PgSleep' });
+
+export function createTestSweep(deps: SweepDeps, opts: InternalSweepOptions = {}): InternalOrphanSweep {
+  assertTestEnv();
+  return new InternalOrphanSweep(deps, opts);
 }
