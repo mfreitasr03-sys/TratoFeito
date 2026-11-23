@@ -281,3 +281,20 @@ describe('M2B-dedicated — ciclo de vida dos Client dedicados (de TY3 (m18))', 
     expect(await sendCancelRequest({ ...c, port: 1 }, pid, key, 1000)).toBe(false);
   });
 });
+
+describe('M2B-parity — paridade entre db/pool.ts e o pool do protocolo', () => {
+  it('mesma role e search_path → aceita; search_path, session_user ou SET ROLE divergentes → violação', async () => {
+    const { checkParity } = await import('../src/worker/parity.js');
+    const proto = createProtocolPool(buildProtocolConnectionConfig(protocolUrl(), 'tfp1:m2b-parity', {}, captureEvents().events), smallParams(),
+      { onConnect: async () => {}, events: captureEvents().events });
+    const same = new pg.Pool({ connectionString: protocolUrl(), application_name: 'tf_app_like' });
+    const otherPath = new pg.Pool({ connectionString: protocolUrl(), application_name: 'tf_app_like', options: '-c search_path=pg_catalog' });
+    const otherUser = new pg.Pool({ connectionString: process.env.DATABASE_URL, application_name: 'tf_app_like' });
+    cleanups.push(() => proto.end(), () => same.end(), () => otherPath.end(), () => otherUser.end());
+    await checkParity(same, proto, 1000);
+    await expect(checkParity(otherPath, proto, 1000)).rejects.toThrow(/search_path/);
+    await expect(checkParity(otherUser, proto, 1000)).rejects.toThrow(/session_user/);
+    const setRole = { query: async (q: pg.QueryConfig) => { const c = await otherUser.connect(); try { await c.query(`SET ROLE ${ROLES.admin}`); return await c.query(q); } finally { await c.query('RESET ROLE').catch(() => {}); c.release(); } } };
+    await expect(checkParity(setRole as never, proto, 1000)).rejects.toThrow(/current_user diferente/);
+  });
+});

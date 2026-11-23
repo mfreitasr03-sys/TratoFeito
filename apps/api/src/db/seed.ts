@@ -6,6 +6,7 @@
 import bcrypt from 'bcryptjs';
 import { isProd } from '../config/env.js';
 import { migrate } from './migrate.js';
+import { assertNoReservedPrefix } from './reserved-prefix.js';
 import { one, pool, query } from './pool.js';
 import { storage } from '../shared/storage.js';
 import { createCompanyAndStore } from '../modules/stores/stores.service.js';
@@ -93,6 +94,7 @@ async function addStock(storeId: string, userId: string, city: string, state: st
 }
 
 async function main() {
+  await assertNoReservedPrefix(pool); // S0.2: antes da primeira escrita
   await migrate();
   if (await one(`SELECT 1 FROM users WHERE lower(email) = $1`, [`dono.rio@${DOMAIN}`])) {
     console.log('Dados DEMO já existem. Nada a fazer.');

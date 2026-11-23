@@ -1,4 +1,5 @@
 import { pool } from './db/pool.js';
+import { assertNoReservedPrefix } from './db/reserved-prefix.js';
 import { registerCreditHandlers, registerCreditSchedules } from './modules/credits/jobs.js';
 import { registerMarketHandlers, registerMarketSchedules } from './modules/market-radar/jobs.js';
 import { registerCoreHandlers, registerCoreSchedules } from './shared/job-handlers.js';
@@ -7,6 +8,7 @@ import { logger } from './shared/logger.js';
 
 // Processo separado da API: coleta e jobs recorrentes. Módulos futuros registram seus handlers aqui.
 async function main() {
+  await assertNoReservedPrefix(pool); // S0.2 TID1: antes do registro das agendas e de qualquer claim
   registerCoreHandlers();
   await registerCoreSchedules();
   registerMarketHandlers();

@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { parse } from 'pg-connection-string';
+import { optionNames, splitOptions } from '../../shared/pg-options.js';
 import type { ProtocolEvents } from './events.js';
 import { ProtocolConfigViolation, type DerivedParams } from './params.js';
 
@@ -26,43 +27,12 @@ const REFUSED_KEYS: ReadonlySet<string> = new Set([
   'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'query_timeout', 'replication',
 ]);
 /** Configurações proibidas em `options`/`PGOPTIONS` (nome normalizado com `_`). */
+export { optionNames, splitOptions };
+
 export const FORBIDDEN_OPTIONS: ReadonlySet<string> = new Set([
   'application_name', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'role',
   'session_authorization', 'default_transaction_isolation', 'default_transaction_read_only', 'idle_session_timeout',
 ]);
-
-/** Divide `options` como o servidor: espaços separam argumentos; `\ ` é espaço literal. */
-export function splitOptions(options: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let has = false;
-  for (let i = 0; i < options.length; i++) {
-    const ch = options[i];
-    if (ch === '\\' && i + 1 < options.length) { cur += options[++i]; has = true; continue; }
-    if (/\s/.test(ch)) { if (has) { out.push(cur); cur = ''; has = false; } continue; }
-    cur += ch; has = true;
-  }
-  if (has) out.push(cur);
-  return out;
-}
-
-/** Nomes de configuração definidos em `options`, nas grafias `-c nome=valor`, `-cnome=valor` e `--nome=valor`. */
-export function optionNames(options: string): string[] {
-  const args = splitOptions(options);
-  const names: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    let assign: string | undefined;
-    if (a === '-c') assign = args[++i];
-    else if (a.startsWith('-c')) assign = a.slice(2);
-    else if (a.startsWith('--')) assign = a.slice(2);
-    if (assign === undefined) continue;
-    const eq = assign.indexOf('=');
-    const name = (eq >= 0 ? assign.slice(0, eq) : assign).replace(/-/g, '_').toLowerCase();
-    if (name) names.push(name);
-  }
-  return names;
-}
 
 export function forbiddenOptionsIn(options: string | undefined): string[] {
   if (!options) return [];

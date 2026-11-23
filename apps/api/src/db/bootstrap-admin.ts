@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { env } from '../config/env.js';
 import { migrate } from './migrate.js';
+import { assertNoReservedPrefix } from './reserved-prefix.js';
 import { one, pool } from './pool.js';
 import { audit } from '../shared/audit.js';
 
@@ -13,6 +14,7 @@ async function main() {
   const password = env.PLATFORM_ADMIN_PASSWORD;
   if (!email || !password) throw new Error('Defina PLATFORM_ADMIN_EMAIL e PLATFORM_ADMIN_PASSWORD');
   if (password.length < 12) throw new Error('A senha do administrador precisa ter pelo menos 12 caracteres');
+  await assertNoReservedPrefix(pool); // S0.2: antes da primeira escrita
   await migrate();
   const hash = await bcrypt.hash(password, 12);
   const u = await one<any>(
