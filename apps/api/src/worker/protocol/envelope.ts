@@ -100,7 +100,7 @@ export interface UnitSpec<T> {
   /**
    * Chamado no mesmo bloco síncrono que `pool.connect()`, imediatamente antes (captura da geração pela sonda; S6).
    */
-  readonly beforeAcquire?: () => void;
+  readonly beforeAcquire?: () => undefined; // `undefined`, não `void`: uma função `async` (Promise) não é aceita
   body(tx: UnitTx): Promise<T>;
 }
 

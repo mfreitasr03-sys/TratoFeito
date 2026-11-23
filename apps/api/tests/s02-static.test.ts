@@ -216,6 +216,7 @@ function checkS6(files: Files, required: { file: string; tag: 'capture' | 'exit'
   for (const r of required) {
     const sf = program.getSourceFile(abs(r.file));
     if (!sf) { v.push(`${r.file}: ausente`); continue; }
+    for (const d of program.getSemanticDiagnostics(sf)) v.push(`${r.file}: erro de tipo: ${ts.flattenDiagnosticMessageText(d.messageText, ' ').slice(0, 120)}`);
     const regions = markedRegions(sf, r.tag);
     if (!regions.length) { v.push(`${r.file}: bloco ${r.tag} não marcado`); continue; }
     for (const nodes of regions) {
@@ -243,6 +244,7 @@ function checkS6(files: Files, required: { file: string; tag: 'capture' | 'exit'
 }
 
 const S6_REQUIRED = [
+  { file: `${PROTOCOL_DIR}probe.ts`, tag: 'capture' as const },
   { file: `${PROTOCOL_DIR}pause-controller.ts`, tag: 'exit' as const },
   { file: `${PROTOCOL_DIR}pause-controller.ts`, tag: 'capture' as const },
   { file: `${PROTOCOL_DIR}envelope.ts`, tag: 'capture' as const },
@@ -378,6 +380,22 @@ describe('S6 — blocos de saída e de captura síncronos', () => {
       ['captura async', mutate('captureGeneration(): number {', 'captureGeneration(): number { void Promise.resolve();')],
     ];
     for (const [name, f] of cases) expect(checkS6(f, S6_REQUIRED).length, name).toBeGreaterThan(0);
+    // PR2B-03: captura da sonda atrasada por continuação assíncrona (mutação da auditoria) e variantes
+    const pr = `${PROTOCOL_DIR}probe.ts`;
+    const ps = files[pr];
+    const capture = 'beforeAcquire: () => { g = this.deps.controller.captureGeneration(); return undefined; },';
+    expect(ps.includes(capture)).toBe(true);
+    for (const [name, text] of [
+      ['async + await', 'beforeAcquire: async () => { await null; g = this.deps.controller.captureGeneration(); return undefined; },'],
+      ['then', 'beforeAcquire: () => { void Promise.resolve().then(() => { g = this.deps.controller.captureGeneration(); }); return undefined; },'],
+      ['queueMicrotask', 'beforeAcquire: () => { queueMicrotask(() => { g = this.deps.controller.captureGeneration(); }); return undefined; },'],
+      ['setImmediate', 'beforeAcquire: () => { setImmediate(() => { g = this.deps.controller.captureGeneration(); }); return undefined; },'],
+    ] as const) {
+      expect(checkS6(withFile(pr, ps.replace(capture, text)), S6_REQUIRED).length, name).toBeGreaterThan(0);
+    }
+    // o tipo `() => undefined` da beforeAcquire: trocado por `() => void`, a versão async voltaria a compilar
+    const env0 = `${PROTOCOL_DIR}envelope.ts`;
+    expect(files[env0]).toMatch(/readonly beforeAcquire\?: \(\) => undefined;/);
     const env = `${PROTOCOL_DIR}envelope.ts`;
     const e = files[env];
     const apart = e.replace('spec.beforeAcquire?.();\n', 'spec.beforeAcquire?.();\n      void 0;\n');

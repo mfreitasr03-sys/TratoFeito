@@ -33,7 +33,10 @@ export class PauseProbe {
       queryTimeoutMs: params.queryTimeoutMs,
       acquireTimeoutMs: params.acquireTimeoutMs,
       // Captura no mesmo bloco síncrono que pool.connect() (o envoltório chama isto e, em seguida, o connect).
-      beforeAcquire: () => { g = this.deps.controller.captureGeneration(); },
+      // S6: esta função é síncrona; o tipo `() => undefined` recusa uma versão `async` em tempo de compilação.
+      // @s6-capture-begin
+      beforeAcquire: () => { g = this.deps.controller.captureGeneration(); return undefined; },
+      // @s6-capture-end
       body: (tx) => tx.query(PROBE_SQL, [this.deps.workerId, g]),
     });
     // Mesmo bloco síncrono que recebe a classificação: (a) vai direto à avaliação da saída.
