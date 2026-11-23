@@ -24,6 +24,13 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # S0.2 R5: 100% de cobertura de funções nos módulos do protocolo (src/worker/protocol).
+      - run: npm run test:s02-coverage -w apps/api
+      # S0.2 TY3 (m19)(ii): ALTER SYSTEM + reload exige superusuário e cluster exclusivo; roda sozinho neste passo.
+      - name: TY3 (m19)(ii) em cluster exclusivo
+        working-directory: apps/api
+        env: { TF_TEST_EXCLUSIVE_CLUSTER: '1' }
+        run: npx vitest run tests/s02-envelope.test.ts -t "reload do padrão de isolamento"
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
 
