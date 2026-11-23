@@ -6,7 +6,7 @@
 import net from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
-import { acquireClusterLock, AUDITED_TABLES, AUDITED_TABLES_FROM_016, cleanupSteps, deactivateOwned, deactivateOwnedAt, ensureRole, errorAfterSetupFailure, provisionRoles, releaseClusterLock, ROLES, runCleanup, scramVerifier } from './support/s02-provision.js';
+import { acquireClusterLock, AUDITED_TABLES, cleanupSteps, deactivateOwned, deactivateOwnedAt, ensureRole, errorAfterSetupFailure, provisionRoles, releaseClusterLock, ROLES, runCleanup, scramVerifier } from './support/s02-provision.js';
 import { adminClient, auditAfter, fixtureClient, fixtureLeaks, roleClient, roleClientConfig, writeMarker, FIXTURE_APP } from './support/s02-db.js';
 
 const roleClientConfigFor = (app: string) => roleClientConfig(ROLES.diag, app);
@@ -174,11 +174,11 @@ describe('S0.2 PR 2a — privilégios depois da recriação do schema (V3622-02)
 });
 
 describe('S0.2 PR 2a — registro por triggers e regra do marco (R3)', () => {
-  it('trigger em toda tabela existente da lista; SECURITY INVOKER; só as da 016 podem faltar, e só se não existirem', async () => {
+  it('trigger em toda tabela da lista (todas existem desde a 016); SECURITY INVOKER', async () => {
     const audited = inject('s02').auditedTables;
     const existing = new Set((await admin.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)`, [AUDITED_TABLES as unknown as string[]])).rows.map((x) => x.tablename));
     for (const t of AUDITED_TABLES) {
-      if (!existing.has(t)) { expect(AUDITED_TABLES_FROM_016 as readonly string[]).toContain(t); continue; }
+      expect(existing.has(t), t).toBe(true);
       expect(audited).toContain(t);
       const n = (await admin.query(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgrelid = $1::regclass AND tgname = 'tf_test_write_audit' AND NOT tgisinternal`, [`public.${t}`])).rows[0].n;
       expect(n, t).toBe(1);

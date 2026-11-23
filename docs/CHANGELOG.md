@@ -3,6 +3,29 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Worker (S0.2 PR 2b: envoltório, sonda, controlador da pausa e maquinaria, em módulos; nada ligado ao `worker.ts`)
+- **`src/worker/protocol/`** (módulos isolados, sem ativação operacional; integração no PR 2c): envoltório comum de unidade (fase de abertura em sequência imediata com o modo A, grupos 1 a 4, listas de produção vazias e congeladas, classificação do `COMMIT`, regra do canal, entrega do `COMMIT` pendente à contenção); sonda (`worker_commit_probe`, captura de `G_p` no mesmo bloco síncrono do `pool.connect()`); controlador da pausa (geração `G_p`, saída síncrona, intervalo global HB→TTL); pool do protocolo (configuração do `parse`, lista fechada, `options`/`PGOPTIONS`, `max` 8, CA); identificador `tfp1:<id>` e colisão; consulta de inicialização; `Client` dedicados; autoteste; contenção; varredura; portão; canais e conjunto de órfãos; verificação de `synchronous_commit`; contexto por `AsyncLocalStorage`. Parâmetros por injeção (L10), sem leitura de ambiente.
+- **Construtor interno** (`envelope-internal.ts`): único ponto que aceita a lista de teste de SQLSTATE e os ganchos só de teste; importado só por `tests/support/protocol-test-factory.ts` (S8).
+- **Prefixo reservado `tfp1:` no boot** (`src/db/reserved-prefix.ts`): leitura de `current_setting('application_name')` antes de qualquer outra operação de banco em `server.ts`, `worker.ts` (única alteração no worker, autorizada), `db/migrate.ts` (CLI), `db/seed.ts` e `db/bootstrap-admin.ts`; `config/env.ts` recusa os cinco casos visíveis no ambiente. `db/pool.ts` não muda.
+- **Paridade** (`src/worker/parity.ts`, fora do protocolo): `search_path` e `session_user` entre `db/pool.ts` e o pool do protocolo.
+
+### Testes (S0.2 PR 2b)
+- TY3 (m19) com as exclusões acordadas ((j), (l) e (k) no 2c — (k) pela opção B da L7; (e) parcial; (ii) em passo exclusivo da CI); TSQ1 parcial; TPG1–TPG5 (mutações A e B conferidas); TPA3 e TPA5 sem os casos do claim; TID1, TID2 e TID4 por processo filho em banco descartável; S1–S4 e S6–S8 com casos negativos; TCOV com R1–R4 na role hostil; R5 com 100% de funções em `src/worker/protocol` (`npm run test:s02-coverage -w apps/api`, `@vitest/coverage-v8` 2.1.9).
+- Testes de módulo `M2B-*` da maquinaria (L12): citam o caso TY3 de origem; os casos TY3 continuam do PR 2c.
+- Suporte: proxy do protocolo do PostgreSQL (`tests/support/pg-proxy.ts`), montagem das suítes, regras do R1 do protocolo e fábrica de teste.
+- MIG-07: sem a tolerância às tabelas da 016 no provisionamento e em `s02-infra.test.ts`.
+- CI: passo de cobertura R5 e passo do (m19)(ii) em cluster exclusivo (`TF_TEST_EXCLUSIVE_CLUSTER=1`).
+
+### Correções da auditoria independente do PR 2b (PR #23)
+- **P2:** PR2B-01 (COMMIT com `ErrorResponse` decide só depois de `ReadyForQuery` ou fim da conexão; severidade não é lida); PR2B-02 (conexão sem identidade verificada recusada antes do `BEGIN`); PR2B-03 (S6 cobre a captura da sonda; `beforeAcquire: () => undefined`); PR2B-04 (autoteste falha quando o fechamento estoura E_at); PR2B-05 (saída por TTL + G pelo tempo contínuo com o conjunto não vazio).
+- **P3:** PR2B-06 (pid no `worker.unit_open_failure`); 07, 08 e 09 (S7, S2 e S3 mais estritas; listas, ganchos e predicado lacrados em execução); 10 ((m19)(ii) com a role da `DATABASE_URL`); 11 (`UnitTx` encerrado e sem consultas concorrentes); 12 (TID1 em banco migrado com gatilhos); 13 (`pg-connection-string` 2.14.1 declarado); 14 (limite do CancelRequest só por TCP documentado); 15 (DEPLOYMENT cita `worker_commit_probe`); 16 (justificativa do "resposta recebida" comentada).
+- PR2B-08, parte `pg.ClientBase`: decidido que a S2 não o trata como `Queryable` (a S2 mira quem cria ou abre pools e clientes).
+- **Segunda auditoria (PR2B2):** PR2B2-01 (corpo que falha com consulta em voo é desconhecido, sem `ROLLBACK` enfileirado); PR2B2-02 (`worker.identity_mismatch` com `condition: 'unverified'`); PR2B2-03 (S2 com aliases de tipo e `Pool['query']`; S3 com aliases de `pg.defaults` e `Reflect.set`; S6 exige a captura dentro da região marcada); PR2B2-04 (pré-condição explícita de `classifyCommit`, campo `severity` removido).
+- **Pendência obrigatória do PR 2c (PR2B2-05):** recusar uma segunda unidade em voo no mesmo canal (e destruir a conexão antes de propagar erro de `orphans.add`), junto do claim e da gestão dos canais.
+
+### Documentação (S0.2 PR 2b)
+- REV-03: DEPLOYMENT atualizado (o worker S0.2 depende da 014, da 015 e da 016; contagem de `--steps` com a 016).
+
 ### Migrations (S0.2: PR preparatório das migrations 015 e 016; só schema)
 - **015 (`015_jobs_ownership_key.sql`):** índice de locking `jobs_ownership_key_uq` em `(id, status, lease_token)` (btree, único, sem `INCLUDE`, `WHERE`, expressões nem constraint), com `SET LOCAL lock_timeout = '5s'`; down `DROP INDEX`.
 - **016 (`016_job_prestart_evidence.sql`):** `jobs.prestart_returns integer NOT NULL DEFAULT 0` e `jobs.prestart_error text`; tabela `job_prestart_evidence` (sem FK e sem payload; `CHECK`s, `UNIQUE (job_id, reason, claim_token)`, índice `(state, recorded_at)`); tabela sentinela da sonda `worker_commit_probe (worker_id, probed_at, pause_generation)`; com `lock_timeout`; down destrutivo documentado.

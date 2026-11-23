@@ -1,7 +1,9 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse as parseConnectionString } from 'pg-connection-string';
 import { z } from 'zod';
+import { optionNames } from '../shared/pg-options.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Carrega .env da raiz do monorepo e, se existir, de apps/api (este tem precedência).
@@ -48,6 +50,25 @@ if (!parsed.success) {
   // eslint-disable-next-line no-console
   console.error('Configuração de ambiente inválida:', parsed.error.flatten().fieldErrors);
   process.exit(1);
+}
+
+// Prefixo reservado `tfp1:` (S0.2; SYSTEM_ARCHITECTURE §3.4, "Validação antecipada"): diagnóstico, não autoritativo.
+// Os cinco casos visíveis no ambiente; o valor efetivo no servidor é conferido no boot (`db/reserved-prefix.ts`).
+// A mensagem nomeia só o caso, nunca a URL (que pode conter a senha).
+{
+  const RESERVED = 'tfp1:';
+  const cases: string[] = [];
+  if ((process.env.PGAPPNAME ?? '').startsWith(RESERVED)) cases.push('PGAPPNAME');
+  let url: Record<string, unknown> = {};
+  try { url = parseConnectionString(parsed.data.DATABASE_URL) as Record<string, unknown>; } catch { /* o pg recusará adiante */ }
+  if (typeof url.application_name === 'string' && url.application_name.startsWith(RESERVED)) cases.push('DATABASE_URL application_name');
+  if (typeof url.fallback_application_name === 'string' && url.fallback_application_name.startsWith(RESERVED)) cases.push('DATABASE_URL fallback_application_name');
+  if (process.env.PGOPTIONS && optionNames(process.env.PGOPTIONS).includes('application_name')) cases.push('PGOPTIONS com application_name');
+  if (typeof url.options === 'string' && optionNames(url.options).includes('application_name')) cases.push('options da DATABASE_URL com application_name');
+  if (cases.length) {
+    console.error(`Violação de configuração (prefixo reservado ${RESERVED}): ${cases.join('; ')}`);
+    process.exit(1);
+  }
 }
 
 if (parsed.data.NODE_ENV === 'production' && (parsed.data.MAIL_DRIVER !== 'smtp' || !parsed.data.SMTP_URL)) {

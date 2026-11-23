@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool } from './pool.js';
+import { assertNoReservedPrefix } from './reserved-prefix.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -59,7 +60,9 @@ export async function rollback(steps = 1, log: (m: string) => void = console.log
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const down = process.argv.includes('--down');
   const steps = Number(process.argv.find((a) => a.startsWith('--steps='))?.split('=')[1] ?? 1);
-  (down ? rollback(steps) : migrate())
+  // S0.2: o CLI confere o prefixo reservado antes da primeira escrita (o migrate() já escreve em schema_migrations).
+  assertNoReservedPrefix(pool)
+    .then(() => (down ? rollback(steps) : migrate()))
     .then(() => pool.end())
     .catch((e) => {
       console.error(e);

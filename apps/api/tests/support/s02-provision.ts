@@ -30,13 +30,6 @@ export const AUDITED_TABLES = [
   'market_listing_changes', 'vehicle_catalog', 'market_run_metrics', 'market_feed_uploads', 'market_feed_rows', 'audit_events',
 ] as const;
 
-/**
- * Tabelas da lista que só passam a existir com a migration 016 (PR 2b/2c). Enquanto não existirem, ficam sem *trigger*;
- * quando existirem, o provisionamento instala o *trigger* nelas como nas demais, e o teste da infraestrutura falha se
- * alguma tabela existente da lista ficar sem ele. Nenhuma outra tabela da lista pode faltar.
- */
-export const AUDITED_TABLES_FROM_016 = ['job_prestart_evidence', 'worker_commit_probe'] as const;
-
 export interface S02Provisioned {
   database: string;
   loginPassword: string;
@@ -278,11 +271,10 @@ export async function provisionS02(c: pg.Client, owned?: Set<string>): Promise<S
       END $$`);
   const existing = new Set((await c.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)`,
     [AUDITED_TABLES as unknown as string[]])).rows.map((r) => r.tablename as string));
-  const missing = AUDITED_TABLES.filter((t) => !existing.has(t) && !(AUDITED_TABLES_FROM_016 as readonly string[]).includes(t));
+  const missing = AUDITED_TABLES.filter((t) => !existing.has(t));
   if (missing.length) throw new Error(`provisionamento S0.2: tabelas da lista do R3 ausentes: ${missing.join(', ')}`);
   const audited: string[] = [];
   for (const t of AUDITED_TABLES) {
-    if (!existing.has(t)) continue;
     await c.query(`CREATE TRIGGER tf_test_write_audit AFTER INSERT OR UPDATE OR DELETE ON public.${ident(t)}
         FOR EACH STATEMENT EXECUTE FUNCTION public.tf_test_record_write()`);
     audited.push(t);
