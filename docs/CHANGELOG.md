@@ -19,7 +19,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ### Correções da auditoria independente do PR 2b (PR #23)
 - **P2:** PR2B-01 (COMMIT com `ErrorResponse` decide só depois de `ReadyForQuery` ou fim da conexão; severidade não é lida); PR2B-02 (conexão sem identidade verificada recusada antes do `BEGIN`); PR2B-03 (S6 cobre a captura da sonda; `beforeAcquire: () => undefined`); PR2B-04 (autoteste falha quando o fechamento estoura E_at); PR2B-05 (saída por TTL + G pelo tempo contínuo com o conjunto não vazio).
 - **P3:** PR2B-06 (pid no `worker.unit_open_failure`); 07, 08 e 09 (S7, S2 e S3 mais estritas; listas, ganchos e predicado lacrados em execução); 10 ((m19)(ii) com a role da `DATABASE_URL`); 11 (`UnitTx` encerrado e sem consultas concorrentes); 12 (TID1 em banco migrado com gatilhos); 13 (`pg-connection-string` 2.14.1 declarado); 14 (limite do CancelRequest só por TCP documentado); 15 (DEPLOYMENT cita `worker_commit_probe`); 16 (justificativa do "resposta recebida" comentada).
-- Pendente de decisão: PR2B-08, tratar `pg.ClientBase` como `Queryable` na S2 (a consulta de inicialização recebe `ClientBase`).
+- PR2B-08, parte `pg.ClientBase`: decidido que a S2 não o trata como `Queryable` (a S2 mira quem cria ou abre pools e clientes).
+- **Segunda auditoria (PR2B2):** PR2B2-01 (corpo que falha com consulta em voo é desconhecido, sem `ROLLBACK` enfileirado); PR2B2-02 (`worker.identity_mismatch` com `condition: 'unverified'`); PR2B2-03 (S2 com aliases de tipo e `Pool['query']`; S3 com aliases de `pg.defaults` e `Reflect.set`; S6 exige a captura dentro da região marcada); PR2B2-04 (pré-condição explícita de `classifyCommit`, campo `severity` removido).
+- **Pendência obrigatória do PR 2c (PR2B2-05):** recusar uma segunda unidade em voo no mesmo canal (e destruir a conexão antes de propagar erro de `orphans.add`), junto do claim e da gestão dos canais.
 
 ### Documentação (S0.2 PR 2b)
 - REV-03: DEPLOYMENT atualizado (o worker S0.2 depende da 014, da 015 e da 016; contagem de `--steps` com a 016).

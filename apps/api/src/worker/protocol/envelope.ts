@@ -228,6 +228,9 @@ export class UnitEnvelope {
       return { status: 'acquire_failed', reason: 'identity' };
     }
     const loan = this.lend(client);
+    // Pendência obrigatória do PR 2c (PR2B2-05): o envoltório ainda não recusa uma segunda unidade em voo no mesmo
+    // canal (aqui ela sobrescreveria a primeira, e um segundo COMMIT desconhecido faria orphans.add lançar sem
+    // release(true)). No 2b só a sonda usa o envoltório, serializada pelo controlador; a gestão dos canais vem com o claim.
     this.inflight.set(spec.channel, loan);
     try {
       const failure = await this.open(loan, spec);
