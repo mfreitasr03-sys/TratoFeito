@@ -24,6 +24,8 @@ export class OrphanRegistry {
   private readonly entries = new Map<ChannelId, Entry>();
   private readonly listeners = new Set<() => void>();
   private unresolvedReported = false;
+  /** Instante em que o conjunto passou de vazio para não vazio (SA:790); indefinido com o conjunto vazio. */
+  private nonEmptySince: number | undefined;
 
   constructor(private readonly time: TimeSource, private readonly events: ProtocolEvents) {}
 
@@ -31,6 +33,7 @@ export class OrphanRegistry {
   add(channel: ChannelId, identity: OrphanIdentity): void {
     if (this.entries.has(channel)) throw new Error(`regra do canal violada: ${channel} já tem órfão não confirmado`);
     this.entries.set(channel, { channel, identity, since: this.time.now() });
+    if (this.nonEmptySince === undefined) this.nonEmptySince = this.time.now();
     if (this.entries.size > ORPHAN_QUOTA) throw new Error('cota de órfãos excedida');
     this.notify();
   }
@@ -40,6 +43,7 @@ export class OrphanRegistry {
     const e = this.entries.get(channel);
     if (e && e.identity.pid === identity.pid && e.identity.bs === identity.bs) {
       this.entries.delete(channel);
+      if (this.entries.size === 0) this.nonEmptySince = undefined;
       this.notify();
     }
   }
@@ -63,12 +67,13 @@ export class OrphanRegistry {
    */
   checkUnresolved(limitMs: number, onUnresolved: () => void): boolean {
     if (this.unresolvedReported) return true;
-    const now = this.time.now();
-    const old = [...this.entries.values()].filter((e) => now - e.since > limitMs);
-    if (!old.length) return false;
+    // SA:790: o que conta é o tempo contínuo com o CONJUNTO não vazio, não a idade de cada órfão (órfãos que se
+    // revezam entre canais não podem adiar a saída indefinidamente).
+    if (this.nonEmptySince === undefined || this.time.now() - this.nonEmptySince <= limitMs) return false;
     this.unresolvedReported = true;
     this.events('worker.orphan_unresolved', 'error', {
-      orphans: old.map((e) => ({ channel: e.channel, pid: e.identity.pid, bs: e.identity.bs })),
+      non_empty_ms: this.time.now() - this.nonEmptySince,
+      orphans: [...this.entries.values()].map((e) => ({ channel: e.channel, pid: e.identity.pid, bs: e.identity.bs })),
     });
     onUnresolved();
     return true;

@@ -119,3 +119,36 @@ describe('M2B-channels — regra do canal, cota e conjunto de órfãos', () => {
     expect(changes).toBe(7); // sem ouvinte depois do off()
   });
 });
+
+describe('PR2B-05 — saída por TTL + G pelo tempo contínuo com o conjunto não vazio (SA:790)', () => {
+  it('órfãos que se revezam entre canais não adiam a saída; esvaziar zera a contagem', async () => {
+    const { OrphanRegistry } = await import('../src/worker/protocol/channels.js');
+    const clock = new ManualClock();
+    const ev: string[] = [];
+    const reg = new OrphanRegistry(clock.time, (e) => ev.push(e));
+    const limit = 20_000;
+    const id = (pid: number) => ({ processID: pid, secretKey: 1, pid, bs: `b${pid}` });
+    let exits = 0;
+    reg.add('probe', id(1));
+    clock.advanceTime(15_000);
+    reg.add('job_unit', id(2)); // revezamento: entra outro antes de o primeiro sair
+    reg.confirm('probe', id(1));
+    clock.advanceTime(15_000); // o mais antigo presente tem 15 s; o conjunto está não vazio há 30 s
+    expect(reg.checkUnresolved(limit, () => exits++)).toBe(true);
+    expect(exits).toBe(1);
+    expect(ev).toEqual(['worker.orphan_unresolved']);
+    // conjunto que esvazia: a contagem recomeça
+    const reg2 = new OrphanRegistry(clock.time, () => {});
+    reg2.add('probe', id(3));
+    clock.advanceTime(15_000);
+    reg2.confirm('probe', id(3));
+    reg2.add('probe', id(4));
+    clock.advanceTime(15_000);
+    expect(reg2.checkUnresolved(limit, () => exits++)).toBe(false);
+    clock.advanceTime(5_001);
+    expect(reg2.checkUnresolved(limit, () => exits++)).toBe(true);
+    expect(exits).toBe(2);
+    expect(reg2.checkUnresolved(limit, () => exits++)).toBe(true); // uma vez só
+    expect(exits).toBe(2);
+  });
+});
