@@ -253,8 +253,11 @@ describe('TY3 (m19)(ii) — reload do padrão de isolamento', () => {
       open.push({ h });
       const marker = (await admin.query(`INSERT INTO public.test_write_audit (application_name, table_name, operation) VALUES ('tf_test_marker', '-', 'MARK') RETURNING seq::text AS seq`)).rows[0].seq;
       expect(await h.envelope.run(probeLikeSpec(h, 1))).toMatchObject({ status: 'committed' });
-      const rows = (await admin.query('SELECT transaction_isolation FROM public.test_write_audit WHERE seq > $1::bigint AND table_name = $2', [marker, 'worker_commit_probe'])).rows;
-      expect(rows.map((r) => r.transaction_isolation)).toEqual(['read committed']);
+      // INSERT … ON CONFLICT DO UPDATE dispara os gatilhos por instrução de INSERT e de UPDATE: duas linhas
+      const rows = (await admin.query('SELECT transaction_isolation, operation FROM public.test_write_audit WHERE seq > $1::bigint AND table_name = $2 AND application_name = $3',
+        [marker, 'worker_commit_probe', h.app])).rows;
+      expect(rows.map((r) => r.operation).sort()).toEqual(['INSERT', 'UPDATE']);
+      expect(new Set(rows.map((r) => r.transaction_isolation))).toEqual(new Set(['read committed']));
     } finally {
       await admin.query('ALTER SYSTEM RESET default_transaction_isolation');
       await admin.query('SELECT pg_reload_conf()');
