@@ -118,10 +118,16 @@ function checkS2(files: Files): string[] {
       if (r === 'src/db/pool.ts' && !im.typeOnly) v.push(`${f}: importa db/pool.js com valor`);
     }
     visit(sf, (n) => {
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'connect' && !S2_CONNECT_ALLOWED.has(f)) v.push(`${f}: .connect()`);
+      if (ts.isCallExpression(n) && !S2_CONNECT_ALLOWED.has(f)) {
+        const e = n.expression;
+        const viaDot = ts.isPropertyAccessExpression(e) && e.name.text === 'connect';
+        const viaBracket = ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) && e.argumentExpression.text === 'connect';
+        if (viaDot || viaBracket) v.push(`${f}: .connect()`);
+      }
       if ((ts.isParameter(n)) && n.type && f !== `${PROTOCOL_DIR}envelope.ts`) {
-        const t = n.type.getText(sf);
-        if (/\b(Queryable|PoolClient)\b/.test(t)) v.push(`${f}: parâmetro ${t}`);
+        const t = n.type.getText(sf).replace(/\s+/g, ' ');
+        // por nome (Queryable, PoolClient) e estruturalmente: Pick<…Pool|Client…, 'query'> é a definição de Queryable
+        if (/\b(Queryable|PoolClient)\b/.test(t) || /Pick ?<[^>]*\b(Pool|Client|ClientBase|PoolClient)\b[^>]*['"]query['"]/.test(t)) v.push(`${f}: parâmetro ${t}`);
       }
     });
   }
@@ -146,6 +152,14 @@ function checkS3(files: Files): string[] {
     }
     if (f !== `${PROTOCOL_DIR}protocol-pool.ts`) for (const l of lits) if (SET_APP.test(l)) v.push(`${f}: SET application_name / set_config`);
     visit(sf, (n) => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'Object'
+        && ['assign', 'defineProperty', 'defineProperties'].includes(n.expression.name.text) && n.arguments[0]) {
+        const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) ? strip(e.expression) : e;
+        const target = strip(n.arguments[0]);
+        if ((ts.isPropertyAccessExpression(target) && target.name.text === 'defaults') || (ts.isIdentifier(target) && target.text === 'defaults')) {
+          v.push(`${f}: Object.${n.expression.name.text} em pg.defaults`);
+        }
+      }
       if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
         const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) ? unwrap(e.expression) : e;
         const lhs = unwrap(n.left);
@@ -260,6 +274,14 @@ function checkS7(files: Files): string[] {
         const val = ts.isPropertyAssignment(n) ? n.initializer.getText(sf) : 'pipeline';
         if (val !== 'false') v.push(`${f}: pipeline = ${val}`);
       }
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const l = n.left;
+        const name = ts.isPropertyAccessExpression(l) ? l.name.text : ts.isElementAccessExpression(l) && ts.isStringLiteralLike(l.argumentExpression) ? l.argumentExpression.text : '';
+        if (name === 'pipeline' && n.right.getText(sf) !== 'false') v.push(`${f}: atribuição pipeline = ${n.right.getText(sf)}`);
+      }
+      if (ts.isCallExpression(n) && /Object\.defineProperty$/.test(n.expression.getText(sf)) && n.arguments[1] && ts.isStringLiteralLike(n.arguments[1]) && n.arguments[1].text === 'pipeline') {
+        v.push(`${f}: defineProperty pipeline`);
+      }
     });
   }
   return v;
@@ -323,6 +345,10 @@ describe('S2 — módulos do protocolo sem db/pool.js, sem .connect() e sem Quer
     expect(checkS2(withFile(f, 'export async function a(p: { connect(): Promise<void> }) { await p.connect(); }'))).toHaveLength(1);
     expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(c: pg.PoolClient) { return c; }"))).toHaveLength(1);
     expect(checkS2(withFile(f, "import type { pool } from '../../db/pool.js';\nexport type P = typeof pool;"))).toEqual([]);
+    // PR2B-08: estrutural e por colchetes
+    expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(q: Pick<pg.Pool, 'query'>) { return q; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(q: Pick<pg.PoolClient, 'query' | 'release'>) { return q; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "export async function a(p: { connect(): Promise<void> }) { await p['connect'](); }"))).toHaveLength(1);
   });
 });
 
@@ -345,6 +371,9 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
     expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\n(pg.defaults as any)['options'] = 'x';"))).toHaveLength(1);
     expect(checkS3(withFile('src/modules/z.ts', "import { defaults } from 'pg';\ndefaults.application_name = 'x';"))).toHaveLength(1);
     expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\npg.defaults.poolSize = 3;"))).toEqual([]);
+    // PR2B-09
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nObject.assign(pg.defaults, { options: '-c x=1' });"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nObject.defineProperty((pg as any).defaults, 'application_name', { value: 'x' });"))).toHaveLength(1);
   });
 });
 
@@ -410,6 +439,12 @@ describe('S7 — sem pipeline no pool do protocolo nem nos Client dedicados', ()
     const f = `${PROTOCOL_DIR}protocol-pool.ts`;
     expect(checkS7(withFile(f, files[f].replace('max: PROTOCOL_POOL_MAX,', 'max: PROTOCOL_POOL_MAX, pipeline: true,')))).toHaveLength(1);
     expect(checkS7(withFile(f, files[f].replace('max: PROTOCOL_POOL_MAX,', 'max: PROTOCOL_POOL_MAX, pipeline: false,')))).toEqual([]);
+    // PR2B-07: atribuição e defineProperty
+    const d = `${PROTOCOL_DIR}dedicated-client.ts`;
+    expect(checkS7(withFile(d, `${files[d]}\nconst cfg: Record<string, unknown> = {};\ncfg.pipeline = true;`))).toHaveLength(1);
+    expect(checkS7(withFile(d, `${files[d]}\nconst cfg: Record<string, unknown> = {};\ncfg['pipeline'] = 1;`))).toHaveLength(1);
+    expect(checkS7(withFile(d, `${files[d]}\nObject.defineProperty({}, 'pipeline', { value: true });`))).toHaveLength(1);
+    expect(checkS7(withFile(d, `${files[d]}\nconst cfg: Record<string, unknown> = {};\ncfg.pipeline = false;`))).toEqual([]);
   });
 });
 
