@@ -6,7 +6,8 @@
  * classes 00–58, F0, HV, P0 e XX). Não é evidência de homologação e não altera as listas de produção.
  */
 import type { EnvelopeDeps } from '../../src/worker/protocol/envelope.js';
-import { InternalOrphanSweep, InternalUnitEnvelope, type InternalSweepOptions } from '../../src/worker/protocol/envelope-internal.js';
+import { InternalOrphanSweep, InternalPauseController, InternalUnitEnvelope, type InternalPauseOptions, type InternalSweepOptions } from '../../src/worker/protocol/envelope-internal.js';
+import type { PauseControllerDeps } from '../../src/worker/protocol/pause-controller.js';
 import type { SweepDeps } from '../../src/worker/protocol/sweep.js';
 import type { SqlStateLists } from '../../src/worker/protocol/open-classify.js';
 
@@ -32,4 +33,9 @@ export const PG_SLEEP_WAIT = Object.freeze({ type: 'Timeout', event: 'PgSleep' }
 export function createTestSweep(deps: SweepDeps, opts: InternalSweepOptions = {}): InternalOrphanSweep {
   assertTestEnv();
   return new InternalOrphanSweep(deps, opts);
+}
+
+export function createTestPauseController(deps: PauseControllerDeps, opts: InternalPauseOptions = {}): InternalPauseController {
+  assertTestEnv();
+  return new InternalPauseController(deps, opts);
 }

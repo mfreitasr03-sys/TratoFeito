@@ -1,6 +1,7 @@
 import type { DedicatedClient } from './dedicated-client.js';
 import { UnitEnvelope, type EnvelopeDeps } from './envelope.js';
 import type { SqlStateLists } from './open-classify.js';
+import { PauseController, type PauseControllerDeps } from './pause-controller.js';
 import { OrphanSweep, type SweepDeps, type SweepRow, type WaitEventPredicate } from './sweep.js';
 
 /**
@@ -54,5 +55,19 @@ export class InternalOrphanSweep extends OrphanSweep {
     if (!this.opts.injectReread) return super.reread(c, row, timeoutMs);
     const v = this.opts.injectReread(row);
     return v === 'real' ? super.reread(c, row, timeoutMs) : v;
+  }
+}
+
+/** Controlador da pausa com os pontos de injeção do TPG4 e do TPG5. Restrito pela S8. */
+export interface InternalPauseOptions {
+  readonly onProbeClassified?: () => void;
+  readonly onProbeConnectRequested?: () => void;
+}
+
+export class InternalPauseController extends PauseController {
+  constructor(deps: PauseControllerDeps, opts: InternalPauseOptions) {
+    super(deps);
+    if (opts.onProbeClassified) this.onProbeClassified = opts.onProbeClassified;
+    if (opts.onProbeConnectRequested) this.onProbeConnectRequested = opts.onProbeConnectRequested;
   }
 }
