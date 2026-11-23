@@ -418,6 +418,32 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
     expect(proxy.clientQueries().slice(n).filter((q) => q === 'COMMIT' || q === 'ROLLBACK')).toEqual([]);
   });
 
+  it('PR2B2-01: corpo que lança com consulta em voo → desconhecido, sem ROLLBACK enfileirado; idem com Promise.all e consulta concorrente recusada', async () => {
+    const proxy = await startPgProxy(testDbTarget());
+    const h = protocolHarness({ proxy });
+    open.push({ proxy, h });
+    const before = h.pids.length;
+    const n0 = proxy.clientQueries().length;
+    const thrown = await h.envelope.run(probeLikeSpec(h, 1, async (tx) => {
+      void tx.query('SELECT pg_sleep(0.3)').catch(() => {});
+      throw new Error('falha do corpo com consulta em voo');
+    }));
+    expect(thrown).toMatchObject({ status: 'body_failed', unknown: true });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(proxy.clientQueries().slice(n0).filter((q) => q === 'ROLLBACK' || q === 'COMMIT')).toEqual([]);
+    expect(h.pool.idleCount).toBe(0); // a conexão foi destruída, não devolvida
+    const n1 = proxy.clientQueries().length;
+    const all = await h.envelope.run(probeLikeSpec(h, 2, async (tx) => Promise.all([tx.query('SELECT pg_sleep(0.3)'), tx.query('SELECT 1')])));
+    expect(all).toMatchObject({ status: 'body_failed', unknown: true });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(proxy.clientQueries().slice(n1).filter((q) => q === 'ROLLBACK' || q === 'COMMIT')).toEqual([]);
+    expect(h.pids.length).toBe(before + 2);
+    // controle: corpo que lança sem consulta em voo continua com ROLLBACK e resultado conhecido
+    const n2 = proxy.clientQueries().length;
+    expect(await h.envelope.run(probeLikeSpec(h, 3, async (tx) => { await tx.query('SELECT 1'); throw new Error('x'); }))).toMatchObject({ status: 'body_failed', unknown: false });
+    expect(proxy.clientQueries().slice(n2)).toContain('ROLLBACK');
+  });
+
   it('tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness();
     open.push({ h });

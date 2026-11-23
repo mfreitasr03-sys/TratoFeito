@@ -396,6 +396,9 @@ export class UnitEnvelope {
         throw new Error('UnitTx: consulta pendente ao fim do corpo');
       }
     } catch (error) {
+      // PR2B2-01: com uma consulta do corpo ainda em voo (o corpo lançou sem aguardá-la), um ROLLBACK seria
+      // enfileirado atrás dela no pg, sem comprovar a ordem nem o término; o resultado é desconhecido.
+      if (state.active) state.unknown = true;
       if (state.unknown || loan.ended || loan.localDestroyed) {
         this.destroy(loan); // resultado desconhecido numa instrução do corpo: sem ROLLBACK na mesma conexão
         return { status: 'body_failed', error, unknown: true };
