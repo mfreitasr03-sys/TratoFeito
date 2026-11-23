@@ -160,6 +160,8 @@ describe('M2B-sweep — varredura de órfãos (de TY3 (m11), (m14), (m15), (m18)
     expect(await s3a.sweep.runOnce()).toMatchObject({ ok: true });
     const s3b = sweepFixture({ opts: { injectRows: (n, rows) => (n === 3 ? [...rows, nul] : rows), injectReread: () => undefined } });
     expect(await s3b.sweep.runOnce()).toMatchObject({ ok: true });
+    const s3r = sweepFixture({ opts: { injectRows: (n, rows) => (n === 3 ? [...rows, nul] : rows), injectReread: () => 'real' } });
+    expect(await s3r.sweep.runOnce()).toMatchObject({ ok: true }); // releitura real: a sessão sintética não existe
     const s3c = sweepFixture({ opts: { injectRows: (n, rows) => (n === 3 ? [...rows, nul] : rows), injectReread: () => null } });
     expect(await s3c.sweep.runOnce()).toMatchObject({ ok: false, failures: ['null_state'] });
     const s4 = sweepFixture({ opts: { sampleDelayMs: 300 } }); // LT = 500 ms: a terceira amostra não cabe

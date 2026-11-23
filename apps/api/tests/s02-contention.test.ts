@@ -218,10 +218,14 @@ describe('M2B-contention — contenção do COMMIT pendente (de TY3 (l1)–(l5))
     expect(exited).toBe(1);
     const ev = h.cap.named('worker.orphan_unresolved')[0];
     expect((ev.fields.orphans as { channel: string }[])[0].channel).toBe('probe');
-    // libera o servidor: termina a sessão presa pela role do worker
+    // a verificação volta a conectar: a próxima tentativa (P_sw) termina a sessão presa e confirma
     block = false;
-    const killer = await roleClient(ROLES.hostile, 'tf_test_killer');
-    try { await killer.query('SELECT pg_terminate_backend($1)', [h.contained[0].identity.pid]); } finally { await killer.end(); }
+    timers.advanceTime(SWEEP_PERIOD_MS);
+    expect(timers.runDueTimers()).toBe(1);
+    await Promise.all([...c.running]);
+    expect(h.orphans.isEmpty).toBe(true);
+    expect(h.cap.named('worker.containment_confirmed').at(-1)!.fields.how).toBe('retry');
+    expect(await waitGone(admin, h.contained[0].identity.pid)).toBe(true);
   });
 
   it('sem autoteste aprovado, ausência de linha nunca confirma (o órfão fica no conjunto)', async () => {

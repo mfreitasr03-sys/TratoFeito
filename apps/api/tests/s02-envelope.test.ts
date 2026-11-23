@@ -320,6 +320,17 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
       }
     } finally { process.env.NODE_ENV = prev; }
   });
+  it('o corpo recebe um UnitTx marcado, criado só pelo envoltório', async () => {
+    const { isUnitTx } = await import('../src/worker/protocol/envelope.js');
+    const h = protocolHarness();
+    open.push({ h });
+    let seen: unknown;
+    expect(await h.envelope.run(probeLikeSpec(h, 1, async (tx) => { seen = tx; return tx.query('SELECT 1'); }))).toMatchObject({ status: 'committed' });
+    expect(isUnitTx(seen)).toBe(true);
+    expect(Object.isFrozen(seen)).toBe(true);
+    expect(isUnitTx({ query: async () => ({}) })).toBe(false);
+    expect(isUnitTx(null)).toBe(false);
+  });
   it('tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness();
     open.push({ h });

@@ -46,6 +46,11 @@ describe('M2B-id — identificador tfp1:<id> e colisão (de TY3 (m10), (m14))', 
     expect(cap.named('worker.app_name_collision').at(-1)!.fields.exhausted).toBe(true);
   });
 
+  it('sorteio padrão (sem gerador injetado): identificador real de 26 caracteres', async () => {
+    const id = await selectWorkerId({ collides: async () => false, autotest: async () => {}, events: captureEvents().events });
+    expect(id).toMatch(/^[a-z2-7]{26}$/);
+  });
+
   it('consulta de colisão real: outra sessão com o nome é vista; a própria não conta', async () => {
     const name = appNameOf(generateWorkerId());
     const other = await roleClient(ROLES.hostile, name); cleanups.push(() => other.end());
