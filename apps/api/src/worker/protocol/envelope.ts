@@ -1,7 +1,6 @@
 import type pg from 'pg';
 import type { Clock } from '../../shared/clock.js';
 import type { ChannelId, OrphanRegistry } from './channels.js';
-import { classifyCommit, type CommitOutcome } from './commit-classify.js';
 import { runInProtocolContext } from './context.js';
 import type { ProtocolEvents } from './events.js';
 import { identityOf, type SessionIdentity } from './init-query.js';
@@ -29,6 +28,45 @@ export const PRODUCTION_GROUP2: readonly string[] = Object.freeze([]);
 export const PRODUCTION_SQLSTATE_LISTS: SqlStateLists = Object.freeze({ group1: PRODUCTION_GROUP1, group2: PRODUCTION_GROUP2 });
 
 export const OPEN_MODE_A = 'BEGIN ISOLATION LEVEL READ COMMITTED, READ WRITE';
+
+/**
+ * (Vive neste módulo porque compara as tags `COMMIT` e `ROLLBACK`; a S3 só admite esses literais no envoltório.)
+ *
+ * Classificação da resposta ao `COMMIT` (SYSTEM_ARCHITECTURE §3.4, itens (a), (a'), (b), (c), (d)). Função pura.
+ * Só (a) confirma. Nenhum resultado desconhecido nem não confirmado autoriza o handler.
+ */
+export type CommitOutcome = 'confirmed' | 'not_confirmed' | 'unknown';
+
+export interface CommitObservation {
+  /** Tag de comando recebida (`result.command`), se a consulta resolveu. */
+  readonly tag?: string;
+  /** Quantidade de avisos (`'notice'`) recebidos entre o envio do `COMMIT` e a resposta. */
+  readonly notices: number;
+  /** Erro devolvido pelo servidor, se houve. */
+  readonly error?: { readonly sqlstate?: string; readonly severity?: string };
+  /** A sessão terminou (FATAL, 57P0x, `'end'`/`'error'`, destruição local). */
+  readonly connectionLost: boolean;
+  /** O `query_timeout` estourou. */
+  readonly timedOut: boolean;
+  /** Houve pedido de cancelamento antes da resposta. */
+  readonly cancelRequested: boolean;
+}
+
+const SESSION_END_STATES = new Set(['57P01', '57P02', '57P03', '57P05']);
+
+export function classifyCommit(o: CommitObservation): CommitOutcome {
+  if (o.timedOut || o.connectionLost || o.cancelRequested) return 'unknown';
+  // (b): qualquer aviso durante o COMMIT torna o resultado desconhecido, mesmo com erro ou tag (conservador).
+  if (o.notices > 0) return 'unknown';
+  if (o.error) {
+    const fatal = o.error.severity === 'FATAL' || o.error.severity === 'PANIC'
+      || (o.error.sqlstate !== undefined && (SESSION_END_STATES.has(o.error.sqlstate) || o.error.sqlstate.startsWith('08')));
+    return fatal ? 'unknown' : 'not_confirmed';
+  }
+  if (o.tag === 'COMMIT') return 'confirmed';
+  if (o.tag === 'ROLLBACK') return 'not_confirmed';
+  return 'unknown';
+}
 
 const UNIT_TX = Symbol('tf.protocol.UnitTx');
 

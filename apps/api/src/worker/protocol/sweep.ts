@@ -1,5 +1,6 @@
 import type { Clock } from '../../shared/clock.js';
 import type { OrphanRegistry } from './channels.js';
+import { runInProtocolContext } from './context.js';
 import { DedicatedClient } from './dedicated-client.js';
 import type { ProtocolEvents } from './events.js';
 import type { WorkGate } from './gate.js';
@@ -119,7 +120,11 @@ export class OrphanSweep {
   }
 
   /** Uma varredura. Sequencial: nunca há duas em voo. */
-  async runOnce(): Promise<SweepResult> {
+  runOnce(): Promise<SweepResult> {
+    return runInProtocolContext({ kind: 'machinery', activity: 'sweep' }, () => this.runOnceInContext());
+  }
+
+  private async runOnceInContext(): Promise<SweepResult> {
     if (this.running) throw new Error('varredura já em curso');
     this.running = true;
     const startedAt = this.deps.clock.time.now();

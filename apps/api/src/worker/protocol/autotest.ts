@@ -1,4 +1,5 @@
 import { VERIFY_SQL } from './contention.js';
+import { runInProtocolContext } from './context.js';
 import { DedicatedClient } from './dedicated-client.js';
 import type { ProtocolEvents } from './events.js';
 import type { InitDiagnostics, SessionIdentity } from './init-query.js';
@@ -55,7 +56,11 @@ async function closeWithin(c: DedicatedClient, ms: number): Promise<void> {
 }
 
 /** Executa o autoteste; resolve se aprovado, lança `AutotestFailure` com a fase em qualquer falha. */
-export async function runAutotest(deps: AutotestDeps): Promise<void> {
+export function runAutotest(deps: AutotestDeps): Promise<void> {
+  return runInProtocolContext({ kind: 'machinery', activity: 'autotest' }, () => runAutotestInContext(deps));
+}
+
+async function runAutotestInContext(deps: AutotestDeps): Promise<void> {
   const sleep = deps.sleep ?? realSleep;
   const A = new DedicatedClient(deps.config, AUTOTEST.C_at, 'autotest', deps.events);
   const B = new DedicatedClient(deps.config, AUTOTEST.C_at, 'autotest', deps.events);

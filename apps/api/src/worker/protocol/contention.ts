@@ -1,5 +1,6 @@
 import type { Scheduler } from '../../shared/clock.js';
 import type { OrphanRegistry } from './channels.js';
+import { runInProtocolContext } from './context.js';
 import { DedicatedClient, sendCancelRequest } from './dedicated-client.js';
 import type { SuspectCommit } from './envelope.js';
 import type { ProtocolEvents } from './events.js';
@@ -57,7 +58,7 @@ export class Containment {
 
   /** Abre a contenção como tarefa própria; quem chama não espera. */
   start(s: SuspectCommit): Promise<ContentionResult> {
-    const p = this.run(s).finally(() => this.running.delete(p));
+    const p = runInProtocolContext({ kind: 'machinery', activity: 'containment' }, () => this.run(s)).finally(() => this.running.delete(p));
     this.running.add(p);
     return p;
   }
@@ -106,7 +107,7 @@ export class Containment {
   private scheduleRetry(s: SuspectCommit): void {
     this.deps.timers.setTimer(SWEEP_PERIOD_MS, () => {
       if (!this.deps.orphans.blocked(s.channel)) return;
-      const p = this.retry(s).finally(() => this.running.delete(p));
+      const p = runInProtocolContext({ kind: 'machinery', activity: 'containment' }, () => this.retry(s)).finally(() => this.running.delete(p));
       this.running.add(p);
     });
   }

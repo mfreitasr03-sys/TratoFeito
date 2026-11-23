@@ -1,0 +1,409 @@
+/**
+ * S0.2 PR 2b — verificações estáticas S1–S4 e S6–S8 (TEST_STRATEGY, linhas TPG e TCOV). S5 é do PR 4 (L1).
+ *
+ * Cada regra roda sobre o código real do repositório e, em seguida, sobre fontes sintéticas em memória que a violam:
+ * uma verificação que não falha no caso negativo reprova o teste. As regras leem a árvore sintática (API do compilador
+ * TypeScript), não texto bruto: comentários não contam; literais de string e de template contam.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import { UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
+
+const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoDir = path.resolve(apiDir, '../..');
+const PROTOCOL_DIR = 'src/worker/protocol/';
+const CURRENT_PR = '2b';
+
+const SELF = 'tests/s02-static.test.ts';
+type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === 'dist') continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, out);
+    else if (/\.(ts|tsx|mts)$/.test(e.name) && !e.name.endsWith('.d.ts')) out.push(p);
+  }
+  return out;
+}
+
+function realFiles(): Files {
+  const files: Files = {};
+  for (const d of ['src', 'tests', 'scripts']) {
+    const abs = path.join(apiDir, d);
+    if (!fs.existsSync(abs)) continue;
+    for (const f of walk(abs)) {
+      const rel = path.relative(apiDir, f).split(path.sep).join('/');
+      if (rel === SELF) continue; // este arquivo contém as fontes sintéticas dos casos negativos
+      files[rel] = fs.readFileSync(f, 'utf8');
+    }
+  }
+  return files;
+}
+
+const parse = (name: string, text: string) => ts.createSourceFile(name, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+const isProtocol = (f: string) => f.startsWith(PROTOCOL_DIR);
+const isTest = (f: string) => f.startsWith('tests/');
+const isScript = (f: string) => f.startsWith('scripts/');
+
+function visit(node: ts.Node, fn: (n: ts.Node) => void): void { fn(node); node.forEachChild((c) => visit(c, fn)); }
+
+function imports(sf: ts.SourceFile): { spec: string; typeOnly: boolean; names: string[] }[] {
+  const out: { spec: string; typeOnly: boolean; names: string[] }[] = [];
+  for (const st of sf.statements) {
+    if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+      const cl = st.importClause;
+      const names: string[] = [];
+      let allType = !!cl?.isTypeOnly;
+      if (cl && !cl.isTypeOnly) {
+        if (cl.name) { names.push(cl.name.text); allType = false; } else allType = true;
+        const nb = cl.namedBindings;
+        if (nb && ts.isNamespaceImport(nb)) { names.push(nb.name.text); allType = false; }
+        if (nb && ts.isNamedImports(nb)) {
+          for (const el of nb.elements) { names.push(el.name.text); if (!el.isTypeOnly) allType = false; }
+        }
+      }
+      out.push({ spec: st.moduleSpecifier.text, typeOnly: !cl ? false : allType, names });
+    }
+    if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) out.push({ spec: st.moduleSpecifier.text, typeOnly: st.isTypeOnly, names: [] });
+  }
+  visit(sf, (n) => {
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteral(n.arguments[0])) out.push({ spec: n.arguments[0].text, typeOnly: false, names: [] });
+  });
+  return out;
+}
+
+function resolveSpec(from: string, spec: string): string | undefined {
+  if (!spec.startsWith('.')) return undefined;
+  return path.posix.normalize(path.posix.join(path.posix.dirname(from), spec)).replace(/\.js$/, '.ts');
+}
+
+function literals(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  visit(sf, (n) => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push(n.text);
+    else if (ts.isTemplateExpression(n)) out.push([n.head.text, ...n.templateSpans.map((s) => s.literal.text)].join(' '));
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------- S1
+const S1_ALLOWED = new Set(['src/db/pool.ts', `${PROTOCOL_DIR}protocol-pool.ts`, `${PROTOCOL_DIR}dedicated-client.ts`]);
+function checkS1(files: Files, lock: string): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    if (S1_ALLOWED.has(f) || isTest(f) || isScript(f)) continue;
+    for (const im of imports(parse(f, text))) if ((im.spec === 'pg' || im.spec.startsWith('pg/')) && !im.typeOnly) v.push(`${f}: importação de pg com valor`);
+  }
+  const pkgs = Object.keys((JSON.parse(lock) as { packages: Record<string, unknown> }).packages);
+  const pgCopies = pkgs.filter((k) => /(^|\/)node_modules\/pg$/.test(k));
+  if (pgCopies.length !== 1) v.push(`package-lock: ${pgCopies.length} cópias de pg`);
+  if (pkgs.some((k) => /(^|\/)node_modules\/pg-native$/.test(k))) v.push('package-lock: pg-native presente');
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- S2
+/** Além do envoltório, o módulo dos `Client` dedicados conecta os seus próprios `Client` (exigido pela S1); ver relatório. */
+const S2_CONNECT_ALLOWED = new Set([`${PROTOCOL_DIR}envelope.ts`, `${PROTOCOL_DIR}dedicated-client.ts`]);
+function checkS2(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    if (!isProtocol(f)) continue;
+    const sf = parse(f, text);
+    for (const im of imports(sf)) {
+      const r = resolveSpec(f, im.spec);
+      if (r === 'src/db/pool.ts' && !im.typeOnly) v.push(`${f}: importa db/pool.js com valor`);
+    }
+    visit(sf, (n) => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'connect' && !S2_CONNECT_ALLOWED.has(f)) v.push(`${f}: .connect()`);
+      if ((ts.isParameter(n)) && n.type && f !== `${PROTOCOL_DIR}envelope.ts`) {
+        const t = n.type.getText(sf);
+        if (/\b(Queryable|PoolClient)\b/.test(t)) v.push(`${f}: parâmetro ${t}`);
+      }
+    });
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- S3
+const TX_WORDS = /\b(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|SAVEPOINT|SET\s+TRANSACTION|SET\s+SESSION\s+CHARACTERISTICS)\b/i;
+const S3_TX_ALLOWED = new Set([`${PROTOCOL_DIR}envelope.ts`, `${PROTOCOL_DIR}autotest.ts`]);
+const BODIES_MODULE = `${PROTOCOL_DIR}bodies.ts`; // módulo de corpos compartilhados: ainda não existe no PR 2b
+const SET_APP = /(^|;)\s*SET\s+(SESSION\s+)?application_name\b|set_config\s*\(\s*'application_name'/i;
+function checkS3(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    const sf = parse(f, text);
+    const lits = literals(sf);
+    if ((isProtocol(f) || f === BODIES_MODULE) && !S3_TX_ALLOWED.has(f)) {
+      for (const l of lits) if (TX_WORDS.test(l)) v.push(`${f}: literal de transação "${l.slice(0, 60)}"`);
+    }
+    if (f === BODIES_MODULE) {
+      for (const im of imports(sf)) if (im.spec === 'pg' || resolveSpec(f, im.spec) === 'src/db/pool.ts') v.push(`${f}: módulo de corpos importa ${im.spec}`);
+    }
+    if (f !== `${PROTOCOL_DIR}protocol-pool.ts`) for (const l of lits) if (SET_APP.test(l)) v.push(`${f}: SET application_name / set_config`);
+    visit(sf, (n) => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) ? unwrap(e.expression) : e;
+        const lhs = unwrap(n.left);
+        let key: string | undefined;
+        let obj: ts.Expression | undefined;
+        if (ts.isPropertyAccessExpression(lhs)) { key = lhs.name.text; obj = lhs.expression; }
+        else if (ts.isElementAccessExpression(lhs) && ts.isStringLiteralLike(lhs.argumentExpression)) { key = lhs.argumentExpression.text; obj = lhs.expression; }
+        const o = obj ? unwrap(obj) : undefined;
+        const isDefaults = !!o && ((ts.isPropertyAccessExpression(o) && o.name.text === 'defaults') || (ts.isIdentifier(o) && o.text === 'defaults'));
+        if (key && isDefaults && ['application_name', 'fallback_application_name', 'options'].includes(key)) v.push(`${f}: atribuição a pg.defaults.${key}`);
+      }
+    });
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- S4
+const PR_ORDER = ['2b', '2c', '3', '4'];
+function inventoryKinds(arch: string, upToPr: string): string[] {
+  const kinds: string[] = [];
+  const lines = arch.split('\n');
+  const start = lines.findIndex((l) => /^\|\s*Tipo\b/.test(l));
+  if (start < 0) throw new Error('tabela do inventário não encontrada');
+  for (let i = start + 2; i < lines.length && lines[i].startsWith('|'); i++) {
+    const cells = lines[i].split('|').map((c) => c.trim());
+    const kind = cells[1].replace(/`/g, '');
+    const pr = (cells[cells.length - 2].match(/^(2b|2c|3|4)\b/) ?? [])[1];
+    if (pr && PR_ORDER.indexOf(pr) <= PR_ORDER.indexOf(upToPr)) kinds.push(kind);
+  }
+  return kinds;
+}
+
+// ---------------------------------------------------------------------------------------------- S6
+const FORBIDDEN_CALLS = new Set(['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout', 'setInterval']);
+function markedRegions(sf: ts.SourceFile, tag: 'capture' | 'exit'): ts.Node[][] {
+  const text = sf.getFullText();
+  const regions: ts.Node[][] = [];
+  const re = new RegExp(`@s6-${tag}-begin[\\s\\S]*?@s6-${tag}-end`, 'g');
+  for (const m of text.matchAll(re)) {
+    const a = m.index!;
+    const b = a + m[0].length;
+    const nodes: ts.Node[] = [];
+    visit(sf, (n) => { if (n.getStart(sf) >= a && n.getEnd() <= b && n.kind !== ts.SyntaxKind.SourceFile) nodes.push(n); });
+    regions.push(nodes);
+  }
+  return regions;
+}
+
+function checkS6(files: Files, required: { file: string; tag: 'capture' | 'exit' }[]): string[] {
+  const v: string[] = [];
+  const host = ts.createCompilerHost({ strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext });
+  const abs = (f: string) => path.join(apiDir, f);
+  const orig = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, lang, onErr, create) => {
+    const rel = path.relative(apiDir, name).split(path.sep).join('/');
+    if (files[rel] !== undefined) return ts.createSourceFile(name, files[rel], lang, true);
+    return orig(name, lang, onErr, create);
+  };
+  host.fileExists = ((fe) => (name: string) => files[path.relative(apiDir, name).split(path.sep).join('/')] !== undefined || fe(name))(host.fileExists.bind(host));
+  host.readFile = ((rf) => (name: string) => files[path.relative(apiDir, name).split(path.sep).join('/')] ?? rf(name))(host.readFile.bind(host));
+  const roots = [...new Set(required.map((r) => abs(r.file)))];
+  const program = ts.createProgram(roots, { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, noEmit: true, skipLibCheck: true }, host);
+  const checker = program.getTypeChecker();
+  const isPromiseLike = (t: ts.Type): boolean => {
+    if (t.isUnion()) return t.types.some(isPromiseLike);
+    return !!t.getProperty('then');
+  };
+  for (const r of required) {
+    const sf = program.getSourceFile(abs(r.file));
+    if (!sf) { v.push(`${r.file}: ausente`); continue; }
+    const regions = markedRegions(sf, r.tag);
+    if (!regions.length) { v.push(`${r.file}: bloco ${r.tag} não marcado`); continue; }
+    for (const nodes of regions) {
+      for (const n of nodes) {
+        if (ts.isAwaitExpression(n) || ts.isYieldExpression(n)) v.push(`${r.file}: ${r.tag}: await/yield`);
+        if (ts.isPropertyAccessExpression(n) && ['then', 'catch', 'finally'].includes(n.name.text)) v.push(`${r.file}: ${r.tag}: .${n.name.text}`);
+        if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) v.push(`${r.file}: ${r.tag}: função async`);
+        if (ts.isCallExpression(n)) {
+          const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : ts.isIdentifier(n.expression) ? n.expression.text : '';
+          if (FORBIDDEN_CALLS.has(callee)) v.push(`${r.file}: ${r.tag}: ${callee}`);
+          const allowedConnect = r.tag === 'capture' && callee === 'connect';
+          if (!allowedConnect && isPromiseLike(checker.getTypeAtLocation(n))) v.push(`${r.file}: ${r.tag}: chamada que devolve promessa (${n.expression.getText(sf)})`);
+        }
+      }
+      if (r.tag === 'capture' && r.file.endsWith('envelope.ts')) {
+        // a captura (beforeAcquire) e o pool.connect() em instruções consecutivas do mesmo bloco
+        const stmts = nodes.filter((n) => ts.isStatement(n) && n.parent && ts.isBlock(n.parent)) as ts.Statement[];
+        const iCap = stmts.findIndex((s) => /beforeAcquire/.test(s.getText(sf)));
+        const iCon = stmts.findIndex((s) => /\.connect\(\)/.test(s.getText(sf)));
+        if (iCap < 0 || iCon < 0 || iCon !== iCap + 1 || stmts[iCap].parent !== stmts[iCon].parent) v.push(`${r.file}: captura e pool.connect() não estão em instruções consecutivas do mesmo bloco`);
+      }
+    }
+  }
+  return v;
+}
+
+const S6_REQUIRED = [
+  { file: `${PROTOCOL_DIR}pause-controller.ts`, tag: 'exit' as const },
+  { file: `${PROTOCOL_DIR}pause-controller.ts`, tag: 'capture' as const },
+  { file: `${PROTOCOL_DIR}envelope.ts`, tag: 'capture' as const },
+];
+
+// ---------------------------------------------------------------------------------------------- S7
+function checkS7(files: Files): string[] {
+  const v: string[] = [];
+  for (const f of [`${PROTOCOL_DIR}protocol-pool.ts`, `${PROTOCOL_DIR}dedicated-client.ts`]) {
+    const sf = parse(f, files[f] ?? '');
+    visit(sf, (n) => {
+      if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name.getText(sf).replace(/['"]/g, '') === 'pipeline') {
+        const val = ts.isPropertyAssignment(n) ? n.initializer.getText(sf) : 'pipeline';
+        if (val !== 'false') v.push(`${f}: pipeline = ${val}`);
+      }
+    });
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- S8
+const FACTORY = 'tests/support/protocol-test-factory.ts';
+const INTERNAL = `${PROTOCOL_DIR}envelope-internal.ts`;
+const PUBLIC_ENVELOPE = `${PROTOCOL_DIR}envelope.ts`;
+const TEST_HOOKS = ['onRfqListenerInstall', 'onProbeClassified', 'onProbeConnectRequested'];
+function checkS8(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    const sf = parse(f, text);
+    for (const im of imports(sf)) {
+      const r = resolveSpec(f, im.spec);
+      if (r === FACTORY && !isTest(f)) v.push(`${f}: importa a fábrica de teste`);
+      if (r === INTERNAL && f !== FACTORY) v.push(`${f}: importa o módulo interno`);
+    }
+    if (f !== INTERNAL) {
+      visit(sf, (n) => {
+        if (ts.isHeritageClause(n) && n.token === ts.SyntaxKind.ExtendsKeyword && /\b(UnitEnvelope|OrphanSweep|PauseController)\b/.test(n.getText(sf))) v.push(`${f}: estende classe com ganchos de teste`);
+      });
+    }
+  }
+  // o módulo público não exporta nem aceita o gancho como opção
+  const pub = parse(PUBLIC_ENVELOPE, files[PUBLIC_ENVELOPE] ?? '');
+  visit(pub, (n) => {
+    if ((ts.isInterfaceDeclaration(n) || ts.isTypeLiteralNode(n)) ) {
+      for (const m of n.members) if (m.name && TEST_HOOKS.includes(m.name.getText(pub))) v.push(`${PUBLIC_ENVELOPE}: opção ${m.name.getText(pub)} num tipo`);
+    }
+    if (ts.isExportDeclaration(n) && /onRfqListenerInstall/.test(n.getText(pub))) v.push(`${PUBLIC_ENVELOPE}: exporta o gancho`);
+    if ((ts.isFunctionDeclaration(n) || ts.isVariableStatement(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) && /onRfqListenerInstall/.test((ts.isFunctionDeclaration(n) ? n.name?.text : n.getText(pub)) ?? '')) v.push(`${PUBLIC_ENVELOPE}: exporta o gancho`);
+    if (ts.isConstructorDeclaration(n) && /onRfqListenerInstall/.test(n.parameters.map((p) => p.getText(pub)).join(','))) v.push(`${PUBLIC_ENVELOPE}: construtor aceita o gancho`);
+  });
+  return v;
+}
+
+// ================================================================================================ testes
+const files = realFiles();
+const lock = fs.readFileSync(path.join(repoDir, 'package-lock.json'), 'utf8');
+const arch = fs.readFileSync(path.join(repoDir, 'docs/SYSTEM_ARCHITECTURE.md'), 'utf8');
+const withFile = (f: string, text: string): Files => ({ ...files, [f]: text });
+
+describe('S1 — pg com valor só na lista fechada; uma cópia de pg; sem pg-native', () => {
+  it('código real', () => { expect(checkS1(files, lock)).toEqual([]); });
+  it('negativos', () => {
+    expect(checkS1(withFile('src/modules/x.ts', "import pg from 'pg';\nnew pg.Client();"), lock)).toHaveLength(1);
+    expect(checkS1(withFile('src/modules/x.ts', "import { Client } from 'pg';"), lock)).toHaveLength(1);
+    expect(checkS1(withFile('src/modules/x.ts', "import type pg from 'pg';\nimport { type Pool } from 'pg';"), lock)).toEqual([]);
+    const fake = JSON.stringify({ packages: { 'node_modules/pg': {}, 'node_modules/x/node_modules/pg': {}, 'node_modules/pg-native': {} } });
+    expect(checkS1(files, fake)).toHaveLength(2);
+  });
+});
+
+describe('S2 — módulos do protocolo sem db/pool.js, sem .connect() e sem Queryable/PoolClient (exceto o envoltório)', () => {
+  it('código real', () => { expect(checkS2(files)).toEqual([]); });
+  it('negativos', () => {
+    const f = `${PROTOCOL_DIR}x.ts`;
+    expect(checkS2(withFile(f, "import { pool } from '../../db/pool.js';\nvoid pool;"))).toHaveLength(1);
+    expect(checkS2(withFile(f, 'export async function a(p: { connect(): Promise<void> }) { await p.connect(); }'))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(c: pg.PoolClient) { return c; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type { pool } from '../../db/pool.js';\nexport type P = typeof pool;"))).toEqual([]);
+  });
+});
+
+describe('S3 — literais de transação só no envoltório e no autoteste; SET application_name e pg.defaults', () => {
+  it('código real (repositório inteiro para application_name e pg.defaults)', () => { expect(checkS3(files)).toEqual([]); });
+  it('negativos', () => {
+    const f = `${PROTOCOL_DIR}x.ts`;
+    for (const sql of ['BEGIN', 'start transaction', 'COMMIT', 'ROLLBACK', 'SAVEPOINT a', 'SET TRANSACTION READ WRITE', 'SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE']) {
+      expect(checkS3(withFile(f, `export const q = '${sql}';`)), sql).toHaveLength(1);
+    }
+    expect(checkS3(withFile(f, 'export const q = `x; ${1} COMMIT`;'))).toHaveLength(1);
+    expect(checkS3(withFile(f, '// COMMIT num comentário não conta\nexport const q = 1;'))).toEqual([]);
+    expect(checkS3(withFile(BODIES_MODULE, "import pg from 'pg';\nvoid pg;"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/y.ts', "export const q = 'SET application_name = 1';"))).toHaveLength(1);
+    expect(checkS3(withFile('tests/y.ts', "export const q = \"SELECT set_config('application_name', 'x', false)\";"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/y.ts', "export const q = 'ALTER ROLE r SET application_name = 1';"))).toEqual([]);
+    for (const k of ['application_name', 'fallback_application_name', 'options']) {
+      expect(checkS3(withFile('src/modules/z.ts', `import pg from 'pg';\npg.defaults.${k} = 'x';`)), k).toHaveLength(1);
+    }
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\n(pg.defaults as any)['options'] = 'x';"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import { defaults } from 'pg';\ndefaults.application_name = 'x';"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\npg.defaults.poolSize = 3;"))).toEqual([]);
+  });
+});
+
+describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 2b', () => {
+  it('código real', () => {
+    expect(inventoryKinds(arch, CURRENT_PR)).toEqual(['probe']);
+    expect([...UNIT_KINDS].sort()).toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+  });
+  it('negativos: o parser do inventário enxerga os tipos dos PRs seguintes', () => {
+    expect(inventoryKinds(arch, '2c')).toEqual(expect.arrayContaining(['probe', 'claim', 'claim_release', 'heartbeat', 'recovery']));
+    expect(inventoryKinds(arch, '4')).toContain('ingest_blocked_audit');
+    expect(['probe', 'claim'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+  });
+});
+
+describe('S6 — blocos de saída e de captura síncronos', () => {
+  it('código real', () => { expect(checkS6(files, S6_REQUIRED)).toEqual([]); }, 60_000);
+  it('negativos', () => {
+    const pc = `${PROTOCOL_DIR}pause-controller.ts`;
+    const src = files[pc];
+    const mutate = (from: string, to: string) => { expect(src.includes(from), from).toBe(true); return withFile(pc, src.replace(from, to)); };
+    const exitStart = 'const current = this.generation;';
+    const cases: [string, Files][] = [
+      ['await', mutate(exitStart, `${exitStart} await Promise.resolve();`.replace('await', '(async () => { await') + ' })();')],
+      ['.then', mutate(exitStart, `${exitStart} Promise.resolve().then(() => {});`)],
+      ['nextTick', mutate(exitStart, `${exitStart} process.nextTick(() => {});`)],
+      ['queueMicrotask', mutate(exitStart, `${exitStart} queueMicrotask(() => {});`)],
+      ['setImmediate', mutate(exitStart, `${exitStart} setImmediate(() => {});`)],
+      ['setTimeout', mutate(exitStart, `${exitStart} setTimeout(() => {}, 1);`)],
+      ['setInterval', mutate(exitStart, `${exitStart} setInterval(() => {}, 1);`)],
+      ['async', mutate('private evaluateExit(g: number): void {', 'private async evaluateExit(g: number): Promise<void> {')],
+      ['promessa', mutate(exitStart, `${exitStart} void fetch('x');`)],
+      ['captura async', mutate('captureGeneration(): number {', 'captureGeneration(): number { void Promise.resolve();')],
+    ];
+    for (const [name, f] of cases) expect(checkS6(f, S6_REQUIRED).length, name).toBeGreaterThan(0);
+    const env = `${PROTOCOL_DIR}envelope.ts`;
+    const e = files[env];
+    const apart = e.replace('spec.beforeAcquire?.();\n', 'spec.beforeAcquire?.();\n      void 0;\n');
+    expect(apart).not.toBe(e);
+    expect(checkS6(withFile(env, apart), S6_REQUIRED).some((x) => /consecutivas/.test(x))).toBe(true);
+  }, 120_000);
+});
+
+describe('S7 — sem pipeline no pool do protocolo nem nos Client dedicados', () => {
+  it('código real', () => { expect(checkS7(files)).toEqual([]); });
+  it('negativos', () => {
+    const f = `${PROTOCOL_DIR}protocol-pool.ts`;
+    expect(checkS7(withFile(f, files[f].replace('max: PROTOCOL_POOL_MAX,', 'max: PROTOCOL_POOL_MAX, pipeline: true,')))).toHaveLength(1);
+    expect(checkS7(withFile(f, files[f].replace('max: PROTOCOL_POOL_MAX,', 'max: PROTOCOL_POOL_MAX, pipeline: false,')))).toEqual([]);
+  });
+});
+
+describe('S8 — fábrica de teste e módulo interno restritos; gancho só no construtor interno', () => {
+  it('código real', () => { expect(checkS8(files)).toEqual([]); });
+  it('negativos', () => {
+    expect(checkS8(withFile('src/worker/x.ts', "import { createTestEnvelope } from '../../tests/support/protocol-test-factory.js';\nvoid createTestEnvelope;"))).toHaveLength(1);
+    expect(checkS8(withFile('src/worker/x.ts', "import { InternalUnitEnvelope } from './protocol/envelope-internal.js';\nvoid InternalUnitEnvelope;"))).toHaveLength(1);
+    expect(checkS8(withFile('tests/x.test.ts', "import { InternalUnitEnvelope } from '../src/worker/protocol/envelope-internal.js';\nvoid InternalUnitEnvelope;"))).toHaveLength(1);
+    expect(checkS8(withFile('src/worker/x.ts', "import { UnitEnvelope } from './protocol/envelope.js';\nexport class E extends UnitEnvelope {}"))).toHaveLength(1);
+    const pub = files[PUBLIC_ENVELOPE];
+    expect(checkS8(withFile(PUBLIC_ENVELOPE, pub.replace('export interface EnvelopeDeps {', 'export interface EnvelopeDeps {\n  onRfqListenerInstall?: () => void;')))).toHaveLength(1);
+    expect(checkS8(withFile(PUBLIC_ENVELOPE, `${pub}\nexport function onRfqListenerInstall() {}`))).toHaveLength(1);
+  });
+});
