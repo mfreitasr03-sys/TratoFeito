@@ -108,6 +108,17 @@ function checkS1(files: Files, lock: string): string[] {
 // ---------------------------------------------------------------------------------------------- S2
 /** Além do envoltório, o módulo dos `Client` dedicados conecta os seus próprios `Client` (exigido pela S1); ver relatório. */
 const S2_CONNECT_ALLOWED = new Set([`${PROTOCOL_DIR}envelope.ts`, `${PROTOCOL_DIR}dedicated-client.ts`]);
+/**
+ * Tipos que dão a um parâmetro a capacidade de consultar por uma conexão do pool (Queryable = Pick<Pool, 'query'>):
+ * por nome, por `Pick<…, 'query'>` e por acesso indexado `Pool['query']`. `pg.ClientBase` não entra (decisão do
+ * responsável: a S2 mira quem cria ou abre pools e clientes).
+ */
+function isQueryableType(t: string): boolean {
+  return /\b(Queryable|PoolClient)\b/.test(t)
+    || /Pick ?<[^>]*\b(Pool|Client|PoolClient)\b[^>]*['"]query['"]/.test(t)
+    || /\b(Pool|Client|PoolClient)\s*\[\s*['"]query['"]\s*\]/.test(t);
+}
+
 function checkS2(files: Files): string[] {
   const v: string[] = [];
   for (const [f, text] of Object.entries(files)) {
@@ -117,6 +128,12 @@ function checkS2(files: Files): string[] {
       const r = resolveSpec(f, im.spec);
       if (r === 'src/db/pool.ts' && !im.typeOnly) v.push(`${f}: importa db/pool.js com valor`);
     }
+    // PR2B2-03: aliases de tipo locais (type Q = Pick<pg.Pool, 'query'>; interface I { query: pg.Pool['query'] })
+    const queryableAliases = new Set<string>();
+    visit(sf, (n) => {
+      if (ts.isTypeAliasDeclaration(n) && isQueryableType(n.type.getText(sf).replace(/\s+/g, ' '))) queryableAliases.add(n.name.text);
+      if (ts.isInterfaceDeclaration(n) && n.members.some((m) => ts.isPropertySignature(m) && m.type && isQueryableType(m.type.getText(sf).replace(/\s+/g, ' ')))) queryableAliases.add(n.name.text);
+    });
     visit(sf, (n) => {
       if (ts.isCallExpression(n) && !S2_CONNECT_ALLOWED.has(f)) {
         const e = n.expression;
@@ -126,8 +143,8 @@ function checkS2(files: Files): string[] {
       }
       if ((ts.isParameter(n)) && n.type && f !== `${PROTOCOL_DIR}envelope.ts`) {
         const t = n.type.getText(sf).replace(/\s+/g, ' ');
-        // por nome (Queryable, PoolClient) e estruturalmente: Pick<…Pool|Client…, 'query'> é a definição de Queryable
-        if (/\b(Queryable|PoolClient)\b/.test(t) || /Pick ?<[^>]*\b(Pool|Client|ClientBase|PoolClient)\b[^>]*['"]query['"]/.test(t)) v.push(`${f}: parâmetro ${t}`);
+        const aliasHit = [...queryableAliases].some((a) => new RegExp(`\\b${a}\\b`).test(t));
+        if (isQueryableType(t) || aliasHit) v.push(`${f}: parâmetro ${t}`);
       }
     });
   }
@@ -151,25 +168,39 @@ function checkS3(files: Files): string[] {
       for (const im of imports(sf)) if (im.spec === 'pg' || resolveSpec(f, im.spec) === 'src/db/pool.ts') v.push(`${f}: módulo de corpos importa ${im.spec}`);
     }
     if (f !== `${PROTOCOL_DIR}protocol-pool.ts`) for (const l of lits) if (SET_APP.test(l)) v.push(`${f}: SET application_name / set_config`);
+    const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) ? strip(e.expression) : e;
+    // PR2B2-03: aliases locais de pg.defaults (const d = pg.defaults; const { defaults } = pg)
+    const aliases = new Set<string>(['defaults']);
     visit(sf, (n) => {
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'Object'
-        && ['assign', 'defineProperty', 'defineProperties'].includes(n.expression.name.text) && n.arguments[0]) {
-        const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) ? strip(e.expression) : e;
-        const target = strip(n.arguments[0]);
-        if ((ts.isPropertyAccessExpression(target) && target.name.text === 'defaults') || (ts.isIdentifier(target) && target.text === 'defaults')) {
-          v.push(`${f}: Object.${n.expression.name.text} em pg.defaults`);
+      if (ts.isVariableDeclaration(n) && n.initializer) {
+        const init = strip(n.initializer);
+        const isDef = (ts.isPropertyAccessExpression(init) && init.name.text === 'defaults') || (ts.isIdentifier(init) && aliases.has(init.text));
+        if (isDef && ts.isIdentifier(n.name)) aliases.add(n.name.text);
+        if (ts.isObjectBindingPattern(n.name)) for (const el of n.name.elements) if ((el.propertyName ?? el.name).getText(sf) === 'defaults' && ts.isIdentifier(el.name)) aliases.add(el.name.text);
+      }
+    });
+    const isDefaultsExpr = (e: ts.Expression): boolean => {
+      const t = strip(e);
+      return (ts.isPropertyAccessExpression(t) && t.name.text === 'defaults') || (ts.isIdentifier(t) && aliases.has(t.text));
+    };
+    const KEYS = ['application_name', 'fallback_application_name', 'options'];
+    visit(sf, (n) => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.arguments[0]) {
+        const obj = n.expression.expression.text;
+        const fn = n.expression.name.text;
+        if (obj === 'Object' && ['assign', 'defineProperty', 'defineProperties'].includes(fn) && isDefaultsExpr(n.arguments[0])) v.push(`${f}: Object.${fn} em pg.defaults`);
+        if (obj === 'Reflect' && ['set', 'defineProperty'].includes(fn) && isDefaultsExpr(n.arguments[0])) {
+          const k = n.arguments[1];
+          if (!k || !ts.isStringLiteralLike(k) || KEYS.includes(k.text)) v.push(`${f}: Reflect.${fn} em pg.defaults`);
         }
       }
       if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-        const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) ? unwrap(e.expression) : e;
-        const lhs = unwrap(n.left);
+        const lhs = strip(n.left);
         let key: string | undefined;
         let obj: ts.Expression | undefined;
         if (ts.isPropertyAccessExpression(lhs)) { key = lhs.name.text; obj = lhs.expression; }
         else if (ts.isElementAccessExpression(lhs) && ts.isStringLiteralLike(lhs.argumentExpression)) { key = lhs.argumentExpression.text; obj = lhs.expression; }
-        const o = obj ? unwrap(obj) : undefined;
-        const isDefaults = !!o && ((ts.isPropertyAccessExpression(o) && o.name.text === 'defaults') || (ts.isIdentifier(o) && o.text === 'defaults'));
-        if (key && isDefaults && ['application_name', 'fallback_application_name', 'options'].includes(key)) v.push(`${f}: atribuição a pg.defaults.${key}`);
+        if (key && obj && isDefaultsExpr(obj) && KEYS.includes(key)) v.push(`${f}: atribuição a pg.defaults.${key}`);
       }
     });
   }
@@ -244,6 +275,13 @@ function checkS6(files: Files, required: { file: string; tag: 'capture' | 'exit'
           const allowedConnect = r.tag === 'capture' && callee === 'connect';
           if (!allowedConnect && isPromiseLike(checker.getTypeAtLocation(n))) v.push(`${r.file}: ${r.tag}: chamada que devolve promessa (${n.expression.getText(sf)})`);
         }
+      }
+      if (r.tag === 'capture' && r.file.endsWith('probe.ts')) {
+        // PR2B2-03: a leitura de G_p (captureGeneration) precisa estar dentro da região marcada, e só nela
+        const inside = nodes.filter((n) => ts.isCallExpression(n) && /captureGeneration$/.test(n.expression.getText(sf))).length;
+        let total = 0;
+        visit(sf, (n) => { if (ts.isCallExpression(n) && /captureGeneration$/.test(n.expression.getText(sf))) total++; });
+        if (inside !== 1 || total !== 1) v.push(`${r.file}: captureGeneration fora da região marcada (dentro ${inside}, total ${total})`);
       }
       if (r.tag === 'capture' && r.file.endsWith('envelope.ts')) {
         // a captura (beforeAcquire) e o pool.connect() em instruções consecutivas do mesmo bloco
@@ -349,6 +387,11 @@ describe('S2 — módulos do protocolo sem db/pool.js, sem .connect() e sem Quer
     expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(q: Pick<pg.Pool, 'query'>) { return q; }"))).toHaveLength(1);
     expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(q: Pick<pg.PoolClient, 'query' | 'release'>) { return q; }"))).toHaveLength(1);
     expect(checkS2(withFile(f, "export async function a(p: { connect(): Promise<void> }) { await p['connect'](); }"))).toHaveLength(1);
+    // PR2B2-03: aliases de tipo e acesso indexado
+    expect(checkS2(withFile(f, "import type pg from 'pg';\ntype Q = Pick<pg.Pool, 'query'>;\nexport function a(q: Q) { return q; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(q: { query: pg.Pool['query'] }) { return q; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type pg from 'pg';\ninterface Q { query: pg.Pool['query'] }\nexport function a(q: Q) { return q; }"))).toHaveLength(1);
+    expect(checkS2(withFile(f, "import type pg from 'pg';\nexport function a(c: pg.ClientBase) { return c; }"))).toEqual([]); // decisão: ClientBase não conta
   });
 });
 
@@ -374,6 +417,12 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
     // PR2B-09
     expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nObject.assign(pg.defaults, { options: '-c x=1' });"))).toHaveLength(1);
     expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nObject.defineProperty((pg as any).defaults, 'application_name', { value: 'x' });"))).toHaveLength(1);
+    // PR2B2-03: alias de pg.defaults e Reflect.set
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nconst d = pg.defaults;\nd.options = '-c x=1';"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nconst { defaults: dd } = pg;\ndd['application_name'] = 'x';"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nReflect.set(pg.defaults, 'application_name', 'x');"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nconst d = pg.defaults;\nReflect.set(d, 'options', 'x');"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/z.ts', "import pg from 'pg';\nconst d = pg.defaults;\nReflect.set(d, 'poolSize', 3);\nd.poolSize = 4;"))).toEqual([]);
   });
 });
 
@@ -422,6 +471,11 @@ describe('S6 — blocos de saída e de captura síncronos', () => {
     ] as const) {
       expect(checkS6(withFile(pr, ps.replace(capture, text)), S6_REQUIRED).length, name).toBeGreaterThan(0);
     }
+    // PR2B2-03: captura movida para o corpo, com os marcadores mantidos
+    const moved = ps.replace(capture, 'beforeAcquire: () => { return undefined; },')
+      .replace('body: (tx) => tx.query(PROBE_SQL, [this.deps.workerId, g]),', 'body: (tx) => { g = this.deps.controller.captureGeneration(); return tx.query(PROBE_SQL, [this.deps.workerId, g]); },');
+    expect(moved).not.toBe(ps);
+    expect(checkS6(withFile(pr, moved), S6_REQUIRED).some((x) => /fora da região marcada/.test(x))).toBe(true);
     // o tipo `() => undefined` da beforeAcquire: trocado por `() => void`, a versão async voltaria a compilar
     const env0 = `${PROTOCOL_DIR}envelope.ts`;
     expect(files[env0]).toMatch(/readonly beforeAcquire\?: \(\) => undefined;/);
