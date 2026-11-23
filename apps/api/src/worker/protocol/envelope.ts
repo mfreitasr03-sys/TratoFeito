@@ -223,7 +223,7 @@ export class UnitEnvelope {
       const failure = await this.open(loan, spec);
       if (failure) {
         this.destroy(loan);
-        return this.reportOpenFailure(spec, failure, t0);
+        return this.reportOpenFailure(spec, failure, t0, identityOf(loan.client)?.pid ?? null);
       }
       return await this.bodyAndCommit(loan, spec);
     } finally {
@@ -336,14 +336,14 @@ export class UnitEnvelope {
     });
   }
 
-  private reportOpenFailure<T>(spec: UnitSpec<T>, f: OpenFailure, t0: number): UnitOutcome<T> {
+  private reportOpenFailure<T>(spec: UnitSpec<T>, f: OpenFailure, t0: number, pid: number | null): UnitOutcome<T> {
     const group = classifyOpenFailure(f.category, f.sqlstate, this.lists);
     const key = `${spec.kind}|${group}|${f.sqlstate ?? ''}`;
     const r = this.openFailureLimiter.hit(key);
     if (r.emit) {
       this.deps.events('worker.unit_open_failure', levelOfGroup(group), {
         unit_kind: spec.kind, channel: spec.channel, group, category: f.category, sqlstate: f.sqlstate ?? null,
-        severity_raw: f.severity ?? null, worker_id: this.deps.workerId, pid: null,
+        severity_raw: f.severity ?? null, worker_id: this.deps.workerId, pid, // SA:401: pid, se conhecido
         elapsed_ms: this.deps.clock.time.now() - t0, suppressed: r.suppressed,
       });
     }

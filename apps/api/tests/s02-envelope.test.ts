@@ -93,6 +93,7 @@ describe('TY3 (m19)(iii) — grupos, um caso por categoria', () => {
     expect(ev.level).toBe('warn');
     expect(ev.fields).toMatchObject({ unit_kind: 'probe', channel: 'probe', group: 1, sqlstate: TEST_GROUP1_CODE, severity_raw: 'ERROR', worker_id: h.workerId });
     expect(typeof ev.fields.elapsed_ms).toBe('number');
+    expect(ev.fields.pid).toBe(h.pids.at(-1)); // PR2B-06: pid da identidade da conexão
     await expectNoBodyNoRollback(proxy, h, spec, before);
   });
 
