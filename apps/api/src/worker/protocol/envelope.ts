@@ -59,9 +59,11 @@ export function classifyCommit(o: CommitObservation): CommitOutcome {
   // (b): qualquer aviso durante o COMMIT torna o resultado desconhecido, mesmo com erro ou tag (conservador).
   if (o.notices > 0) return 'unknown';
   if (o.error) {
-    const fatal = o.error.severity === 'FATAL' || o.error.severity === 'PANIC'
-      || (o.error.sqlstate !== undefined && (SESSION_END_STATES.has(o.error.sqlstate) || o.error.sqlstate.startsWith('08')));
-    return fatal ? 'unknown' : 'not_confirmed';
+    // A severidade não é lida (SA:387, 389: pode vir localizada). O fim da sessão chega por `connectionLost`, que o
+    // envoltório só fixa depois de esperar `ReadyForQuery` ou o fim da conexão (SA:462 (d)); o SQLSTATE de término é
+    // uma segunda via, conservadora.
+    const sessionEnd = o.error.sqlstate !== undefined && (SESSION_END_STATES.has(o.error.sqlstate) || o.error.sqlstate.startsWith('08'));
+    return sessionEnd ? 'unknown' : 'not_confirmed';
   }
   if (o.tag === 'COMMIT') return 'confirmed';
   if (o.tag === 'ROLLBACK') return 'not_confirmed';
@@ -391,14 +393,23 @@ export class UnitEnvelope {
     let tag: string | undefined;
     let error: { sqlstate?: string; severity?: string } | undefined;
     let timedOut = false;
+    let sessionEnded = false;
+    const sentAt = Date.now();
     try {
       const res = await loan.client.query({ text: 'COMMIT', query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
       tag = res.command;
     } catch (e) {
       if (isQueryTimeout(e)) timedOut = true;
-      else if (isServerError(e)) error = { sqlstate: e.code, severity: e.severity };
+      else if (isServerError(e)) {
+        error = { sqlstate: e.code };
+        // SA:380: no pg 8.23.1 a promessa é rejeitada na ErrorResponse, antes do ReadyForQuery. SA:462 (d): só o
+        // ReadyForQuery (dentro do resto do QT) separa o ERROR sem fim da sessão (c) do término (d), desconhecido.
+        const rest = Math.max(0, spec.queryTimeoutMs - (Date.now() - sentAt));
+        const seen = loan.rfqListenerInstalled ? await this.waitRfqOrEnd(loan, rfqBefore, rest) : 'timeout';
+        if (seen !== 'rfq') sessionEnded = true;
+      }
     }
-    const connectionLost = loan.ended || loan.localDestroyed || (!timedOut && !error && tag === undefined);
+    const connectionLost = loan.ended || loan.localDestroyed || sessionEnded || (!timedOut && !error && tag === undefined);
     const outcome: CommitOutcome = classifyCommit({ tag, notices: loan.notices - noticesBefore, error, connectionLost, timedOut, cancelRequested: false });
     if (outcome === 'confirmed') { this.release(loan); return { status: 'committed', value }; }
     if (outcome === 'not_confirmed') {
@@ -407,11 +418,14 @@ export class UnitEnvelope {
     }
     // Desconhecido: conexão suspeita, nunca ROLLBACK; pausa.
     this.deps.onPauseEntry('commit_unknown');
-    const responseReceived = !timedOut && !connectionLost; // aviso: a resposta chegou, o processo está livre
-    if (responseReceived || !identity) {
+    // (b) com resposta completa: o processo já está livre (passo 3 da contenção, SA:666; SA:463). Sem COMMIT
+    // pendente no servidor, não há órfão a conter: a conexão é destruída sem ROLLBACK.
+    const responseReceived = !timedOut && !connectionLost;
+    if (responseReceived) {
       this.destroy(loan);
       return { status: 'commit_unknown', orphan: false };
     }
+    if (!identity) throw new Error('inalcançável: conexão sem identidade (a aquisição a recusa)');
     const socketOpen = timedOut && !loan.ended && !loan.localDestroyed;
     if (!socketOpen) this.destroyStream(loan);
     this.deps.orphans.add(spec.channel, identity);

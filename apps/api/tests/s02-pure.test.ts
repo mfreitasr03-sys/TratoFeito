@@ -68,8 +68,9 @@ describe('S0.2 PR 2b — classificação do COMMIT', () => {
   it('(d) FATAL, 57P0x, classe 08, perda, estouro, cancelamento, tag estranha → desconhecido', () => {
     expect(classifyCommit({ ...base, error: { sqlstate: '57P01', severity: 'ERROR' } })).toBe('unknown');
     expect(classifyCommit({ ...base, error: { sqlstate: '08006' } })).toBe('unknown');
-    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', severity: 'FATAL' } })).toBe('unknown');
-    expect(classifyCommit({ ...base, error: { severity: 'PANIC' } })).toBe('unknown');
+    // a severidade não é lida (pode vir localizada): o término chega por connectionLost, fixado pelo envoltório
+    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', severity: 'FATAL' } })).toBe('not_confirmed');
+    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', severity: 'ВАЖНО' }, connectionLost: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', connectionLost: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', timedOut: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', cancelRequested: true })).toBe('unknown');

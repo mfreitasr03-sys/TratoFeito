@@ -13,7 +13,7 @@ import { DedicatedClient, sendCancelRequest } from '../src/worker/protocol/dedic
 import type { SuspectCommit } from '../src/worker/protocol/envelope.js';
 import { SWEEP_PERIOD_MS } from '../src/worker/protocol/params.js';
 import { ManualClock } from './support/manual-clock.js';
-import { startPgProxy, testDbTarget, type PgProxy } from './support/pg-proxy.js';
+import { build, startPgProxy, testDbTarget, type PgProxy } from './support/pg-proxy.js';
 import { installPgRecorder, type Recorder } from './support/pg-recorder.js';
 import { probeLikeSpec, protocolHarness, waitGone, type Harness } from './support/protocol-harness.js';
 import { protocolR1 } from './support/protocol-r1.js';
@@ -103,6 +103,57 @@ describe('M2B-commit — classificação do COMMIT na unidade (de TY3 (j-ci))', 
     expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_not_confirmed', sqlstate: 'P0001' });
     expect(h.pauses).toEqual([]);
     expect(h.pool.idleCount).toBe(1);
+  });
+
+  it('(d) ErrorResponse no COMMIT seguida do fim da conexão (severidade localizada, SQLSTATE fora de 08/57P0x) → desconhecido, pausa e contenção', async () => {
+    const proxy = await startPgProxy(testDbTarget(), {
+      onServerMessage: (_c, m, ctx) => {
+        if (ctx.pendingQuery === 'COMMIT' && m.type === 'C') return [build.errorResponse('XX000', 'término', 'ВАЖНО')];
+        if (ctx.pendingQuery === 'COMMIT' && m.type === 'Z') return 'close';
+        return [m.bytes];
+      },
+    });
+    const h = protocolHarness({ proxy, workerId: caseWorkerId('ok') }); open.push({ proxy, h });
+    rec = installPgRecorder();
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(h.pauses).toEqual(['commit_unknown']);
+    expect(h.contained).toHaveLength(1);
+    expect(h.contained[0].socketOpen).toBe(false);
+    expect(rec.queries.some((q) => q.text === 'ROLLBACK')).toBe(false);
+    h.contained[0].destroy(); // sem contenção neste caso: devolve a vaga do pool
+  });
+
+  it('(d) ErrorResponse no COMMIT sem ReadyForQuery nem fechamento → desconhecido só depois do resto do QT', async () => {
+    const proxy = await startPgProxy(testDbTarget(), {
+      onServerMessage: (_c, m, ctx) => {
+        if (ctx.pendingQuery === 'COMMIT' && m.type === 'C') return [build.errorResponse('XX000')];
+        if (ctx.pendingQuery === 'COMMIT' && m.type === 'Z') return [];
+        return [m.bytes];
+      },
+    });
+    const h = protocolHarness({ proxy, workerId: caseWorkerId('ok') }); open.push({ proxy, h });
+    const t0 = Date.now();
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(h.params.queryTimeoutMs - 150);
+    h.contained[0].destroy();
+  });
+
+  it('(c) ErrorResponse + ReadyForQuery no COMMIT → não confirmado; a conexão só volta ao pool depois do ReadyForQuery e a unidade seguinte abre normalmente', async () => {
+    let first = true;
+    const proxy = await startPgProxy(testDbTarget(), {
+      onServerMessage: async (_c, m, ctx) => {
+        if (first && ctx.pendingQuery === 'COMMIT' && m.type === 'C') return [build.errorResponse('P0001')];
+        if (first && ctx.pendingQuery === 'COMMIT' && m.type === 'Z') { first = false; await new Promise((r) => setTimeout(r, 300)); return [build.readyForQuery('I')]; }
+        return [m.bytes];
+      },
+    });
+    const h = protocolHarness({ proxy, workerId: caseWorkerId('ok') }); open.push({ proxy, h });
+    const t0 = Date.now();
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_not_confirmed', sqlstate: 'P0001' });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250); // esperou o ReadyForQuery atrasado
+    expect(h.pool.idleCount).toBe(1);
+    expect(await h.envelope.run(probeLikeSpec(h, 4))).toMatchObject({ status: 'committed' });
+    expect(h.cap.named('worker.unit_open_failure')).toHaveLength(0);
   });
 
   it("(a') COMMIT de transação abortada responde ROLLBACK → não confirmado", async () => {
