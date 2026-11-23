@@ -93,6 +93,22 @@ describe('M2B-autotest — autoteste do predicado (de TY3 (m14), (m18)(v))', () 
     }
   });
 
+  it('PR2B-04: fechamento de A retido além de E_at → falha na fase 5; de B → fase 7', async () => {
+    for (const [target, phase] of [['A', 5], ['B', 7]] as const) {
+      let aConn = -1;
+      const isTarget = (id: number) => (target === 'A' ? id === aConn : aConn !== -1 && id !== aConn);
+      const proxy = await startPgProxy(testDbTarget(), {
+        // retém o Terminate (X) e o FIN do alvo: nem o servidor nem o proxy fecham a conexão
+        onClientMessage: (c, m, t) => { if (t?.includes('pg_sleep(')) aConn = c.id; return m.type === 'X' && isTarget(c.id) ? 'drop' : 'pass'; },
+        onClientEnd: (c) => (isTarget(c.id) ? 'hold' : 'close'),
+      });
+      cleanups.push(() => proxy.close());
+      const e = env(undefined, proxy);
+      await expect(runAutotest({ config: e.config, diag: e.diag, events: e.cap.events }), target).rejects.toMatchObject({ phase });
+      expect(proxy.log.some((x) => x.type === 'client_end_held'), target).toBe(true);
+    }
+  }, 30_000);
+
   it('o proxy fecha uma conexão do autoteste → falha', async () => {
     const proxy = await startPgProxy(testDbTarget(), { onClientMessage: (c, _m, t) => (t?.includes('pg_sleep(') ? (c.close(), 'close') : 'pass') });
     cleanups.push(() => proxy.close());

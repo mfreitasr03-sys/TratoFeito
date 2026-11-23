@@ -46,13 +46,16 @@ export interface AutotestDeps {
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function closeWithin(c: DedicatedClient, ms: number): Promise<void> {
+/** Fechamento com prazo E_at (fases 5 e 7). Estouro ou erro de `end()` é falha da fase (SA:647); o socket é destruído. */
+async function closeWithin(c: DedicatedClient, ms: number, phase: 5 | 7): Promise<void> {
   let t: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>((r) => { t = setTimeout(() => r('timeout'), ms); });
-  const ended = c.client.end().then(() => 'ended' as const, () => 'ended' as const);
+  const ended = c.client.end().then(() => 'ended' as const, () => 'error' as const);
   const r = await Promise.race([ended, timeout]);
   clearTimeout(t);
-  if (r === 'timeout') c.destroy();
+  if (r === 'ended') return;
+  c.destroy();
+  throw new AutotestFailure(phase, r === 'timeout' ? `fechamento além de E_at (${ms} ms)` : 'erro no fechamento');
 }
 
 /** Executa o autoteste; resolve se aprovado, lança `AutotestFailure` com a fase em qualquer falha. */
@@ -108,7 +111,7 @@ async function runAutotestInContext(deps: AutotestDeps): Promise<void> {
     if (aErr) throw new AutotestFailure(4, `pg_sleep em A: ${aErr.message}`);
     if (!seen) throw new AutotestFailure(4, 'nenhuma amostra viu A ativo em PgSleep');
     // Fase 5: fechamento de A.
-    await closeWithin(A, AUTOTEST.E_at);
+    await closeWithin(A, AUTOTEST.E_at, 5);
     // Fase 6: desaparecimento.
     const t6 = Date.now();
     let gone = false;
@@ -124,7 +127,7 @@ async function runAutotestInContext(deps: AutotestDeps): Promise<void> {
     }
     if (!gone) throw new AutotestFailure(6, 'a sessão de A não desapareceu em D_at');
     // Fase 7: fechamento de B.
-    await closeWithin(B, AUTOTEST.E_at);
+    await closeWithin(B, AUTOTEST.E_at, 7);
     deps.events('worker.autotest_passed', 'info', {});
   } catch (e) {
     A.destroy();

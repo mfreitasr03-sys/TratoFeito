@@ -49,6 +49,8 @@ export interface ProxyRules {
   onClientMessage?(conn: ProxyConn, msg: PgMessage, text: string | undefined): ClientAction | Promise<ClientAction>;
   /** Cada mensagem do servidor, em ordem; devolve as mensagens a entregar (vazio = descarta) ou 'close'. */
   onServerMessage?(conn: ProxyConn, msg: PgMessage, ctx: ServerCtx): ServerAction | Promise<ServerAction>;
+  /** FIN do cliente (fim cortês, `end()`): 'close' (padrão) fecha as duas pontas; 'hold' mantém tudo aberto. */
+  onClientEnd?(conn: ProxyConn): 'close' | 'hold';
   /** `CancelRequest`: 'pass' repassa ao servidor; 'drop' fecha sem repassar. */
   onCancel?(conn: ProxyConn): 'pass' | 'drop';
 }
@@ -140,7 +142,7 @@ export async function startPgProxy(target: { host: string; port: number }, rules
   };
   const record = (conn: number, dir: LogEntry['dir'], type: string, text?: string) => { log.push({ seq: seq++, conn, dir, type, text }); };
 
-  const server = net.createServer((client) => {
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
     sockets.add(client);
     const id = nextId++;
     let upstream: net.Socket | undefined;
@@ -236,6 +238,7 @@ export async function startPgProxy(target: { host: string; port: number }, rules
       }
     });
     client.on('error', () => conn.close());
+    client.on('end', () => { if ((proxy.rules.onClientEnd?.(conn) ?? 'close') === 'close') conn.close(); else record(id, 'event', 'client_end_held'); });
     client.on('close', () => conn.close());
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
