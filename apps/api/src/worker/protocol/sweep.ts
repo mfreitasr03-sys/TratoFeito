@@ -8,6 +8,7 @@ import type { InitDiagnostics } from './init-query.js';
 import { SWEEP_PERIOD_MS, type DerivedParams } from './params.js';
 import type { ProtocolConnectionConfig } from './protocol-pool.js';
 import { RateLimiter } from './rate-limit.js';
+import { sealFields } from './seal.js';
 
 /**
  * Varredura de órfãos `SyncRep` (SYSTEM_ARCHITECTURE §3.4, "Varredura de órfãos `SyncRep`").
@@ -88,7 +89,11 @@ export class OrphanSweep {
     this.failLimiter = new RateLimiter(deps.clock.time);
     this.foreignLimiter = new RateLimiter(deps.clock.time);
     this.sleep = deps.sleep ?? realSleep;
+    if (new.target === OrphanSweep) this.sealTestPoints();
   }
+
+  /** Lacra o predicado de espera (PR2B-09). */
+  protected sealTestPoints(): void { sealFields(this, ['waitEvent']); }
 
   /** Fonte de dados das amostras; a subclasse de teste pode injetar linhas sintéticas (TY3 (m14)). */
   protected async sample(c: DedicatedClient, timeoutMs: number): Promise<SweepRow[]> {

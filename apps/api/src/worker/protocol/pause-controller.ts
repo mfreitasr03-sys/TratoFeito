@@ -5,6 +5,7 @@ import type { ProtocolEvents } from './events.js';
 import type { WorkGate } from './gate.js';
 import type { DerivedParams } from './params.js';
 import { RateLimiter } from './rate-limit.js';
+import { sealFields } from './seal.js';
 
 /**
  * Controlador da pausa de reivindicação (SYSTEM_ARCHITECTURE §3.4, "Pausa de reivindicação" e "Geração da pausa").
@@ -62,7 +63,11 @@ export class PauseController {
     this.ttl = deps.params.leaseSeconds * 1000;
     this.interval = this.hb;
     this.pauseStartedAt = deps.clock.time.now();
+    if (new.target === PauseController) this.sealTestPoints();
   }
+
+  /** Lacra os pontos de injeção (PR2B-09). */
+  protected sealTestPoints(): void { sealFields(this, ['onProbeClassified', 'onProbeConnectRequested']); }
 
   get isPaused(): boolean { return this.paused; }
   get currentGeneration(): number { return this.generation; }

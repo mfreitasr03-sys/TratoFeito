@@ -315,6 +315,36 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
     expect([PRODUCTION_GROUP1.length, PRODUCTION_GROUP2.length]).toEqual([0, 0]);
     expect(Object.isFrozen(PRODUCTION_GROUP1) && Object.isFrozen(PRODUCTION_GROUP2) && Object.isFrozen(PRODUCTION_SQLSTATE_LISTS)).toBe(true);
   });
+  it('PR2B-09: listas, gancho e pontos de teste lacrados em execução (envoltório, sweep e controlador, de produção e de teste)', async () => {
+    const { OrphanSweep } = await import('../src/worker/protocol/sweep.js');
+    const { PauseController } = await import('../src/worker/protocol/pause-controller.js');
+    const { createTestPauseController, createTestSweep } = await import('./support/protocol-test-factory.js');
+    const clock = new ManualClock();
+    const ev = captureEvents().events;
+    const orphans = new OrphanRegistry(clock.time, ev);
+    const envDeps = { pool: {} as pg.Pool, orphans, events: ev, clock, workerId: 'x', onPauseEntry: () => {}, contain: () => {} };
+    const prod = createEnvelope(envDeps);
+    const test = createTestEnvelope(envDeps);
+    const fake = Object.freeze({ group1: ['57014'], group2: [] as string[] });
+    for (const e of [prod, test]) {
+      const before = e.sqlstateLists;
+      expect(() => { (e as unknown as { lists: unknown }).lists = fake; }).toThrow(TypeError);
+      expect(() => { (e as unknown as { onRfqListenerInstall: unknown }).onRfqListenerInstall = () => {}; }).toThrow(TypeError);
+      expect(e.sqlstateLists).toBe(before);
+    }
+    expect(prod.sqlstateLists).toBe(PRODUCTION_SQLSTATE_LISTS);
+    const gate = { inBootWindow: () => false } as never;
+    const sweepDeps = { config: {} as never, params: {} as never, orphans, gate, events: ev, diag: {} as never, clock, autotestPassed: () => true };
+    for (const sw of [new OrphanSweep(sweepDeps), createTestSweep(sweepDeps, { waitEvent: { type: 'Timeout', event: 'PgSleep' } })]) {
+      expect(() => { (sw as unknown as { waitEvent: unknown }).waitEvent = { type: 'x', event: 'y' }; }).toThrow(TypeError);
+    }
+    const pcDeps = { clock, gate: {} as never, orphans, events: ev, params: { heartbeatSeconds: 5, leaseSeconds: 15 } as never };
+    for (const pc of [new PauseController(pcDeps), createTestPauseController(pcDeps, {})]) {
+      expect(() => { (pc as unknown as { onProbeClassified: unknown }).onProbeClassified = () => {}; }).toThrow(TypeError);
+      expect(() => { (pc as unknown as { onProbeConnectRequested: unknown }).onProbeConnectRequested = () => {}; }).toThrow(TypeError);
+    }
+  });
+
   it('a fábrica da lista de teste lança fora de NODE_ENV=test', () => {
     const prev = process.env.NODE_ENV;
     try {

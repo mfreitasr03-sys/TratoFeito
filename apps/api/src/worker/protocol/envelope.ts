@@ -7,6 +7,7 @@ import { identityOf, type SessionIdentity } from './init-query.js';
 import { classifyOpenFailure, levelOfGroup, pauseReasonOfGroup, type OpenCategory, type OpenGroup, type SqlStateLists } from './open-classify.js';
 import { SYNC_COMMIT_LEVELS, type SyncCommitLevel } from './params.js';
 import { RateLimiter } from './rate-limit.js';
+import { sealFields } from './seal.js';
 import { isUnitKind, type UnitKind } from './unit-kinds.js';
 
 /**
@@ -175,7 +176,11 @@ export class UnitEnvelope {
 
   constructor(private readonly deps: EnvelopeDeps) {
     this.openFailureLimiter = new RateLimiter(deps.clock.time);
+    if (new.target === UnitEnvelope) this.sealTestPoints();
   }
+
+  /** Lacra as listas e o gancho (PR2B-09). A subclasse do módulo interno chama no fim do próprio construtor. */
+  protected sealTestPoints(): void { sealFields(this, ['lists', 'onRfqListenerInstall']); }
 
   /** Listas em uso (TSQ1 confere a identidade com as constantes de produção). */
   get sqlstateLists(): SqlStateLists { return this.lists; }

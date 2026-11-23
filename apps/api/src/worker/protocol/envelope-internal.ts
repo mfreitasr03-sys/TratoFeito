@@ -21,6 +21,7 @@ export class InternalUnitEnvelope extends UnitEnvelope {
     super(deps);
     this.lists = Object.freeze({ group1: Object.freeze([...opts.lists.group1]), group2: Object.freeze([...opts.lists.group2]) });
     if (opts.onRfqListenerInstall) this.onRfqListenerInstall = opts.onRfqListenerInstall;
+    this.sealTestPoints();
   }
 }
 
@@ -41,6 +42,7 @@ export class InternalOrphanSweep extends OrphanSweep {
   constructor(deps: SweepDeps, private readonly opts: InternalSweepOptions) {
     super(deps);
     if (opts.waitEvent) this.waitEvent = Object.freeze({ ...opts.waitEvent });
+    this.sealTestPoints();
   }
 
   protected override async sample(c: DedicatedClient, timeoutMs: number): Promise<SweepRow[]> {
@@ -69,5 +71,6 @@ export class InternalPauseController extends PauseController {
     super(deps);
     if (opts.onProbeClassified) this.onProbeClassified = opts.onProbeClassified;
     if (opts.onProbeConnectRequested) this.onProbeConnectRequested = opts.onProbeConnectRequested;
+    this.sealTestPoints();
   }
 }
