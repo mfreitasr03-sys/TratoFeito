@@ -397,6 +397,27 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
     } finally { await bare.end(); }
   });
 
+  it('PR2B-11: UnitTx inutilizável depois da unidade; consulta concorrente recusada; consulta pendente ao fim do corpo → desconhecido sem COMMIT', async () => {
+    const proxy = await startPgProxy(testDbTarget());
+    const h = protocolHarness({ proxy });
+    open.push({ proxy, h });
+    let kept: { query(t: string): Promise<unknown> } | undefined;
+    expect(await h.envelope.run(probeLikeSpec(h, 1, async (tx) => { kept = tx; return tx.query('SELECT 1'); }))).toMatchObject({ status: 'committed' });
+    await expect(kept!.query('SELECT 2')).rejects.toThrow(/encerrado/);
+    expect(proxy.clientQueries()).not.toContain('SELECT 2');
+    const out = await h.envelope.run(probeLikeSpec(h, 2, async (tx) => {
+      const a = tx.query('SELECT pg_sleep(0.1)');
+      await expect(tx.query('SELECT 3')).rejects.toThrow(/concorrente/);
+      return a;
+    }));
+    expect(out).toMatchObject({ status: 'committed' });
+    expect(proxy.clientQueries()).not.toContain('SELECT 3');
+    const n = proxy.clientQueries().length;
+    const pending = await h.envelope.run(probeLikeSpec(h, 3, async (tx) => { void tx.query('SELECT pg_sleep(0.2)').catch(() => {}); return 'saiu sem aguardar'; }));
+    expect(pending).toMatchObject({ status: 'body_failed', unknown: true });
+    expect(proxy.clientQueries().slice(n).filter((q) => q === 'COMMIT' || q === 'ROLLBACK')).toEqual([]);
+  });
+
   it('tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness();
     open.push({ h });

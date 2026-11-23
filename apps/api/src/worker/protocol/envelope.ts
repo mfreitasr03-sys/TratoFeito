@@ -357,15 +357,24 @@ export class UnitEnvelope {
     return { status: 'open_failed', group, category: f.category, sqlstate: f.sqlstate };
   }
 
-  private makeTx<T>(loan: Loan, spec: UnitSpec<T>, state: { unknown: boolean }): UnitTx {
+  /**
+   * `UnitTx` da unidade (PR2B-11): uma consulta por vez e nenhuma depois do fim do corpo. Assim o corpo não consegue
+   * enfileirar instruções no `pg` atrás do `COMMIT` nem usar a conexão já devolvida ao pool.
+   */
+  private makeTx<T>(loan: Loan, spec: UnitSpec<T>, state: { unknown: boolean; closed: boolean; active: boolean }): UnitTx {
     const tx = {
       [UNIT_TX]: true as const,
       query: async <R extends pg.QueryResultRow>(text: string, values?: unknown[]) => {
+        if (state.closed) throw new Error('UnitTx encerrado: a unidade já terminou');
+        if (state.active) throw new Error('UnitTx: consulta concorrente recusada (uma por vez, sempre aguardada)');
+        state.active = true;
         try {
           return await loan.client.query<R>({ text, values, query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
         } catch (e) {
           if (isQueryTimeout(e) || loan.ended || loan.localDestroyed || !isServerError(e)) state.unknown = true;
           throw e;
+        } finally {
+          state.active = false;
         }
       },
     };
@@ -373,10 +382,19 @@ export class UnitEnvelope {
   }
 
   private async bodyAndCommit<T>(loan: Loan, spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
-    const state = { unknown: false };
+    const state = { unknown: false, closed: false, active: false };
     let value: T;
     try {
-      value = await spec.body(this.makeTx(loan, spec, state));
+      try {
+        value = await spec.body(this.makeTx(loan, spec, state));
+      } finally {
+        state.closed = true;
+      }
+      // Consulta ainda em voo ao fim do corpo (não aguardada): o resultado dela é desconhecido; nem COMMIT nem ROLLBACK.
+      if (state.active) {
+        state.unknown = true;
+        throw new Error('UnitTx: consulta pendente ao fim do corpo');
+      }
     } catch (error) {
       if (state.unknown || loan.ended || loan.localDestroyed) {
         this.destroy(loan); // resultado desconhecido numa instrução do corpo: sem ROLLBACK na mesma conexão
