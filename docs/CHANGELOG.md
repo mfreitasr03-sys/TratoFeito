@@ -10,11 +10,16 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 - **Paridade** (`src/worker/parity.ts`, fora do protocolo): `search_path` e `session_user` entre `db/pool.ts` e o pool do protocolo.
 
 ### Testes (S0.2 PR 2b)
-- TY3 (m19) com as exclusões acordadas ((j) e (l) no 2c; (e) parcial; (k) pendente de decisão; (ii) em passo exclusivo da CI); TSQ1 parcial; TPG1–TPG5 (mutações A e B conferidas); TPA3 e TPA5 sem os casos do claim; TID1, TID2 e TID4 por processo filho em banco descartável; S1–S4 e S6–S8 com casos negativos; TCOV com R1–R4 na role hostil; R5 com 100% de funções em `src/worker/protocol` (`npm run test:s02-coverage -w apps/api`, `@vitest/coverage-v8` 2.1.9).
+- TY3 (m19) com as exclusões acordadas ((j), (l) e (k) no 2c — (k) pela opção B da L7; (e) parcial; (ii) em passo exclusivo da CI); TSQ1 parcial; TPG1–TPG5 (mutações A e B conferidas); TPA3 e TPA5 sem os casos do claim; TID1, TID2 e TID4 por processo filho em banco descartável; S1–S4 e S6–S8 com casos negativos; TCOV com R1–R4 na role hostil; R5 com 100% de funções em `src/worker/protocol` (`npm run test:s02-coverage -w apps/api`, `@vitest/coverage-v8` 2.1.9).
 - Testes de módulo `M2B-*` da maquinaria (L12): citam o caso TY3 de origem; os casos TY3 continuam do PR 2c.
 - Suporte: proxy do protocolo do PostgreSQL (`tests/support/pg-proxy.ts`), montagem das suítes, regras do R1 do protocolo e fábrica de teste.
 - MIG-07: sem a tolerância às tabelas da 016 no provisionamento e em `s02-infra.test.ts`.
 - CI: passo de cobertura R5 e passo do (m19)(ii) em cluster exclusivo (`TF_TEST_EXCLUSIVE_CLUSTER=1`).
+
+### Correções da auditoria independente do PR 2b (PR #23)
+- **P2:** PR2B-01 (COMMIT com `ErrorResponse` decide só depois de `ReadyForQuery` ou fim da conexão; severidade não é lida); PR2B-02 (conexão sem identidade verificada recusada antes do `BEGIN`); PR2B-03 (S6 cobre a captura da sonda; `beforeAcquire: () => undefined`); PR2B-04 (autoteste falha quando o fechamento estoura E_at); PR2B-05 (saída por TTL + G pelo tempo contínuo com o conjunto não vazio).
+- **P3:** PR2B-06 (pid no `worker.unit_open_failure`); 07, 08 e 09 (S7, S2 e S3 mais estritas; listas, ganchos e predicado lacrados em execução); 10 ((m19)(ii) com a role da `DATABASE_URL`); 11 (`UnitTx` encerrado e sem consultas concorrentes); 12 (TID1 em banco migrado com gatilhos); 13 (`pg-connection-string` 2.14.1 declarado); 14 (limite do CancelRequest só por TCP documentado); 15 (DEPLOYMENT cita `worker_commit_probe`); 16 (justificativa do "resposta recebida" comentada).
+- Pendente de decisão: PR2B-08, tratar `pg.ClientBase` como `Queryable` na S2 (a consulta de inicialização recebe `ClientBase`).
 
 ### Documentação (S0.2 PR 2b)
 - REV-03: DEPLOYMENT atualizado (o worker S0.2 depende da 014, da 015 e da 016; contagem de `--steps` com a 016).
