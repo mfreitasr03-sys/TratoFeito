@@ -111,7 +111,10 @@ describe('M2B-channels — regra do canal, cota e conjunto de órfãos', () => {
     expect(reg.isEmpty).toBe(true);
     for (const c of CHANNELS) reg.add(c, { ...id, pid: CHANNELS.indexOf(c) });
     expect(reg.size).toBe(ORPHAN_QUOTA);
+    expect(changes).toBe(7); // 1 entrada + 1 confirmação + 5 entradas
     off();
-    expect(changes).toBe(3);
+    reg.confirm('probe', { ...id, pid: CHANNELS.indexOf('probe') });
+    expect(reg.size).toBe(ORPHAN_QUOTA - 1);
+    expect(changes).toBe(7); // sem ouvinte depois do off()
   });
 });
