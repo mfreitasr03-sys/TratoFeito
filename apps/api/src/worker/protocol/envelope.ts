@@ -219,7 +219,7 @@ export class UnitEnvelope {
       try { stream?.destroy(); } catch { /* já destruído */ }
       client.on('error', () => {});
       client.release(true);
-      this.deps.events('worker.unit_identity_missing', 'error', { unit_kind: spec.kind, channel: spec.channel, worker_id: this.deps.workerId });
+      this.deps.events('worker.identity_mismatch', 'error', { condition: 'unverified', unit_kind: spec.kind, channel: spec.channel, worker_id: this.deps.workerId });
       return { status: 'acquire_failed', reason: 'identity' };
     }
     const loan = this.lend(client);

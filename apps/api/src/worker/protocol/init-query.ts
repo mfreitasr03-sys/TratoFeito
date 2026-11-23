@@ -29,7 +29,8 @@ export interface SessionIdentity {
   readonly appName: string;
 }
 
-export type IdentityCondition = 'i_pid' | 'ii_rows' | 'iii_app' | 'iv_track_activities' | 'v_recovery' | 'vi_role_or_idle_session' | 'unreadable';
+/** `unverified`: a conexão chegou à unidade sem a consulta de inicialização ter confirmado a identidade (PR2B2-02). */
+export type IdentityCondition = 'i_pid' | 'ii_rows' | 'iii_app' | 'iv_track_activities' | 'v_recovery' | 'vi_role_or_idle_session' | 'unreadable' | 'unverified';
 
 export class IdentityMismatch extends Error {
   constructor(readonly condition: IdentityCondition, message: string) {

@@ -392,7 +392,10 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
       expect(await env.run(spec)).toEqual({ status: 'acquire_failed', reason: 'identity' });
       expect(spec.calls).toBe(0);
       expect(proxy.clientQueries().some((q) => q.startsWith('BEGIN'))).toBe(false);
-      expect(base.cap.named('worker.unit_identity_missing')).toHaveLength(1);
+      const ev = base.cap.named('worker.identity_mismatch');
+      expect(ev).toHaveLength(1);
+      expect(ev[0].fields.condition).toBe('unverified');
+      expect(base.cap.log.some((e) => e.event === 'worker.unit_identity_missing')).toBe(false);
       expect(bare.totalCount).toBe(0);
     } finally { await bare.end(); }
   });
