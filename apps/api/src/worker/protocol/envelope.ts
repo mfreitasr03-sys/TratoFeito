@@ -43,8 +43,13 @@ export interface CommitObservation {
   readonly tag?: string;
   /** Quantidade de avisos (`'notice'`) recebidos entre o envio do `COMMIT` e a resposta. */
   readonly notices: number;
-  /** Erro devolvido pelo servidor, se houve. */
-  readonly error?: { readonly sqlstate?: string; readonly severity?: string };
+  /**
+   * Erro devolvido pelo servidor, se houve. Pré-condição (SA:380, SA:462 (d)): o chamador só classifica depois de
+   * esperar, pelo resto do QT, o `ReadyForQuery` que segue a `ErrorResponse` ou o fim da conexão, e informa o que viu
+   * em `followedByReadyForQuery`. Sem o `ReadyForQuery`, o resultado é desconhecido. A severidade não é campo: não
+   * é lida (SA:387, 389), porque pode vir localizada.
+   */
+  readonly error?: { readonly sqlstate?: string; readonly followedByReadyForQuery: boolean };
   /** A sessão terminou (FATAL, 57P0x, `'end'`/`'error'`, destruição local). */
   readonly connectionLost: boolean;
   /** O `query_timeout` estourou. */
@@ -60,9 +65,9 @@ export function classifyCommit(o: CommitObservation): CommitOutcome {
   // (b): qualquer aviso durante o COMMIT torna o resultado desconhecido, mesmo com erro ou tag (conservador).
   if (o.notices > 0) return 'unknown';
   if (o.error) {
-    // A severidade não é lida (SA:387, 389: pode vir localizada). O fim da sessão chega por `connectionLost`, que o
-    // envoltório só fixa depois de esperar `ReadyForQuery` ou o fim da conexão (SA:462 (d)); o SQLSTATE de término é
-    // uma segunda via, conservadora.
+    // (c) exige o ReadyForQuery depois da ErrorResponse; sem ele (fim da conexão ou prazo), é (d), desconhecido.
+    if (!o.error.followedByReadyForQuery) return 'unknown';
+    // O SQLSTATE de término da sessão é uma segunda via, conservadora.
     const sessionEnd = o.error.sqlstate !== undefined && (SESSION_END_STATES.has(o.error.sqlstate) || o.error.sqlstate.startsWith('08'));
     return sessionEnd ? 'unknown' : 'not_confirmed';
   }
@@ -427,7 +432,7 @@ export class UnitEnvelope {
     const rfqBefore = loan.rfq;
     loan.rfqWaiters.push(() => { if (loan.rfq > rfqBefore) late(); });
     let tag: string | undefined;
-    let error: { sqlstate?: string; severity?: string } | undefined;
+    let error: { sqlstate?: string; followedByReadyForQuery: boolean } | undefined;
     let timedOut = false;
     let sessionEnded = false;
     const sentAt = Date.now();
@@ -437,11 +442,11 @@ export class UnitEnvelope {
     } catch (e) {
       if (isQueryTimeout(e)) timedOut = true;
       else if (isServerError(e)) {
-        error = { sqlstate: e.code };
         // SA:380: no pg 8.23.1 a promessa é rejeitada na ErrorResponse, antes do ReadyForQuery. SA:462 (d): só o
         // ReadyForQuery (dentro do resto do QT) separa o ERROR sem fim da sessão (c) do término (d), desconhecido.
         const rest = Math.max(0, spec.queryTimeoutMs - (Date.now() - sentAt));
         const seen = loan.rfqListenerInstalled ? await this.waitRfqOrEnd(loan, rfqBefore, rest) : 'timeout';
+        error = { sqlstate: e.code, followedByReadyForQuery: seen === 'rfq' };
         if (seen !== 'rfq') sessionEnded = true;
       }
     }

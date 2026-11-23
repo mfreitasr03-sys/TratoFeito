@@ -60,17 +60,20 @@ describe('S0.2 PR 2b — classificação do COMMIT', () => {
   });
   it('(b) aviso → desconhecido, mesmo com tag COMMIT ou com erro', () => {
     expect(classifyCommit({ ...base, tag: 'COMMIT', notices: 1 })).toBe('unknown');
-    expect(classifyCommit({ ...base, notices: 1, error: { sqlstate: 'P0001', severity: 'ERROR' } })).toBe('unknown');
+    expect(classifyCommit({ ...base, notices: 1, error: { sqlstate: 'P0001', followedByReadyForQuery: true } })).toBe('unknown');
   });
   it('(c) ERROR sem fim da sessão → não confirmado', () => {
-    expect(classifyCommit({ ...base, error: { sqlstate: 'P0001', severity: 'ERROR' } })).toBe('not_confirmed');
+    expect(classifyCommit({ ...base, error: { sqlstate: 'P0001', followedByReadyForQuery: true } })).toBe('not_confirmed');
   });
   it('(d) FATAL, 57P0x, classe 08, perda, estouro, cancelamento, tag estranha → desconhecido', () => {
-    expect(classifyCommit({ ...base, error: { sqlstate: '57P01', severity: 'ERROR' } })).toBe('unknown');
-    expect(classifyCommit({ ...base, error: { sqlstate: '08006' } })).toBe('unknown');
-    // a severidade não é lida (pode vir localizada): o término chega por connectionLost, fixado pelo envoltório
-    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', severity: 'FATAL' } })).toBe('not_confirmed');
-    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', severity: 'ВАЖНО' }, connectionLost: true })).toBe('unknown');
+    expect(classifyCommit({ ...base, error: { sqlstate: '57P01', followedByReadyForQuery: true } })).toBe('unknown');
+    expect(classifyCommit({ ...base, error: { sqlstate: '08006', followedByReadyForQuery: true } })).toBe('unknown');
+    // PR2B2-04: pré-condição explícita. ErrorResponse sem ReadyForQuery depois (fim da conexão ou prazo) → (d)
+    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', followedByReadyForQuery: false } })).toBe('unknown');
+    expect(classifyCommit({ ...base, error: { sqlstate: 'P0001', followedByReadyForQuery: false } })).toBe('unknown');
+    // com o ReadyForQuery, um SQLSTATE qualquer é (c); não há campo de severidade a ler
+    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', followedByReadyForQuery: true } })).toBe('not_confirmed');
+    expect(classifyCommit({ ...base, error: { sqlstate: 'XX000', followedByReadyForQuery: true }, connectionLost: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', connectionLost: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', timedOut: true })).toBe('unknown');
     expect(classifyCommit({ ...base, tag: 'COMMIT', cancelRequested: true })).toBe('unknown');
