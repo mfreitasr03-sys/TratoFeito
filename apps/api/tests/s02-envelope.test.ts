@@ -9,6 +9,7 @@ import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createEnvelope, OPEN_MODE_A, PRODUCTION_GROUP1, PRODUCTION_GROUP2, PRODUCTION_SQLSTATE_LISTS } from '../src/worker/protocol/envelope.js';
 import { OrphanRegistry } from '../src/worker/protocol/channels.js';
+import { createProtocolPool } from '../src/worker/protocol/protocol-pool.js';
 import { installPgRecorder, type Recorder } from './support/pg-recorder.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ServerAction } from './support/pg-proxy.js';
 import { captureEvents } from './support/protocol-env.js';
@@ -334,6 +335,23 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
     expect(isUnitTx({ query: async () => ({}) })).toBe(false);
     expect(isUnitTx(null)).toBe(false);
   });
+  it('PR2B-02: conexão sem identidade verificada (pool sem consulta de inicialização) → acquire_failed, destruída, nenhum BEGIN', async () => {
+    const proxy = await startPgProxy(testDbTarget());
+    const base = protocolHarness({ proxy });
+    open.push({ proxy, h: base });
+    const bare = createProtocolPool(base.config, base.params, { onConnect: async () => {}, events: base.cap.events });
+    const env = createTestEnvelope({ pool: bare, orphans: base.orphans, events: base.cap.events, clock: base.clock, workerId: base.workerId,
+      onPauseEntry: () => {}, contain: () => {} });
+    try {
+      const spec = probeLikeSpec(base, 1);
+      expect(await env.run(spec)).toEqual({ status: 'acquire_failed', reason: 'identity' });
+      expect(spec.calls).toBe(0);
+      expect(proxy.clientQueries().some((q) => q.startsWith('BEGIN'))).toBe(false);
+      expect(base.cap.named('worker.unit_identity_missing')).toHaveLength(1);
+      expect(bare.totalCount).toBe(0);
+    } finally { await bare.end(); }
+  });
+
   it('tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness();
     open.push({ h });

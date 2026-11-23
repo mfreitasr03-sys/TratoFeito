@@ -109,7 +109,7 @@ export type PauseEntryReason = 'unit_open_permanent' | 'unit_open_unclassified' 
 export type UnitOutcome<T> =
   | { readonly status: 'committed'; readonly value: T }
   | { readonly status: 'channel_blocked' }
-  | { readonly status: 'acquire_failed'; readonly reason: 'timeout' | 'error' }
+  | { readonly status: 'acquire_failed'; readonly reason: 'timeout' | 'error' | 'identity' }
   | { readonly status: 'open_failed'; readonly group: OpenGroup; readonly category: OpenCategory; readonly sqlstate?: string }
   | { readonly status: 'body_failed'; readonly error: unknown; readonly unknown: boolean }
   | { readonly status: 'commit_not_confirmed'; readonly value: T; readonly sqlstate?: string }
@@ -207,6 +207,16 @@ export class UnitEnvelope {
     const client = await this.acquire(spec);
     if (!client) return { status: 'acquire_failed', reason: 'timeout' };
     if (client instanceof Error) return { status: 'acquire_failed', reason: 'error' };
+    // SA:608–611: a conexão só serve ao protocolo com a identidade verificada pela consulta de inicialização.
+    // Sem ela, nada é enviado: destruída antes do BEGIN (sem identidade, um COMMIT desconhecido não teria contenção).
+    if (!identityOf(client)) {
+      const stream = (client as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream;
+      try { stream?.destroy(); } catch { /* já destruído */ }
+      client.on('error', () => {});
+      client.release(true);
+      this.deps.events('worker.unit_identity_missing', 'error', { unit_kind: spec.kind, channel: spec.channel, worker_id: this.deps.workerId });
+      return { status: 'acquire_failed', reason: 'identity' };
+    }
     const loan = this.lend(client);
     this.inflight.set(spec.channel, loan);
     try {
