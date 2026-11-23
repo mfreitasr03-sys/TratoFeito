@@ -251,7 +251,21 @@ describe('TY3 (m19)(ii) — reload do padrão de isolamento', () => {
     await admin.query("ALTER SYSTEM SET default_transaction_isolation = 'serializable'");
     await admin.query('SELECT pg_reload_conf()');
     try {
-      const h = protocolHarness();
+      // PR2B-10: role sem configuração própria (a da DATABASE_URL), para que só o ALTER SYSTEM defina o padrão.
+      const role = (await admin.query('SELECT current_user AS u')).rows[0].u as string;
+      const own = (await admin.query(`SELECT count(*)::int AS n FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+        WHERE r.rolname = $1 AND EXISTS (SELECT 1 FROM unnest(s.setconfig) c WHERE c LIKE 'default_transaction_isolation=%')`, [role])).rows[0].n;
+      expect(own, 'a role do caso não pode ter isolamento próprio').toBe(0);
+      const probeConn = new pg.Client({ connectionString: process.env.DATABASE_URL, application_name: 'tf_test_reload_check' });
+      await probeConn.connect();
+      try {
+        // pré-condição: o padrão efetivo de uma sessão nova dessa role virou serializable
+        expect((await probeConn.query('SHOW default_transaction_isolation')).rows[0].default_transaction_isolation).toBe('serializable');
+        await probeConn.query('BEGIN');
+        expect((await probeConn.query("SELECT current_setting('transaction_isolation') AS i")).rows[0].i).toBe('serializable');
+        await probeConn.query('ROLLBACK');
+      } finally { await probeConn.end(); }
+      const h = protocolHarness({ role: 'app' });
       open.push({ h });
       const marker = (await admin.query(`INSERT INTO public.test_write_audit (application_name, table_name, operation) VALUES ('tf_test_marker', '-', 'MARK') RETURNING seq::text AS seq`)).rows[0].seq;
       expect(await h.envelope.run(probeLikeSpec(h, 1))).toMatchObject({ status: 'committed' });

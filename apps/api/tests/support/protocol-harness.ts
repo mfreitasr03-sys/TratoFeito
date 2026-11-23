@@ -12,13 +12,13 @@ import type { DerivedParams } from '../../src/worker/protocol/params.js';
 import { buildProtocolConnectionConfig, createProtocolPool, type ProtocolConnectionConfig } from '../../src/worker/protocol/protocol-pool.js';
 import { ManualClock } from './manual-clock.js';
 import type { PgProxy } from './pg-proxy.js';
-import { captureEvents, protocolUrl, smallParams } from './protocol-env.js';
+import { captureEvents, protocolUrl, smallParams, type ProtocolTestRole } from './protocol-env.js';
 import { createTestEnvelope } from './protocol-test-factory.js';
 import { ROLES } from './s02-provision.js';
 
 export interface HarnessOptions {
   proxy?: PgProxy;
-  role?: typeof ROLES.hostile | typeof ROLES.diag;
+  role?: ProtocolTestRole;
   params?: DerivedParams;
   onRfqListenerInstall?: () => void;
   workerId?: string;

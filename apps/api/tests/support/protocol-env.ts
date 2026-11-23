@@ -9,10 +9,18 @@ import { DEFAULT_PROTOCOL_PARAMS, deriveParams, type DerivedParams, type Protoco
 import { ROLES } from './s02-provision.js';
 
 /** `DATABASE_URL` da suíte com a role de teste; opcionalmente com host e porta de um proxy. */
-export function protocolUrl(role: typeof ROLES.hostile | typeof ROLES.diag = ROLES.hostile, via?: { port: number }, query = ''): string {
+/**
+ * `app`: a credencial da própria `DATABASE_URL` de teste (a role de `db/pool.ts`, que a paridade exige também no pool
+ * do protocolo), sem configuração própria de sessão; usada no TY3 (m19)(ii) (PR2B-10).
+ */
+export type ProtocolTestRole = typeof ROLES.hostile | typeof ROLES.diag | 'app';
+
+export function protocolUrl(role: ProtocolTestRole = ROLES.hostile, via?: { port: number }, query = ''): string {
   const u = new URL(process.env.DATABASE_URL!);
-  u.username = role;
-  u.password = inject('s02').loginPassword;
+  if (role !== 'app') {
+    u.username = role;
+    u.password = inject('s02').loginPassword;
+  }
   if (via) { u.hostname = '127.0.0.1'; u.port = String(via.port); }
   u.search = query;
   return u.toString();
