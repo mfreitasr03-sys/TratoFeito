@@ -95,6 +95,12 @@ export class DedicatedClient {
 /**
  * Conexão de cancelamento: um `Connection` cru, sem sessão, com o ouvinte `'error'` registrado na criação.
  * Resolve `true` quando o pedido foi escrito e o servidor fechou a conexão; `false` em erro ou prazo (não enviado).
+ *
+ * Limite conhecido (PR2B-14, não implementado no PR 2b): só TCP, com `host` e `port` da configuração do protocolo.
+ * Com socket Unix (`host` iniciado por `/`, ou vindo de `PGHOST`) o pedido nunca é entregue: a conexão falha ou estoura
+ * CA e o resultado é `false`. A falha é segura: o CancelRequest é só o passo 2 da contenção; sem ele, o envoltório
+ * segue para a verificação com término por pid + `backend_start` (passos 4 e 5), e o órfão só sai do conjunto com
+ * confirmação. "Entregue" aqui significa escrito e conexão fechada pelo servidor, nunca que o cancelamento ocorreu.
  */
 export function sendCancelRequest(config: ProtocolConnectionConfig, processID: number, secretKey: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {

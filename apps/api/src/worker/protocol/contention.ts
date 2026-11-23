@@ -20,6 +20,9 @@ import type { ProtocolConnectionConfig } from './protocol-pool.js';
  *
  * Sem escrita: só `SELECT` em autocommit. Não escreve em `jobs` nem altera contadores.
  *
+ * CancelRequest só por TCP (PR2B-14): com socket Unix ele não é entregue e a contenção segue pela verificação com
+ * término; ver `sendCancelRequest`.
+ *
  * Corrida residual de pid (§3.4): a verificação e o término por pid + `backend_start` reduzem a janela a microssegundos,
  * mas não a eliminam — `pg_stat_activity` é uma foto do início da consulta e `pg_terminate_backend` valida o processo
  * antes de sinalizar. Se o pid for reutilizado nesse intervalo, o sinal pode atingir outra sessão que a role do
