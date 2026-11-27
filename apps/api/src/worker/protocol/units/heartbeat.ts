@@ -21,7 +21,8 @@ export interface BeatTarget {
 export type BeatResult =
   | { readonly kind: 'renewed'; readonly leaseExpiresAt: Date; readonly h: number }
   | { readonly kind: 'lost'; readonly h: number }
-  | { readonly kind: 'failed'; readonly unknown: boolean; readonly sqlstate?: string; readonly cause: string };
+  /** `h` presente se o `UPDATE` chegou a ser enviado: é o h_u da devolução graceful (prazo, §3.4). */
+  | { readonly kind: 'failed'; readonly unknown: boolean; readonly sqlstate?: string; readonly cause: string; readonly h?: number };
 
 export async function runHeartbeat(d: UnitDeps, connection: HeartbeatConnection, t: BeatTarget, beat: 'initial' | 'regular'): Promise<BeatResult> {
   const kind = beat === 'initial' ? 'heartbeat_initial' : 'heartbeat';
@@ -44,7 +45,8 @@ export async function runHeartbeat(d: UnitDeps, connection: HeartbeatConnection,
   });
   const ex = execution(outcome);
   if (ex.kind === 'committed') return ex.value.expires ? { kind: 'renewed', leaseExpiresAt: ex.value.expires, h } : { kind: 'lost', h };
-  if (ex.kind === 'unknown') return { kind: 'failed', unknown: true, cause: ex.cause };
-  if (ex.kind === 'error') return { kind: 'failed', unknown: false, sqlstate: ex.sqlstate, cause: ex.cause };
-  return { kind: 'failed', unknown: false, cause: 'rolled_back' };
+  const sent = h ? { h } : {};
+  if (ex.kind === 'unknown') return { kind: 'failed', unknown: true, cause: ex.cause, ...sent };
+  if (ex.kind === 'error') return { kind: 'failed', unknown: false, sqlstate: ex.sqlstate, cause: ex.cause, ...sent };
+  return { kind: 'failed', unknown: false, cause: 'rolled_back', ...sent };
 }

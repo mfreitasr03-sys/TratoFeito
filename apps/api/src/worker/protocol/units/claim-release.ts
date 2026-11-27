@@ -88,7 +88,7 @@ export async function runClaimRelease(d: UnitDeps, t: ReleaseTarget, o: ReleaseO
  * devolução durável da recuperação (log `job.deferred_slot_busy`). Canal próprio (`deferred_release`).
  */
 export class DeferredReleaseSlot {
-  private pending: { target: ReleaseTarget; handle: TimerHandle } | undefined;
+  private pending: { target: ReleaseTarget; handle: TimerHandle; t0: number } | undefined;
   private running = false;
 
   constructor(private readonly d: UnitDeps, private readonly onResult?: (r: ReleaseResult) => void) {}
@@ -105,15 +105,26 @@ export class DeferredReleaseSlot {
   schedule(target: ReleaseTarget, t0: number): 'scheduled' | 'busy' | 'not_scheduled' {
     const due = this.dueAt(t0);
     if (due === undefined) return 'not_scheduled';
+    // SA §5 (V369-09): com o instante já passado, a execução é imediata só se ainda for anterior a t0 + TTL.
+    if (this.d.clock.time.now() >= this.leaseEnd(t0)) {
+      this.d.events('job.deferred_release_skipped', 'warn', { job_id: target.jobId, reason: 'after_lease' });
+      return 'not_scheduled';
+    }
     if (this.occupied) {
       this.d.events('job.deferred_slot_busy', 'warn', { job_id: target.jobId });
       return 'busy';
     }
     const delay = Math.max(0, due - this.d.clock.time.now());
-    const handle = this.d.clock.timers.setTimer(delay, () => { void this.fire(); });
-    this.pending = { target, handle };
+    const handle = this.d.clock.timers.setTimer(delay, () => {
+      this.fire().catch((e: unknown) => {
+        this.d.events('job.deferred_release_error', 'error', { job_id: target.jobId, error: (e as Error)?.name ?? 'erro' });
+      });
+    });
+    this.pending = { target, handle, t0 };
     return 'scheduled';
   }
+
+  private leaseEnd(t0: number): number { return t0 + this.d.params.leaseSeconds * 1000; }
 
   /** Executa agora a pendente, se houver (SIGTERM, passo 1; ligado no PR 2c-2/PR 3). */
   async runNow(): Promise<ReleaseResult | undefined> {
@@ -131,6 +142,10 @@ export class DeferredReleaseSlot {
     const p = this.pending;
     if (!p) return undefined;
     this.pending = undefined;
+    if (this.d.clock.time.now() >= this.leaseEnd(p.t0)) {
+      this.d.events('job.deferred_release_skipped', 'warn', { job_id: p.target.jobId, reason: 'after_lease' });
+      return undefined;
+    }
     this.running = true;
     try {
       const r = await runClaimRelease(this.d, p.target, { executions: 1, channel: 'deferred_release' });

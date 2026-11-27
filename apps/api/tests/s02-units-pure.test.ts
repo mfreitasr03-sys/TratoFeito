@@ -76,6 +76,42 @@ describe('ClaimOpenStreak — contagem do grupo 3 da abertura do claim', () => {
   });
 });
 
+describe('DeferredReleaseSlot — só antes de t0 + TTL (SA §5, V369-09)', () => {
+  it('instante já passado e além de t0 + TTL: não agenda (job.deferred_release_skipped)', () => {
+    const events: string[] = [];
+    const { d, clock } = deps({ events: (e) => { events.push(e); } });
+    const slot = new DeferredReleaseSlot(d);
+    const t0 = clock.time.now();
+    clock.advanceTime(d.params.leaseSeconds * 1000);
+    expect(slot.schedule({ jobId: 'j', token: 't' }, t0)).toBe('not_scheduled');
+    expect(events).toEqual(['job.deferred_release_skipped']);
+  });
+
+  it('instante já passado mas antes de t0 + TTL: execução imediata (timer com prazo 0)', async () => {
+    const { d, clock, runs } = deps();
+    const slot = new DeferredReleaseSlot(d);
+    const t0 = clock.time.now();
+    clock.advanceTime(d.params.idleInTxTimeoutMs + d.params.statementTimeoutMs + d.params.lockTimeoutMs + 10);
+    expect(slot.schedule({ jobId: 'j', token: 't' }, t0)).toBe('scheduled');
+    clock.advanceTime(1); // atraso 0 → 1 ms, como no setTimeout do Node
+    clock.runDueTimers();
+    await expect.poll(() => runs.length).toBe(1);
+  });
+
+  it('o timer dispara depois de t0 + TTL (processo atrasado): a execução não é feita', async () => {
+    const events: string[] = [];
+    const { d, clock, runs } = deps({ events: (e) => { events.push(e); } });
+    const slot = new DeferredReleaseSlot(d);
+    expect(slot.schedule({ jobId: 'j', token: 't' }, clock.time.now())).toBe('scheduled');
+    clock.advanceTime(d.params.leaseSeconds * 1000);
+    clock.runDueTimers();
+    await Promise.resolve(); await Promise.resolve();
+    expect(runs).toHaveLength(0);
+    expect(events).toEqual(['job.deferred_release_skipped']);
+    expect(slot.occupied).toBe(false);
+  });
+});
+
 describe('DeferredReleaseSlot — runNow e cancel', () => {
   it('runNow executa a pendente uma vez, no canal deferred_release; sem pendente, undefined; cancel libera a vaga', async () => {
     const { d, runs } = deps();

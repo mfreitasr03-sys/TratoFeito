@@ -60,7 +60,9 @@ export async function runRevoke(d: UnitDeps, k: RevokeKind, t: RevokeTarget, o: 
         if (!sel[0]) throw new UnitRollback('fenced');
         const [text, values] = updateFor(k, t);
         const r = await tx.query(text, values);
-        return r.rowCount ?? 0;
+        // inalcançável com a linha travada pelo SELECT filtrado; por defesa, 0 linhas = posse perdida, sem COMMIT
+        if ((r.rowCount ?? 0) !== 1) throw new UnitRollback('fenced');
+        return 1;
       },
     });
     const ex = execution(outcome);

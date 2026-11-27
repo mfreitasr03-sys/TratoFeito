@@ -7,7 +7,7 @@
  * - `$N::int` / `$N::double precision` nos parâmetros numéricos da recuperação, onde o mesmo parâmetro aparece em
  *   contextos diferentes.
  *
- * Inspeção do SQL (critério 7 do RM do PR 2, coberta por teste em `s02-units-sql.test.ts`): nenhuma decisão de lease usa
+ * Inspeção do SQL (critério 7 do RM do PR 2, coberta por teste em `s02-params.test.ts`): nenhuma decisão de lease usa
  * `now()`; o claim grava `locked_at` e `claimed_at` com o mesmo carimbo; o claim devolve `payload::text`.
  * O `now()` em `run_at <= now()` do claim é o da especificação ("SKIP LOCKED não espera, então now() em run_at só
  * afeta a latência"): não é decisão de lease.

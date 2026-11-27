@@ -119,6 +119,15 @@ describe('TY1 — timeouts e CC de cada unidade, com os defaults reduzidos e com
         const jb = await claimed(h);
         await runRevoke(h.deps, 'fail', { jobId: b, token: jb.lease_token, error: 'x' });
         await runClaimRelease(h.deps, { jobId: b, token: jb.lease_token });
+        const c = await insertJob(admin);
+        const jc = await claimed(h);
+        await runClaimRelease(h.deps, { jobId: c, token: jc.lease_token }, { executions: 1, channel: 'deferred_release' });
+        const e = await insertJob(admin);
+        const je = await claimed(h);
+        await runPrestartGraceful(h.deps, { jobId: e, token: je.lease_token, hu: Date.now() });
+        const f = await insertJob(admin);
+        const jf = await claimed(h);
+        await runRevoke(h.deps, 'graceful', { jobId: f, token: jf.lease_token });
         await runRecovery(h.deps, new RecoveryState());
         await new PauseProbe({ envelope: h.envelope, controller: { captureGeneration: () => 1, probeConfirmed: () => {} } as never, params: h.params, workerId: h.workerId }).runOnce();
       } finally { obs.uninstall(); }
@@ -129,9 +138,9 @@ describe('TY1 — timeouts e CC de cada unidade, com os defaults reduzidos e com
         expect(rs).toHaveLength(n);
         for (const r of rs) expect({ lt: r.lt, st: r.st, it: r.it, cc: r.cc, cmm: r.cmm, sc: r.sc, iso: r.iso }).toEqual({ ...v, cc, cmm: 'warning', sc: 'on', iso: 'read committed' });
       };
-      expectAll(of((t) => t.startsWith(CLAIM_PREFIX)), { lt: def.lt, st: std.st, it: std.it }, 2); // claim: lock_timeout "—"
-      expectAll(of((t) => t === CLAIM_RELEASE_SELECT_SQL), std, 1);
-      expectAll(of((t) => t === REVOKE_SELECT_SQL), std, 2);
+      expectAll(of((t) => t.startsWith(CLAIM_PREFIX)), { lt: def.lt, st: std.st, it: std.it }, 5); // claim: lock_timeout "—"
+      expectAll(of((t) => t === CLAIM_RELEASE_SELECT_SQL), std, 2); // imediata e adiada (canal deferred_release)
+      expectAll(of((t) => t === REVOKE_SELECT_SQL), std, 4); // conclusão, falha, devolução graceful, revogação graceful
       expectAll(of((t) => t === HEARTBEAT_INITIAL_SQL || t === HEARTBEAT_REGULAR_SQL),
         { lt: pgMs(params.heartbeatLockTimeoutMs), st: pgMs(params.heartbeatQueryTimeoutMs), it: pgMs(params.heartbeatQueryTimeoutMs) }, 2);
       expectAll(of((t) => t === RECOVERY_RA_SQL), { lt: '2s', st: '10s', it: '10s' }, 1);
@@ -145,6 +154,25 @@ describe('TY1 — timeouts e CC de cada unidade, com os defaults reduzidos e com
       } finally { c.release(); }
     }, 30_000);
   }
+});
+
+describe('TY1 — CC = 0 é enviado explicitamente (não depende do padrão do servidor)', () => {
+  it('a abertura de cada unidade traz SET LOCAL client_connection_check_interval = 0', async () => {
+    const { h } = await setup(undefined, P({ connectionCheckMs: 0 }));
+    await insertJob(admin);
+    const rec = installPgRecorder();
+    try {
+      const j = await claimed(h);
+      await runHeartbeat(h.deps, h.hb, { jobId: j.id, token: j.lease_token }, 'initial');
+      await runRevoke(h.deps, 'complete', { jobId: j.id, token: j.lease_token });
+      await runRecovery(h.deps, new RecoveryState());
+      const sets = rec.queries.filter((q) => q.client.applicationName === h.app && q.text.startsWith('SET LOCAL client_connection_check_interval'));
+      const begins = rec.queries.filter((q) => q.client.applicationName === h.app && q.text.startsWith('BEGIN ISOLATION LEVEL'));
+      expect(sets.length).toBe(begins.length);
+      expect(sets.length).toBeGreaterThanOrEqual(4);
+      expect(new Set(sets.map((q) => q.text))).toEqual(new Set(['SET LOCAL client_connection_check_interval = 0']));
+    } finally { rec.uninstall(); }
+  });
 });
 
 describe('TY2/TP4 — fora do protocolo, os valores são os do servidor', () => {
@@ -489,6 +517,24 @@ describe('TATT e TY3 (m19)(iii)(j), (l) — abertura do claim', () => {
     await run('g3_notice'); await run('g3_notice'); ctl.enter('commit_unknown'); entries.length = 0; await run('g3_notice'); await run('g3_notice');
     expect(entries).toEqual([]);
   });
+});
+
+describe('P2-1 (auditoria do PR 2c-1): falha de abertura nas unidades com orçamento conta uma execução e segue o orçamento', () => {
+  for (const m of ['g4', 'err_close'] as Inject[]) {
+    it(`${m === 'g4' ? 'grupo 4 (XX000 + ReadyForQuery)' : 'grupo 3 (ErrorResponse + fim da conexão)'}: liberação do claim, revogação e devolução graceful usam as 3 execuções; job inalterado`, async () => {
+      let mode: Inject = 'none';
+      const { h } = await setup(openingRules(() => mode, () => 0));
+      const id = await insertJob(admin);
+      const j = await claimed(h);
+      const before = await jobRow(admin, id);
+      mode = m;
+      expect(await runClaimRelease(h.deps, { jobId: id, token: j.lease_token })).toEqual({ kind: 'gave_up', executions: 3 });
+      expect(await runRevoke(h.deps, 'complete', { jobId: id, token: j.lease_token })).toEqual({ kind: 'gave_up', executions: 3 });
+      expect(await runPrestartGraceful(h.deps, { jobId: id, token: j.lease_token, hu: Date.now() }, { executions: 3 })).toEqual({ kind: 'stopped', reason: 'deadline', executions: 3 });
+      mode = 'none';
+      expect(await jobRow(admin, id)).toEqual(before);
+    }, 30_000);
+  }
 });
 
 describe('TY3 (m19)(iii)(k) — conexão devolvida ao envoltório com transação aberta (A-3: fonte de conexão de teste no construtor interno)', () => {

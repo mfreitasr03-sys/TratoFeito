@@ -44,6 +44,8 @@ export async function runPrestartGraceful(d: UnitDeps, t: GracefulTarget, o: { e
   let errors = 0;
   for (let n = 1; ; n++) {
     { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
+    // o prazo vale antes de cada execução (inclusive depois da espera do canal e da releitura)
+    if (n > 1 && d.clock.time.now() >= deadline) return { kind: 'stopped', reason: 'deadline', executions: n - 1 };
     const outcome = await d.envelope.run<{ status: 'queued' | 'dead'; prestart_returns: number }>({
       ...spec,
       body: async (tx) => {

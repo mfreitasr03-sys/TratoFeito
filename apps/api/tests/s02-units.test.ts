@@ -462,12 +462,15 @@ describe('Vagas únicas e PR2B2-05 (regra do canal)', () => {
     const h = H();
     const id = await insertJob(admin);
     const j = await claimOne(h);
+    const lock = await adminClient('tf_test_lock');
+    await lock.query('BEGIN');
+    await lock.query('SELECT 1 FROM jobs WHERE id = $1 FOR KEY SHARE', [id]); // a revogação espera; o heartbeat não
     const slow = runRevoke(h.deps, 'complete', { jobId: id, token: j.lease_token });
     const total = h.pool.totalCount;
     await expect(runClaim({ ...h.deps, workerId: h.workerId })).rejects.toBeInstanceOf(ChannelBusyError);
     expect(h.pool.totalCount).toBe(total);
-    const beat = await runHeartbeat(h.deps, h.hb, { jobId: id, token: j.lease_token }, 'initial'); // canal heartbeat: livre
-    expect(['renewed', 'lost']).toContain(beat.kind);
+    expect(await runHeartbeat(h.deps, h.hb, { jobId: id, token: j.lease_token }, 'initial')).toMatchObject({ kind: 'renewed' }); // canal heartbeat: livre
+    await lock.query('ROLLBACK'); await lock.end();
     expect(await slow).toMatchObject({ kind: 'revoked' });
     expect(h.envelope.channelBusy('job_unit')).toBe(false);
   });

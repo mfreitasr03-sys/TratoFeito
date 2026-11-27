@@ -69,8 +69,10 @@ export function execution<T>(o: UnitOutcome<T>): Execution<T> {
     case 'body_failed': return o.unknown ? { kind: 'unknown', cause: 'body_unknown' } : { kind: 'error', sqlstate: sqlstateOf(o.error), cause: 'body_error' };
     // "A da aquisição estourada" (§3.4): nada foi enviado; o resultado é conhecido.
     case 'acquire_failed': return { kind: 'error', cause: `acquire_${o.reason}` };
-    // Falha na abertura: nenhum corpo foi enviado e a conexão foi destruída; o resultado é conhecido.
-    case 'open_failed': return { kind: 'error', sqlstate: o.sqlstate, cause: `open_group_${o.group}` };
+    // Falha na abertura: nenhum corpo foi enviado e a conexão foi destruída; o resultado é conhecido. Nos grupos 1 a 4
+    // "o canal segue o orçamento e o ritmo dele" (§3.4): conta uma execução, sem SQLSTATE (não é erro do corpo, e não
+    // encerra o orçamento nem conta como `ERROR` da devolução graceful; achado P2-1 da auditoria do PR 2c-1).
+    case 'open_failed': return { kind: 'error', cause: `open_group_${o.group}` };
     // "A unidade do job bloqueada falha como resultado desconhecido" (§3.4, regra do canal).
     case 'channel_blocked': return { kind: 'unknown', cause: 'channel_blocked' };
   }
