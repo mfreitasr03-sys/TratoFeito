@@ -66,7 +66,15 @@ export function defineESuite(config: DbConfig): void {
     return false;
   };
 
-  beforeAll(async () => { admin = await connect('tf_test_e_admin'); });
+  beforeAll(async () => {
+    admin = await connect('tf_test_e_admin');
+    // guard em execução: o banco conectado é exatamente o da configuração anunciada (antes de qualquer DELETE)
+    const expected = config === 'K14' ? process.env.TF_S02_EXPECTED_DATABASE : (process.env.TF_TEST_K15_DATABASE || 'tratofeito_test');
+    expect(process.env.TF_S02_DB_CONFIG ?? 'K15').toBe(config);
+    expect((await admin.query('SELECT current_database() AS d')).rows[0].d).toBe(expected);
+    const idx = (await admin.query("SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = 'jobs_ownership_key_uq'")).rows[0].n;
+    expect(idx).toBe(config === 'K15' ? 1 : 0);
+  });
   afterAll(async () => { await admin.end(); });
   beforeEach(async () => { await admin.query('DELETE FROM job_prestart_evidence'); await admin.query('DELETE FROM jobs'); });
   afterEach(async () => {

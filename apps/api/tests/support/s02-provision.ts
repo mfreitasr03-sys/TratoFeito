@@ -60,27 +60,59 @@ export function scramVerifier(password: string, iterations = 4096): string {
 /**
  * Trava de execução por **cluster** (PR2A-05): as roles são globais no cluster e a senha muda a cada execução, então
  * duas execuções simultâneas da suíte no mesmo cluster (mesmo em bancos diferentes) se atrapalhariam. Como as travas
- * consultivas do PostgreSQL valem por banco, a trava é tomada sempre no mesmo banco de manutenção
- * (`TF_TEST_LOCK_DATABASE`, padrão `postgres`), numa conexão própria mantida até o fim da suíte. Uma segunda execução
- * que use o MESMO banco de trava falha na hora, com mensagem explícita, em vez de esperar ou de trocar a senha da
- * primeira. **Alcance (PR2A2-05):** não é exclusão mútua global — execuções com `TF_TEST_LOCK_DATABASE` diferentes
- * no mesmo cluster NÃO se excluem; todas as execuções num cluster precisam usar o mesmo valor. Se o processo morrer, a
- * conexão cai e o servidor libera a trava. Se a conexão da trava cair durante a suíte, o teardown falha explicitamente
+ * consultivas do PostgreSQL valem por banco, a trava é tomada **sempre** no banco de manutenção `postgres`
+ * (`CLUSTER_LOCK_DATABASE`), numa conexão própria mantida até o fim da suíte; a suíte principal e a K14 usam a mesma
+ * chave e o mesmo banco. Uma segunda execução falha na hora, com mensagem explícita, em vez de esperar ou de trocar a
+ * senha da primeira. **Banco fixo (PR 2c-1, A-4):** `TF_TEST_LOCK_DATABASE` deixou de existir — com ela, execuções com
+ * valores diferentes no mesmo cluster não se excluíam (PR2A2-05). Se ainda estiver definida com valor diferente de
+ * `postgres`, `assertClusterLockDatabase` lança antes de qualquer conexão. Se o processo morrer, a conexão cai e o
+ * servidor libera a trava. Se a conexão da trava cair durante a suíte, o teardown falha explicitamente
  * (`releaseClusterLock`), porque a exclusão deixou de valer no meio da execução.
  */
 export const CLUSTER_LOCK = [0x54460002, 2] as const;
+/** Banco de manutenção onde a trava por cluster é tomada; fixo (não configurável). */
+export const CLUSTER_LOCK_DATABASE = 'postgres';
 
-export async function acquireClusterLock(adminUrl: string, key: readonly [number, number] = CLUSTER_LOCK): Promise<pg.Client> {
+/** Recusa a antiga configuração do banco da trava, se ainda presente com valor diferente de `postgres`. */
+export function assertClusterLockDatabase(env: Readonly<Record<string, string | undefined>> = process.env): void {
+  const v = env.TF_TEST_LOCK_DATABASE;
+  if (v !== undefined && v !== CLUSTER_LOCK_DATABASE) {
+    throw new Error(`provisionamento S0.2: TF_TEST_LOCK_DATABASE=${JSON.stringify(v)} recusada; a trava por cluster usa sempre `
+      + `o banco "${CLUSTER_LOCK_DATABASE}" (a variável não é mais suportada: remova-a do ambiente)`);
+  }
+}
+
+/** Dependências da aquisição (injetáveis para os testes de `tests/s02-cluster-lock.test.ts`). */
+export interface ClusterLockDeps {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  newClient(config: pg.ClientConfig): pg.Client;
+}
+const realLockDeps: ClusterLockDeps = { get env() { return process.env; }, newClient: (config) => new pg.Client(config) };
+
+export async function acquireClusterLock(adminUrl: string, key: readonly [number, number] = CLUSTER_LOCK,
+  deps: ClusterLockDeps = realLockDeps): Promise<pg.Client> {
+  assertClusterLockDatabase(deps.env); // antes de qualquer conexão
   const u = new URL(adminUrl);
-  u.pathname = `/${process.env.TF_TEST_LOCK_DATABASE ?? 'postgres'}`;
-  const c = new pg.Client({ connectionString: u.toString(), application_name: 'tf_test_cluster_lock' });
+  u.pathname = `/${CLUSTER_LOCK_DATABASE}`;
+  const c = deps.newClient({ connectionString: u.toString(), application_name: 'tf_test_cluster_lock' });
   try {
     await c.connect();
   } catch (e) {
-    throw new Error(`provisionamento S0.2: não foi possível conectar ao banco de manutenção ${u.pathname.slice(1)} para a trava `
-      + `de execução por cluster (defina TF_TEST_LOCK_DATABASE): ${(e as Error).message}`);
+    throw new Error(`provisionamento S0.2: não foi possível conectar ao banco de manutenção ${CLUSTER_LOCK_DATABASE} para a `
+      + `trava de execução por cluster: ${(e as Error).message}`);
   }
-  const ok = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [...key])).rows[0].ok;
+  let ok: unknown;
+  try {
+    ok = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [...key])).rows[0]?.ok;
+  } catch (e) {
+    // a consulta falhou com a conexão aberta: encerra a conexão e relança o erro original; se o encerramento também
+    // falhar, os dois erros ficam explícitos (o original primeiro)
+    try { await c.end(); } catch (endErr) {
+      throw new AggregateError([e, endErr], `provisionamento S0.2: a consulta da trava por cluster falhou (${(e as Error)?.message}) `
+        + `e o encerramento da conexão também (${(endErr as Error)?.message})`);
+    }
+    throw e;
+  }
   if (!ok) {
     await c.end().catch(() => {});
     throw new Error('provisionamento S0.2: outra execução da suíte está em andamento neste cluster PostgreSQL '

@@ -15,6 +15,7 @@
     "seed": "tsx src/db/seed.ts",
     "bootstrap:admin": "tsx src/db/bootstrap-admin.ts",
     "test": "vitest run",
+    "test:k14": "vitest run --config vitest.k14.config.ts",
     "test:s02-coverage": "vitest run s02- --coverage.enabled --coverage.provider=v8 --coverage.include=src/worker/protocol/** --coverage.reporter=text --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-s02 --coverage.thresholds.functions=100"
   },
   "dependencies": {
