@@ -6,6 +6,9 @@ import type { ProtocolEvents } from './events.js';
 import type { WorkGate } from './gate.js';
 import type { InitDiagnostics } from './init-query.js';
 import { SWEEP_PERIOD_MS, type DerivedParams } from './params.js';
+
+/** Limiar do alerta por log de `worker.foreign_role_session`: 2 × P_sw = 70 s de portão fechado (RM V3617-02; L14). */
+export const FOREIGN_ROLE_ALERT_MS = 2 * SWEEP_PERIOD_MS;
 import type { ProtocolConnectionConfig } from './protocol-pool.js';
 import { RateLimiter } from './rate-limit.js';
 import { sealFields } from './seal.js';
@@ -203,8 +206,11 @@ export class OrphanSweep {
           failures.add('foreign_role');
           const h = this.foreignLimiter.hit('foreign_role_session');
           if (h.emit) {
+            const closedMs = this.deps.gate.closedForMs();
             this.deps.events('worker.foreign_role_session', 'error', {
-              usename: r.usename, application_name: r.application_name, pid: r.pid, gate_closed_ms: this.deps.gate.closedForMs(), suppressed: h.suppressed,
+              usename: r.usename, application_name: r.application_name, pid: r.pid, gate_closed_ms: closedMs, suppressed: h.suppressed,
+              // L14 (RM V3617-02): alerta por log com limiar de 2 × P_sw (70 s) de portão fechado; o canal externo é do PR 6.
+              alert: closedMs >= FOREIGN_ROLE_ALERT_MS,
             });
           }
           continue;

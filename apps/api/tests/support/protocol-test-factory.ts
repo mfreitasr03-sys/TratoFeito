@@ -5,7 +5,7 @@
  * Códigos fictícios da classe `ZT`, que o PostgreSQL não usa (apêndice "PostgreSQL Error Codes" do PostgreSQL 16:
  * classes 00–58, F0, HV, P0 e XX). Não é evidência de homologação e não altera as listas de produção.
  */
-import type { EnvelopeDeps } from '../../src/worker/protocol/envelope.js';
+import type { ConnectionSource, EnvelopeDeps } from '../../src/worker/protocol/envelope.js';
 import { InternalOrphanSweep, InternalPauseController, InternalUnitEnvelope, type InternalPauseOptions, type InternalSweepOptions } from '../../src/worker/protocol/envelope-internal.js';
 import type { PauseControllerDeps } from '../../src/worker/protocol/pause-controller.js';
 import type { SweepDeps } from '../../src/worker/protocol/sweep.js';
@@ -23,8 +23,8 @@ export function testSqlStateLists(): SqlStateLists {
   return { group1: [TEST_GROUP1_CODE], group2: [TEST_GROUP2_CODE] };
 }
 
-export function createTestEnvelope(deps: EnvelopeDeps, opts: { onRfqListenerInstall?: () => void } = {}): InternalUnitEnvelope {
-  return new InternalUnitEnvelope(deps, { lists: testSqlStateLists(), onRfqListenerInstall: opts.onRfqListenerInstall });
+export function createTestEnvelope(deps: EnvelopeDeps, opts: { onRfqListenerInstall?: () => void; connectionSource?: ConnectionSource } = {}): InternalUnitEnvelope {
+  return new InternalUnitEnvelope(deps, { lists: testSqlStateLists(), onRfqListenerInstall: opts.onRfqListenerInstall, connectionSource: opts.connectionSource });
 }
 
 /** Predicado do CI sem réplica: o `COMMIT` preso por `pg_sleep` fica em `Timeout`/`PgSleep` (TY3 (m)). */

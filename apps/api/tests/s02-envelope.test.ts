@@ -219,13 +219,14 @@ describe('TY3 (m19)(m) — abertura sem enfileiramento; (iv) ordem; (i) prefixo'
     const conn = proxy.conns.find((c) => c.kind === 'session')!.id;
     const ev = proxy.log.filter((e) => e.conn === conn && ((e.dir === 'c2s' && (e.type === 'Q' || e.type === 'P')) || (e.dir === 's2c' && e.type === 'Z')));
     const opening = ev.slice(ev.findIndex((e) => e.text === OPEN_MODE_A));
-    // Q, Z, Q, Z, ... seis vezes; depois o corpo (P)
-    const kinds = opening.slice(0, 13).map((e) => e.type);
-    expect(kinds).toEqual(['Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'P']);
-    expect(opening.slice(0, 12).filter((e) => e.type === 'Q').map((e) => e.text)).toEqual([
+    // Q, Z, Q, Z, ... sete vezes (com o SET LOCAL de CC, coluna CC do PR 2c-1, A-1); depois o corpo (P)
+    const kinds = opening.slice(0, 15).map((e) => e.type);
+    expect(kinds).toEqual(['Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'Q', 'Z', 'P']);
+    expect(opening.slice(0, 14).filter((e) => e.type === 'Q').map((e) => e.text)).toEqual([
       OPEN_MODE_A, "SET LOCAL client_min_messages = 'warning'", 'SET LOCAL synchronous_commit = on',
       `SET LOCAL lock_timeout = ${h.params.lockTimeoutMs}`, `SET LOCAL statement_timeout = ${h.params.statementTimeoutMs}`,
       `SET LOCAL idle_in_transaction_session_timeout = ${h.params.idleInTxTimeoutMs}`,
+      `SET LOCAL client_connection_check_interval = ${h.params.connectionCheckMs}`,
     ]);
     expect(spec.calls).toBe(1);
     expect((await admin.query('SELECT pause_generation::int AS g FROM worker_commit_probe WHERE worker_id = $1', [h.workerId])).rows[0].g).toBe(7);
@@ -450,6 +451,6 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
   it('tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness();
     open.push({ h });
-    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'claim' as never })).rejects.toThrow(/unitKind desconhecido/);
+    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'orphan_release' as never })).rejects.toThrow(/unitKind desconhecido/);
   });
 });

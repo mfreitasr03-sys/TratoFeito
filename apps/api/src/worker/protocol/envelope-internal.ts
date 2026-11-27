@@ -1,5 +1,5 @@
 import type { DedicatedClient } from './dedicated-client.js';
-import { UnitEnvelope, type EnvelopeDeps } from './envelope.js';
+import { UnitEnvelope, type ConnectionSource, type EnvelopeDeps } from './envelope.js';
 import type { SqlStateLists } from './open-classify.js';
 import { PauseController, type PauseControllerDeps } from './pause-controller.js';
 import { OrphanSweep, type SweepDeps, type SweepRow, type WaitEventPredicate } from './sweep.js';
@@ -14,6 +14,12 @@ import { OrphanSweep, type SweepDeps, type SweepRow, type WaitEventPredicate } f
 export interface InternalEnvelopeOptions {
   readonly lists: SqlStateLists;
   readonly onRfqListenerInstall?: () => void;
+  /**
+   * Fonte de conexão de teste no lugar do pool (decisão A-3 do PR 2c-1, opção A da L7): usada pelo TY3 (m19)(iii)(k),
+   * em que o teste entrega ao envoltório uma conexão `tfp1:` com transação aberta por ele mesmo. Desvio de forma em
+   * relação ao texto do TS ("gancho", "role"), registrado no CHANGELOG; o objetivo do caso não muda.
+   */
+  readonly connectionSource?: ConnectionSource;
 }
 
 export class InternalUnitEnvelope extends UnitEnvelope {
@@ -21,6 +27,7 @@ export class InternalUnitEnvelope extends UnitEnvelope {
     super(deps);
     this.lists = Object.freeze({ group1: Object.freeze([...opts.lists.group1]), group2: Object.freeze([...opts.lists.group2]) });
     if (opts.onRfqListenerInstall) this.onRfqListenerInstall = opts.onRfqListenerInstall;
+    if (opts.connectionSource) this.testConnectionSource = opts.connectionSource;
     this.sealTestPoints();
   }
 }

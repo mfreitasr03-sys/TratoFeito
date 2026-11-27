@@ -13,6 +13,7 @@ import { InitDiagnostics } from '../src/worker/protocol/init-query.js';
 import { buildProtocolConnectionConfig } from '../src/worker/protocol/protocol-pool.js';
 import { logSyncConfig, readSyncConfig, syncCommitAccepted } from '../src/worker/protocol/sync-config.js';
 import type { SweepDeps, SweepRow } from '../src/worker/protocol/sweep.js';
+import { FOREIGN_ROLE_ALERT_MS } from '../src/worker/protocol/sweep.js';
 import { ManualClock } from './support/manual-clock.js';
 import { startPgProxy, testDbTarget, type PgProxy } from './support/pg-proxy.js';
 import { installPgRecorder } from './support/pg-recorder.js';
@@ -197,6 +198,26 @@ describe('M2B-sweep — varredura de órfãos (de TY3 (m11), (m14), (m15), (m18)
     expect(typeof ev[0].fields.gate_closed_ms).toBe('number');
     await fr.sweep.runOnce();
     expect(fr.cap.named('worker.foreign_role_session')).toHaveLength(1); // ≤ 1 por minuto
+  });
+
+  it('L14 (PR 2c-1): alerta por log do worker.foreign_role_session só com o portão fechado há 2 × P_sw (70 s) ou mais', async () => {
+    let foreign = false;
+    const f = sweepFixture({ opts: { injectRows: (_n, rows) => (foreign ? [...rows, fakeRow({ state: 'active', foreign_role: true, usename: 'outra_role' })] : rows) } });
+    expect(await f.sweep.runOnce()).toMatchObject({ ok: true }); // portão aberto
+    expect(f.gate.closedForMs()).toBe(0);
+    foreign = true;
+    await f.sweep.runOnce(); // o portão fecha agora
+    let ev = f.cap.named('worker.foreign_role_session');
+    expect(ev).toHaveLength(1);
+    expect(ev[0].fields).toMatchObject({ alert: false });
+    expect(Number(ev[0].fields.gate_closed_ms)).toBeLessThan(FOREIGN_ROLE_ALERT_MS);
+    f.clock.advanceTime(FOREIGN_ROLE_ALERT_MS);
+    await f.sweep.runOnce();
+    ev = f.cap.named('worker.foreign_role_session');
+    expect(ev).toHaveLength(2);
+    expect(ev[1].fields).toMatchObject({ alert: true });
+    expect(Number(ev[1].fields.gate_closed_ms)).toBeGreaterThanOrEqual(FOREIGN_ROLE_ALERT_MS);
+    expect(FOREIGN_ROLE_ALERT_MS).toBe(70_000);
   });
 
   it('janela de boot: o portão fica fechado durante a janela mesmo com varredura sem órfão', async () => {

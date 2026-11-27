@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { Clock } from '../../shared/clock.js';
 import type { ChannelId, OrphanRegistry } from './channels.js';
 import { runInProtocolContext } from './context.js';
+import { HeartbeatConnection } from './dedicated-client.js';
 import type { ProtocolEvents } from './events.js';
 import { identityOf, type SessionIdentity } from './init-query.js';
 import { classifyOpenFailure, levelOfGroup, pauseReasonOfGroup, type OpenCategory, type OpenGroup, type SqlStateLists } from './open-classify.js';
@@ -89,9 +90,41 @@ export function isUnitTx(v: unknown): v is UnitTx {
 }
 
 export interface UnitTimeouts {
-  readonly lockTimeoutMs: number;
+  /** `null` = "—" na tabela da §3.4 (o claim, que usa `SKIP LOCKED`, não define `lock_timeout`: vale o padrão do servidor). */
+  readonly lockTimeoutMs: number | null;
   readonly statementTimeoutMs: number;
   readonly idleInTxTimeoutMs: number;
+  /** CC: coluna CC da tabela da §3.4 (PR 2c-1, A-1): aplicado em toda unidade do PR 2, inclusive com 0 (desligado). */
+  readonly connectionCheckMs: number;
+}
+
+/** Conexão emprestada a uma unidade: do pool do protocolo, da conexão dedicada do heartbeat ou (só em teste) de outra fonte. */
+export interface LentConnection {
+  readonly client: pg.ClientBase;
+  /** Devolve à fonte; `destroy` = descartar (nunca reutilizar). */
+  giveBack(destroy: boolean): void;
+}
+
+/** Fonte de conexão alternativa ao pool. Em produção, só a conexão dedicada do heartbeat (`HeartbeatConnection`). */
+export interface ConnectionSource {
+  lend(): Promise<LentConnection>;
+}
+
+/** Recusa síncrona (antes de qualquer aquisição) de uma segunda unidade em voo no mesmo canal (PR2B2-05). */
+export class ChannelBusyError extends Error {
+  constructor(readonly channel: ChannelId) {
+    super(`canal ${channel} já tem unidade em voo`);
+    this.name = 'ChannelBusyError';
+  }
+}
+
+/**
+ * Pedido do corpo para terminar a unidade com `ROLLBACK` imediato, sem escrita (por exemplo, a liberação do claim
+ * quando a linha não é do claim, §5; ou a revogação com 0 linhas, posse perdida, §5.1). O corpo lança e o envoltório
+ * faz o `ROLLBACK`; o resultado é conhecido (nada confirmou). Literal de transação continua só no envoltório (S3).
+ */
+export class UnitRollback {
+  constructor(readonly reason: unknown) {}
 }
 
 export interface UnitSpec<T> {
@@ -107,6 +140,8 @@ export interface UnitSpec<T> {
    * Chamado no mesmo bloco síncrono que `pool.connect()`, imediatamente antes (captura da geração pela sonda; S6).
    */
   readonly beforeAcquire?: () => undefined; // `undefined`, não `void`: uma função `async` (Promise) não é aceita
+  /** Conexão dedicada do heartbeat (canal `heartbeat`, fora do `max` do pool; SYSTEM_ARCHITECTURE §3.4). */
+  readonly connection?: HeartbeatConnection;
   body(tx: UnitTx): Promise<T>;
 }
 
@@ -118,8 +153,9 @@ export type UnitOutcome<T> =
   | { readonly status: 'acquire_failed'; readonly reason: 'timeout' | 'error' | 'identity' }
   | { readonly status: 'open_failed'; readonly group: OpenGroup; readonly category: OpenCategory; readonly sqlstate?: string }
   | { readonly status: 'body_failed'; readonly error: unknown; readonly unknown: boolean }
+  | { readonly status: 'rolled_back'; readonly reason: unknown }
   | { readonly status: 'commit_not_confirmed'; readonly value: T; readonly sqlstate?: string }
-  | { readonly status: 'commit_unknown'; readonly orphan: boolean };
+  | { readonly status: 'commit_unknown'; readonly orphan: boolean; readonly value: T };
 
 /** `COMMIT` pendente entregue à contenção (passo 1 em diante). */
 export interface SuspectCommit {
@@ -146,7 +182,8 @@ export interface EnvelopeDeps {
 }
 
 interface Loan {
-  client: pg.PoolClient;
+  client: pg.ClientBase;
+  giveBack(destroy: boolean): void;
   ended: boolean;
   localDestroyed: boolean;
   destroyed: boolean;
@@ -176,8 +213,15 @@ export class UnitEnvelope {
   protected lists: SqlStateLists = PRODUCTION_SQLSTATE_LISTS;
   /** Gancho só de teste do (m19)(o): inerte por padrão. */
   protected onRfqListenerInstall: () => void = () => {};
+  /**
+   * Fonte de conexão de teste (decisão A-3 do PR 2c-1, opção A da L7, caso TY3 (m19)(iii)(k)): só a subclasse do
+   * módulo interno a define; inerte (`undefined`) no envoltório de produção, que usa o pool do protocolo.
+   */
+  protected testConnectionSource: ConnectionSource | undefined = undefined;
   private readonly openFailureLimiter: RateLimiter;
   private readonly inflight = new Map<ChannelId, Loan>();
+  /** Canais com unidade em andamento, reservados de forma síncrona no início de `run` (PR2B2-05). */
+  private readonly busy = new Set<ChannelId>();
 
   constructor(private readonly deps: EnvelopeDeps) {
     this.openFailureLimiter = new RateLimiter(deps.clock.time);
@@ -185,7 +229,7 @@ export class UnitEnvelope {
   }
 
   /** Lacra as listas e o gancho (PR2B-09). A subclasse do módulo interno chama no fim do próprio construtor. */
-  protected sealTestPoints(): void { sealFields(this, ['lists', 'onRfqListenerInstall']); }
+  protected sealTestPoints(): void { sealFields(this, ['lists', 'onRfqListenerInstall', 'testConnectionSource']); }
 
   /** Listas em uso (TSQ1 confere a identidade com as constantes de produção). */
   get sqlstateLists(): SqlStateLists { return this.lists; }
@@ -202,35 +246,48 @@ export class UnitEnvelope {
     return true;
   }
 
+  /** Há unidade em andamento no canal (reservado até o fim da unidade). */
+  channelBusy(channel: ChannelId): boolean { return this.busy.has(channel); }
+
   async run<T>(spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
     if (!isUnitKind(spec.kind)) throw new Error(`unitKind desconhecido: ${String(spec.kind)}`);
     if (!SYNC_COMMIT_LEVELS.includes(spec.syncCommit)) throw new Error('synchronous_commit fora da lista fechada');
-    for (const v of [spec.timeouts.lockTimeoutMs, spec.timeouts.statementTimeoutMs, spec.timeouts.idleInTxTimeoutMs]) {
+    for (const v of [spec.timeouts.statementTimeoutMs, spec.timeouts.idleInTxTimeoutMs]) {
       if (!Number.isInteger(v) || v <= 0) throw new Error('timeout de unidade inválido');
     }
-    return runInProtocolContext({ kind: 'unit', unitKind: spec.kind }, () => this.runInContext(spec));
+    if (spec.timeouts.lockTimeoutMs !== null && (!Number.isInteger(spec.timeouts.lockTimeoutMs) || spec.timeouts.lockTimeoutMs <= 0)) throw new Error('timeout de unidade inválido');
+    if (!Number.isInteger(spec.timeouts.connectionCheckMs) || spec.timeouts.connectionCheckMs < 0) throw new Error('CC de unidade inválido');
+    if (spec.connection !== undefined && !(spec.connection instanceof HeartbeatConnection)) throw new Error('conexão alternativa fora da lista fechada');
+    if (spec.connection !== undefined && spec.channel !== 'heartbeat') throw new Error('conexão dedicada só no canal do heartbeat');
+    // PR2B2-05: a reserva acontece antes de qualquer await; uma segunda unidade no mesmo canal é recusada sem obter conexão.
+    if (this.busy.has(spec.channel)) throw new ChannelBusyError(spec.channel);
+    this.busy.add(spec.channel);
+    try {
+      return await runInProtocolContext({ kind: 'unit', unitKind: spec.kind }, () => this.runInContext(spec));
+    } finally {
+      this.busy.delete(spec.channel);
+    }
   }
 
   private async runInContext<T>(spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
     if (this.deps.orphans.blocked(spec.channel)) return { status: 'channel_blocked' };
     const t0 = this.deps.clock.time.now();
-    const client = await this.acquire(spec);
-    if (!client) return { status: 'acquire_failed', reason: 'timeout' };
-    if (client instanceof Error) return { status: 'acquire_failed', reason: 'error' };
+    const lent = await this.acquire(spec);
+    if (!lent) return { status: 'acquire_failed', reason: 'timeout' };
+    if (lent instanceof Error) return { status: 'acquire_failed', reason: 'error' };
+    const client = lent.client;
     // SA:608–611: a conexão só serve ao protocolo com a identidade verificada pela consulta de inicialização.
     // Sem ela, nada é enviado: destruída antes do BEGIN (sem identidade, um COMMIT desconhecido não teria contenção).
     if (!identityOf(client)) {
       const stream = (client as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream;
       try { stream?.destroy(); } catch { /* já destruído */ }
       client.on('error', () => {});
-      client.release(true);
+      lent.giveBack(true);
       this.deps.events('worker.identity_mismatch', 'error', { condition: 'unverified', unit_kind: spec.kind, channel: spec.channel, worker_id: this.deps.workerId });
       return { status: 'acquire_failed', reason: 'identity' };
     }
-    const loan = this.lend(client);
-    // Pendência obrigatória do PR 2c (PR2B2-05): o envoltório ainda não recusa uma segunda unidade em voo no mesmo
-    // canal (aqui ela sobrescreveria a primeira, e um segundo COMMIT desconhecido faria orphans.add lançar sem
-    // release(true)). No 2b só a sonda usa o envoltório, serializada pelo controlador; a gestão dos canais vem com o claim.
+    const loan = this.lend(lent);
+    // PR2B2-05: o canal já foi reservado em `run`; aqui só se registra a conexão em uso (para `abortLocal`).
     this.inflight.set(spec.channel, loan);
     try {
       const failure = await this.open(loan, spec);
@@ -244,7 +301,9 @@ export class UnitEnvelope {
     }
   }
 
-  private acquire<T>(spec: UnitSpec<T>): Promise<pg.PoolClient | Error | null> {
+  private acquire<T>(spec: UnitSpec<T>): Promise<LentConnection | Error | null> {
+    const source = spec.connection ?? this.testConnectionSource;
+    if (source) return this.acquireFrom(source, spec);
     return new Promise((resolve) => {
       let done = false;
       const timer = setTimeout(() => { done = true; resolve(null); }, spec.acquireTimeoutMs);
@@ -253,14 +312,32 @@ export class UnitEnvelope {
       const pending = this.deps.pool.connect();
       // @s6-capture-end
       pending.then(
-        (c) => { if (done) { c.release(); return; } done = true; clearTimeout(timer); resolve(c); },
+        (c) => {
+          if (done) { c.release(); return; }
+          done = true; clearTimeout(timer);
+          resolve({ client: c, giveBack: (destroy) => c.release(destroy) });
+        },
         (e: Error) => { if (done) return; done = true; clearTimeout(timer); resolve(e); },
       );
     });
   }
 
-  private lend(client: pg.PoolClient): Loan {
-    const loan: Loan = { client, ended: false, localDestroyed: false, destroyed: false, notices: 0, rfq: 0, rfqWaiters: [], endWaiters: [], rfqListenerInstalled: false, cleanup: [] };
+  /** Aquisição por uma fonte que não é o pool (conexão dedicada do heartbeat, ou fonte de teste), com o mesmo prazo. */
+  private acquireFrom<T>(source: ConnectionSource, spec: UnitSpec<T>): Promise<LentConnection | Error | null> {
+    if (spec.beforeAcquire) return Promise.resolve(new Error('beforeAcquire só na aquisição pelo pool'));
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => { done = true; resolve(null); }, spec.acquireTimeoutMs);
+      source.lend().then(
+        (l) => { if (done) { l.giveBack(false); return; } done = true; clearTimeout(timer); resolve(l); },
+        (e: Error) => { if (done) return; done = true; clearTimeout(timer); resolve(e); },
+      );
+    });
+  }
+
+  private lend(lent: LentConnection): Loan {
+    const client = lent.client;
+    const loan: Loan = { client, giveBack: (d) => lent.giveBack(d), ended: false, localDestroyed: false, destroyed: false, notices: 0, rfq: 0, rfqWaiters: [], endWaiters: [], rfqListenerInstalled: false, cleanup: [] };
     const onError = () => { loan.ended = true; for (const w of loan.endWaiters.splice(0)) w(); };
     const onEnd = onError;
     const onNotice = () => { loan.notices++; };
@@ -296,9 +373,11 @@ export class UnitEnvelope {
       OPEN_MODE_A,
       "SET LOCAL client_min_messages = 'warning'",
       `SET LOCAL synchronous_commit = ${spec.syncCommit}`,
-      `SET LOCAL lock_timeout = ${t.lockTimeoutMs}`,
+      ...(t.lockTimeoutMs === null ? [] : [`SET LOCAL lock_timeout = ${t.lockTimeoutMs}`]),
       `SET LOCAL statement_timeout = ${t.statementTimeoutMs}`,
       `SET LOCAL idle_in_transaction_session_timeout = ${t.idleInTxTimeoutMs}`,
+      // Coluna CC (A-1): sempre enviado, inclusive com 0, para que o valor na unidade seja determinístico (TY1).
+      `SET LOCAL client_connection_check_interval = ${t.connectionCheckMs}`,
     ];
   }
 
@@ -417,6 +496,9 @@ export class UnitEnvelope {
       } catch {
         this.destroy(loan);
       }
+      // Pedido explícito do corpo: ROLLBACK sem escrita; o resultado é conhecido mesmo se o ROLLBACK falhar
+      // (nenhum COMMIT foi enviado; o servidor desfaz a transação ao perder a sessão).
+      if (error instanceof UnitRollback) return { status: 'rolled_back', reason: error.reason };
       return { status: 'body_failed', error, unknown: false };
     }
     return this.commit(loan, spec, value);
@@ -426,7 +508,7 @@ export class UnitEnvelope {
     if (this.deps.orphans.blocked(spec.channel)) {
       // Inalcançável com uma unidade por canal; por segurança, nenhum segundo COMMIT no canal.
       this.destroy(loan);
-      return { status: 'commit_unknown', orphan: false };
+      return { status: 'commit_unknown', orphan: false, value };
     }
     const identity = identityOf(loan.client);
     const noticesBefore = loan.notices;
@@ -467,14 +549,20 @@ export class UnitEnvelope {
     const responseReceived = !timedOut && !connectionLost;
     if (responseReceived) {
       this.destroy(loan);
-      return { status: 'commit_unknown', orphan: false };
+      return { status: 'commit_unknown', orphan: false, value };
     }
     if (!identity) throw new Error('inalcançável: conexão sem identidade (a aquisição a recusa)');
     const socketOpen = timedOut && !loan.ended && !loan.localDestroyed;
     if (!socketOpen) this.destroyStream(loan);
-    this.deps.orphans.add(spec.channel, identity);
+    try {
+      this.deps.orphans.add(spec.channel, identity);
+    } catch (e) {
+      // PR2B2-05: violação da regra do canal ou da cota: a conexão é destruída ANTES de o erro se propagar.
+      this.destroy(loan);
+      throw e;
+    }
     this.deps.contain({ channel: spec.channel, identity, socketOpen, lateResponse, destroy: () => this.destroy(loan) });
-    return { status: 'commit_unknown', orphan: true };
+    return { status: 'commit_unknown', orphan: true, value };
   }
 
   private destroyStream(loan: Loan): void {
@@ -489,14 +577,14 @@ export class UnitEnvelope {
     this.destroyStream(loan);
     for (const f of loan.cleanup.splice(0)) f();
     loan.client.on('error', () => {}); // o pg pode emitir 'error' depois da destruição; sem ouvinte, o processo cairia
-    loan.client.release(true);
+    loan.giveBack(true);
   }
 
   private release(loan: Loan): void {
     if (loan.destroyed) return;
     loan.destroyed = true;
     for (const f of loan.cleanup.splice(0)) f();
-    loan.client.release();
+    loan.giveBack(false);
   }
 }
 

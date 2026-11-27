@@ -60,7 +60,7 @@ export function probeLikeSpec(h: Harness, g: number, body?: (tx: UnitTx) => Prom
   const spec = {
     kind: 'probe' as const,
     channel: 'probe' as const,
-    timeouts: { lockTimeoutMs: h.params.lockTimeoutMs, statementTimeoutMs: h.params.statementTimeoutMs, idleInTxTimeoutMs: h.params.idleInTxTimeoutMs },
+    timeouts: { lockTimeoutMs: h.params.lockTimeoutMs, statementTimeoutMs: h.params.statementTimeoutMs, idleInTxTimeoutMs: h.params.idleInTxTimeoutMs, connectionCheckMs: h.params.connectionCheckMs },
     syncCommit: h.params.syncCommit,
     queryTimeoutMs: h.params.queryTimeoutMs,
     acquireTimeoutMs: h.params.acquireTimeoutMs,

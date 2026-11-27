@@ -1,0 +1,153 @@
+/**
+ * S0.2 PR 2c-1 — parâmetros do PR 2 pelo ambiente (DEPLOYMENT, "Parâmetros"; TEST_STRATEGY TP1 e TP2) e inspeção do SQL
+ * das unidades (critério 7 do RM do PR 2). Puro: sem banco. O TP3 (boot com combinação inválida sai com 1 sem
+ * reivindicar job, processo filho) é do PR 2c-2, que liga o boot.
+ */
+import { describe, expect, it } from 'vitest';
+import { checkPr2Rules, PR2_ENV, readPr2Params, type Pr2Rule } from '../src/worker/params-env.js';
+import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
+import * as SQL from '../src/worker/protocol/units/sql.js';
+import { unitLimits } from '../src/worker/protocol/units/timeouts.js';
+import { UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
+
+const D = {
+  leaseSeconds: 120, heartbeatSeconds: 30, heartbeatLockTimeoutMs: 2000, heartbeatQueryTimeoutMs: 10000, selfFenceSeconds: 100,
+  recoveryGraceSeconds: 30, lockTimeoutMs: 5000, statementTimeoutMs: 30000, idleInTxTimeoutMs: 30000, connectionCheckMs: 5000,
+};
+const rules = (env: Record<string, string>): Pr2Rule[] => {
+  const r = readPr2Params(env);
+  return r.ok ? [] : [...new Set(r.violations.map((v) => v.rule))].sort();
+};
+
+describe('TP1 — defaults válidos e cada regra vigente no PR 2 nos limites', () => {
+  it('defaults do DEPLOYMENT: válidos, iguais aos do protocolo', () => {
+    const r = readPr2Params({});
+    expect(r).toEqual({ ok: true, params: D });
+    for (const k of Object.keys(D) as (keyof typeof D)[]) expect(DEFAULT_PROTOCOL_PARAMS[k]).toBe(D[k]);
+    expect(() => deriveParams({ ...DEFAULT_PROTOCOL_PARAMS })).not.toThrow();
+  });
+
+  const at = (over: Partial<typeof D>) => { const r = checkPr2Rules({ ...D, ...over }); return r.ok ? [] : r.violations.map((v) => v.rule); };
+  const cases: [string, Partial<typeof D>, Pr2Rule[]][] = [
+    ['R-TTL 30 (limite inferior)', { leaseSeconds: 30, heartbeatSeconds: 5, heartbeatQueryTimeoutMs: 3000, heartbeatLockTimeoutMs: 100, selfFenceSeconds: 20, recoveryGraceSeconds: 30, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 }, []],
+    ['R-TTL 29', { leaseSeconds: 29, heartbeatSeconds: 5, heartbeatQueryTimeoutMs: 3000, heartbeatLockTimeoutMs: 100, selfFenceSeconds: 19, recoveryGraceSeconds: 29, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 }, ['R-TTL']],
+    ['R-TTL 3600 (limite superior)', { leaseSeconds: 3600 }, []],
+    ['R-TTL 3601', { leaseSeconds: 3601 }, ['R-TTL']],
+    ['R-HB 5 (inferior)', { heartbeatSeconds: 5, heartbeatQueryTimeoutMs: 3000, heartbeatLockTimeoutMs: 100, selfFenceSeconds: 100, recoveryGraceSeconds: 30 }, []],
+    ['R-HB 4', { heartbeatSeconds: 4, heartbeatQueryTimeoutMs: 3000, heartbeatLockTimeoutMs: 100, recoveryGraceSeconds: 30 }, ['R-HB']],
+    ['R-HB = TTL/3', { heartbeatSeconds: 40, recoveryGraceSeconds: 40 }, []],
+    ['R-HB > TTL/3', { heartbeatSeconds: 41, recoveryGraceSeconds: 41 }, ['R-HB']],
+    ['R-HBT HBL 100 (inferior)', { heartbeatLockTimeoutMs: 100 }, []],
+    ['R-HBT HBL 99', { heartbeatLockTimeoutMs: 99 }, ['R-HBT']],
+    ['R-HBT HBL = HBQ', { heartbeatLockTimeoutMs: 10000 }, ['R-HBT']],
+    ['R-HBT HBQ = HB × 1000', { heartbeatQueryTimeoutMs: 30000 }, ['R-HBT']],
+    ['R-SF = 2·HB + HBQ/1000 (inferior)', { selfFenceSeconds: 70 }, []],
+    ['R-SF 69', { selfFenceSeconds: 69 }, ['R-SF']],
+    ['R-SF = TTL − 10 (superior)', { selfFenceSeconds: 110 }, []],
+    ['R-SF 111', { selfFenceSeconds: 111 }, ['R-SF']],
+    ['R-G = HB (inferior)', { recoveryGraceSeconds: 30 }, []],
+    ['R-G 29', { recoveryGraceSeconds: 29 }, ['R-G']],
+    ['R-G = TTL (superior)', { recoveryGraceSeconds: 120 }, []],
+    ['R-G 121', { recoveryGraceSeconds: 121 }, ['R-G']],
+    ['R-LT 100 (inferior)', { lockTimeoutMs: 100 }, []],
+    ['R-LT 99', { lockTimeoutMs: 99 }, ['R-LT']],
+    ['R-LT = ST', { lockTimeoutMs: 30000 }, ['R-LT']],
+    ['R-IT 5000 (inferior)', { idleInTxTimeoutMs: 5000 }, []],
+    ['R-IT 4999', { idleInTxTimeoutMs: 4999 }, ['R-IT']],
+    ['R-CC 0 (desligado)', { connectionCheckMs: 0 }, []],
+    ['R-CC 1000 (inferior)', { connectionCheckMs: 1000 }, []],
+    ['R-CC 999', { connectionCheckMs: 999 }, ['R-CC']],
+    ['R-CC 1', { connectionCheckMs: 1 }, ['R-CC']],
+    ['C1 no limite (ST + IT = TTL + G − 1 s)', { statementTimeoutMs: 60000, idleInTxTimeoutMs: 89000, selfFenceSeconds: 90 }, []],
+    ['C1 igualdade (não é <)', { statementTimeoutMs: 60000, idleInTxTimeoutMs: 90000, selfFenceSeconds: 90 }, ['C1']],
+    ['C3 igualdade (permitida)', { selfFenceSeconds: 110, statementTimeoutMs: 40000 }, []],
+    ['C3 151', { selfFenceSeconds: 110, statementTimeoutMs: 41000 }, ['C3']],
+  ];
+  for (const [name, over, want] of cases) it(name, () => { expect(at(over).sort()).toEqual([...want].sort()); });
+
+  it('valor não inteiro, negativo ou com sufixo → violação da regra da própria variável; vazio = default', () => {
+    expect(rules({ [PR2_ENV.leaseSeconds]: '120s' })).toEqual(['R-TTL']);
+    expect(rules({ [PR2_ENV.connectionCheckMs]: '1.5' })).toEqual(['R-CC']);
+    expect(rules({ [PR2_ENV.lockTimeoutMs]: 'abc' })).toEqual(['R-LT']);
+    expect(rules({ [PR2_ENV.heartbeatSeconds]: '' })).toEqual([]);
+  });
+});
+
+describe('TP2 — matriz V1–V13 do DEPLOYMENT, coluna "Esperado no PR 2" (conjunto exato)', () => {
+  const env = (o: Record<string, number>) => {
+    const map: Record<string, string> = {
+      TTL: PR2_ENV.leaseSeconds, HB: PR2_ENV.heartbeatSeconds, SF: PR2_ENV.selfFenceSeconds, G: PR2_ENV.recoveryGraceSeconds,
+      LT: PR2_ENV.lockTimeoutMs, ST: PR2_ENV.statementTimeoutMs, IT: PR2_ENV.idleInTxTimeoutMs,
+      BT: 'BATCH_TX_MAX_SECONDS', SG: 'SHUTDOWN_GRACE_SECONDS',
+    };
+    return Object.fromEntries(Object.entries(o).map(([k, v]) => [map[k], String(v)]));
+  };
+  const V: [string, Record<string, number>, Pr2Rule[]][] = [
+    ['V1 todos os defaults', {}, []],
+    ['V2 TTL 300, HB 60, SF 250, G 60', { TTL: 300, HB: 60, SF: 250, G: 60 }, []],
+    ['V3 TTL 120, HB 50', { TTL: 120, HB: 50 }, ['R-HB', 'R-SF', 'R-G']],
+    ['V4 TTL 120, SF 115', { TTL: 120, SF: 115 }, ['R-SF']],
+    ['V5 HB 30, SF 60', { HB: 30, SF: 60 }, ['R-SF']],
+    ['V6 HB 30, G 10', { HB: 30, G: 10 }, ['R-G']],
+    ['V7 LT 30000, ST 30000', { LT: 30000, ST: 30000 }, ['R-LT']],
+    ['V8 ST 60000, BT 45', { ST: 60000, BT: 45 }, ['C3']],
+    ['V9 BT 200, TTL 120, G 30 (BT não é lido no PR 2)', { BT: 200, TTL: 120, G: 30 }, []],
+    ['V10 ST 90000, IT 90000, BT 120, TTL 120, G 30', { ST: 90000, IT: 90000, BT: 120, TTL: 120, G: 30 }, ['C1', 'C3']],
+    ['V11 SG 30 (SG não é lido no PR 2)', { SG: 30 }, []],
+    ['V12 IT 1000', { IT: 1000 }, ['R-IT']],
+    ['V13 SF 110, ST 40000 (igualdades permitidas)', { SF: 110, ST: 40000 }, []],
+  ];
+  for (const [name, o, want] of V) it(name, () => { expect(rules(env(o))).toEqual([...want].sort()); });
+});
+
+describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decisões de lease; claim com um carimbo; payload::text)', () => {
+  const all = Object.entries(SQL).filter(([, v]) => typeof v === 'string') as [string, string][];
+  it('nenhum now() fora do run_at <= now() do claim (que não é decisão de lease)', () => {
+    for (const [name, text] of all) {
+      const n = (text.match(/\bnow\(\)/g) ?? []).length;
+      if (name === 'CLAIM_SQL') { expect(n).toBe(1); expect(text).toMatch(/run_at<=now\(\)/); } else expect(n, name).toBe(0);
+    }
+  });
+  it('claim: um único clock_timestamp() para locked_at e claimed_at; token novo; payload como texto', () => {
+    expect((SQL.CLAIM_SQL.match(/clock_timestamp\(\)/g) ?? []).length).toBe(1);
+    expect(SQL.CLAIM_SQL).toMatch(/locked_at=c\.ts, claimed_at=c\.ts/);
+    expect(SQL.CLAIM_SQL).toMatch(/lease_token=gen_random_uuid\(\)/);
+    expect(SQL.CLAIM_SQL).toMatch(/j\.payload::text AS payload_text/);
+    expect(SQL.CLAIM_SQL).toMatch(/FOR UPDATE SKIP LOCKED/);
+  });
+  it('revogações e devolução graceful: SELECT filtrado pelo token com FOR UPDATE; CAS em lease_token e status nos UPDATE', () => {
+    expect(SQL.REVOKE_SELECT_SQL).toBe("SELECT id FROM jobs WHERE id=$1 AND lease_token=$2 AND status='running' FOR UPDATE");
+    for (const t of [SQL.REVOKE_COMPLETE_SQL, SQL.REVOKE_FAIL_SQL, SQL.REVOKE_GRACEFUL_SQL, SQL.PRESTART_RETURN_SQL, SQL.HEARTBEAT_INITIAL_SQL, SQL.HEARTBEAT_REGULAR_SQL]) {
+      expect(t).toMatch(/WHERE id=\$1 AND lease_token=\$2 AND status='running'/);
+    }
+  });
+  it('liberação do claim: SELECT … FOR UPDATE só pelo id (espera a transação antiga); heartbeat não altera status nem token', () => {
+    expect(SQL.CLAIM_RELEASE_SELECT_SQL).toBe('SELECT status, lease_token FROM jobs WHERE id=$1 FOR UPDATE');
+    for (const t of [SQL.HEARTBEAT_INITIAL_SQL, SQL.HEARTBEAT_REGULAR_SQL]) { expect(t).not.toMatch(/SET[^W]*\bstatus\s*=/); expect(t).not.toMatch(/lease_token\s*=\s*(gen|NULL)/); }
+    expect(SQL.HEARTBEAT_INITIAL_SQL).toMatch(/GREATEST\(locked_at, claimed_at\+interval '1 microsecond'\)/);
+    expect(SQL.HEARTBEAT_REGULAR_SQL).toMatch(/GREATEST\(clock_timestamp\(\), claimed_at\+interval '2 microseconds'\)/);
+  });
+  it('recuperação: (R-a) com SKIP LOCKED e (R-b) separado, ambos com clock_timestamp(); NS e O14 pela marca; $skip com COALESCE', () => {
+    expect(SQL.RECOVERY_RA_SQL).toMatch(/FOR UPDATE SKIP LOCKED/);
+    expect(SQL.RECOVERY_RA_SQL).toMatch(/< clock_timestamp\(\) - make_interval\(secs=>\$1\)/);
+    expect(SQL.RECOVERY_RB_SQL).toMatch(/< clock_timestamp\(\) - make_interval\(secs=>\$2\)/);
+    expect(SQL.RECOVERY_RA_SQL).toMatch(/locked_at <= claimed_at\) AS ns/);
+    expect(SQL.RECOVERY_RA_SQL).toMatch(/locked_at = claimed_at \+ interval '1 microsecond'\) AS o14_suspect/);
+    expect(SQL.RECOVERY_RA_SQL).toMatch(/COALESCE\(\$2::uuid\[\], '\{\}'::uuid\[\]\)/);
+    expect(SQL.RECOVERY_RA_ONE_SQL).toMatch(/AND id=\$3\s+ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED/);
+  });
+  it('tabela de limites: um tipo por linha do inventário do PR 2, com CC em todos (A-1) e lock_timeout "—" só no claim', () => {
+    const p = deriveParams(DEFAULT_PROTOCOL_PARAMS);
+    for (const k of UNIT_KINDS) {
+      const l = unitLimits(k, p);
+      expect(l.timeouts.connectionCheckMs).toBe(5000);
+      if (k === 'claim') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
+    }
+    expect(unitLimits('heartbeat', p)).toMatchObject({ queryTimeoutMs: 12000, acquireTimeoutMs: 10000, channel: 'heartbeat', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
+    expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'job_unit', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
+    expect(unitLimits('claim', p)).toMatchObject({ queryTimeoutMs: 35000, acquireTimeoutMs: 5000, channel: 'job_unit' });
+    expect(unitLimits('prestart_return_graceful', p).channel).toBe('graceful');
+    expect(unitLimits('revoke_graceful', p).channel).toBe('graceful');
+    expect(unitLimits('claim_release', p, 'deferred_release').channel).toBe('deferred_release');
+  });
+});

@@ -15,7 +15,7 @@ import { UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
 const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoDir = path.resolve(apiDir, '../..');
 const PROTOCOL_DIR = 'src/worker/protocol/';
-const CURRENT_PR = '2b';
+const CURRENT_PR = '2c';
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
@@ -329,7 +329,7 @@ function checkS7(files: Files): string[] {
 const FACTORY = 'tests/support/protocol-test-factory.ts';
 const INTERNAL = `${PROTOCOL_DIR}envelope-internal.ts`;
 const PUBLIC_ENVELOPE = `${PROTOCOL_DIR}envelope.ts`;
-const TEST_HOOKS = ['onRfqListenerInstall', 'onProbeClassified', 'onProbeConnectRequested'];
+const TEST_HOOKS = ['onRfqListenerInstall', 'onProbeClassified', 'onProbeConnectRequested', 'connectionSource', 'testConnectionSource'];
 function checkS8(files: Files): string[] {
   const v: string[] = [];
   for (const [f, text] of Object.entries(files)) {
@@ -353,8 +353,32 @@ function checkS8(files: Files): string[] {
     }
     if (ts.isExportDeclaration(n) && /onRfqListenerInstall/.test(n.getText(pub))) v.push(`${PUBLIC_ENVELOPE}: exporta o gancho`);
     if ((ts.isFunctionDeclaration(n) || ts.isVariableStatement(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) && /onRfqListenerInstall/.test((ts.isFunctionDeclaration(n) ? n.name?.text : n.getText(pub)) ?? '')) v.push(`${PUBLIC_ENVELOPE}: exporta o gancho`);
-    if (ts.isConstructorDeclaration(n) && /onRfqListenerInstall/.test(n.parameters.map((p) => p.getText(pub)).join(','))) v.push(`${PUBLIC_ENVELOPE}: construtor aceita o gancho`);
+    if (ts.isConstructorDeclaration(n) && /onRfqListenerInstall|connectionSource/i.test(n.parameters.map((p) => p.getText(pub)).join(','))) v.push(`${PUBLIC_ENVELOPE}: construtor aceita o gancho`);
   });
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- NA (PR 2c-1)
+/**
+ * Não ativação do motor novo no PR 2c-1 (adendo do PR 2c, seção 5): as unidades de posse (`src/worker/protocol/units`)
+ * e a leitura dos parâmetros (`src/worker/params-env.ts`) só são importadas de dentro do protocolo e por testes;
+ * `src/worker.ts` e `src/shared/jobs.ts` não importam nada do protocolo além do que já importavam. Removida no PR 2c-2,
+ * que faz a integração.
+ */
+const UNITS_DIR = `${PROTOCOL_DIR}units/`;
+const NA_GUARDED = new Set(['src/worker.ts', 'src/shared/jobs.ts']);
+function checkNA(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    if (isTest(f) || isScript(f)) continue;
+    for (const im of imports(parse(f, text))) {
+      const r = resolveSpec(f, im.spec);
+      if (!r) continue;
+      if (r.startsWith(UNITS_DIR) && !isProtocol(f)) v.push(`${f}: importa ${r}`);
+      if (r === 'src/worker/params-env.ts') v.push(`${f}: importa ${r}`);
+      if (NA_GUARDED.has(f) && (r.startsWith(PROTOCOL_DIR) || r.startsWith('src/worker/'))) v.push(`${f}: importa ${r}`);
+    }
+  }
   return v;
 }
 
@@ -426,14 +450,17 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
   });
 });
 
-describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 2b', () => {
+describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 2c', () => {
   it('código real', () => {
-    expect(inventoryKinds(arch, CURRENT_PR)).toEqual(['probe']);
+    expect(inventoryKinds(arch, CURRENT_PR).sort()).toEqual(['claim', 'claim_release', 'heartbeat', 'heartbeat_initial', 'prestart_return_graceful',
+      'probe', 'recovery', 'revoke_complete', 'revoke_fail', 'revoke_graceful']);
     expect([...UNIT_KINDS].sort()).toEqual(inventoryKinds(arch, CURRENT_PR).sort());
   });
   it('negativos: o parser do inventário enxerga os tipos dos PRs seguintes', () => {
-    expect(inventoryKinds(arch, '2c')).toEqual(expect.arrayContaining(['probe', 'claim', 'claim_release', 'heartbeat', 'recovery']));
+    expect(inventoryKinds(arch, '2b')).toEqual(['probe']);
+    expect(inventoryKinds(arch, '3')).toEqual(expect.arrayContaining(['orphan_release', 'schedules_enqueue', 'probe_cleanup']));
     expect(inventoryKinds(arch, '4')).toContain('ingest_blocked_audit');
+    expect([...UNIT_KINDS, 'orphan_release'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
     expect(['probe', 'claim'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
   });
 });
@@ -502,6 +529,17 @@ describe('S7 — sem pipeline no pool do protocolo nem nos Client dedicados', ()
   });
 });
 
+describe('NA — motor novo sem conexão ao worker real (PR 2c-1)', () => {
+  it('código real', () => { expect(checkNA(files)).toEqual([]); });
+  it('negativos', () => {
+    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { runClaim } from './worker/protocol/units/claim.js';`))).toHaveLength(2);
+    expect(checkNA(withFile('src/shared/jobs.ts', `${files['src/shared/jobs.ts']}\nimport { unitLimits } from '../worker/protocol/units/timeouts.js';`))).toHaveLength(2);
+    expect(checkNA(withFile('src/modules/z.ts', "import { readPr2Params } from '../worker/params-env.js';"))).toHaveLength(1);
+    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { runClaim } from './units/claim.js';"))).toEqual([]);
+  });
+});
+
 describe('S8 — fábrica de teste e módulo interno restritos; gancho só no construtor interno', () => {
   it('código real', () => { expect(checkS8(files)).toEqual([]); });
   it('negativos', () => {
@@ -512,5 +550,7 @@ describe('S8 — fábrica de teste e módulo interno restritos; gancho só no co
     const pub = files[PUBLIC_ENVELOPE];
     expect(checkS8(withFile(PUBLIC_ENVELOPE, pub.replace('export interface EnvelopeDeps {', 'export interface EnvelopeDeps {\n  onRfqListenerInstall?: () => void;')))).toHaveLength(1);
     expect(checkS8(withFile(PUBLIC_ENVELOPE, `${pub}\nexport function onRfqListenerInstall() {}`))).toHaveLength(1);
+    // PR 2c-1 (A-3): a fonte de conexão de teste só pelo construtor interno
+    expect(checkS8(withFile(PUBLIC_ENVELOPE, pub.replace('export interface EnvelopeDeps {', 'export interface EnvelopeDeps {\n  connectionSource?: ConnectionSource;')))).toHaveLength(1);
   });
 });

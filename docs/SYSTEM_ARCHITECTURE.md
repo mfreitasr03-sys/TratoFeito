@@ -435,26 +435,26 @@ Nenhum comando do corpo vai na mesma mensagem da abertura. A linha de abertura n
 
 **Timeouts por unidade do protocolo (decisão F-08, v3.6.4; revista na v3.6.5, V364-01 a V364-06 e V364-10, e na v3.6.6, V365-01 a V365-15).** Toda unidade do protocolo S0.2 roda numa transação explícita que começa com `SET LOCAL` dos seus timeouts. **Toda transação explícita do protocolo tem `idle_in_transaction_session_timeout`** (IT, ou a constante da recuperação, ou HBQ no heartbeat): **a partir do `SET LOCAL` desse timeout**, nenhuma janela entre instruções, nem entre a última instrução e o `COMMIT`, fica sem limite no servidor. Antes dele (entre o `BEGIN` e os `SET LOCAL`) vale o padrão do servidor, que pode ser 0; nessa janela ainda não há lock de linha, e a implementação envia `BEGIN` e os `SET LOCAL` em sequência imediata, sem trabalho do cliente entre eles (ou numa única consulta simples) (v3.6.6, V365-06). Isso vale para os timeouts; o isolamento e o modo de escrita já são os da unidade desde o `BEGIN`, que os declara (v3.6.18, V3617-03). **Nenhum timeout é configurado como padrão de sessão** (pool, banco ou role), e a API (inclusive `uploadFeed`) e os handlers do worker fora do protocolo (`jobs.cleanup`, `market.aggregate`, `market.freshness_snapshot`, `market.alerts`, `market.sync_schedules`, `credits.monthly_grant`) mantêm o comportamento atual. Valores: os defaults da tabela de parâmetros (DEPLOYMENT), **ainda não validados por medição de produção**.
 
-| Unidade | `lock_timeout` | `statement_timeout` | `idle_in_transaction_session_timeout` | PR |
-|---|---|---|---|---|
-| TX0 (limpeza prévia da fonte, §3.1) | LT | **ST** | **IT** | 4 |
-| TX1, TX2, TX3 | LT | ST | IT | 4 |
-| TX-F | LT | ST | IT | 4 |
-| Métricas da run (transação própria, §3.3) | LT | **ST** | **IT** | 4 |
-| Revogações: conclusão e falha / liberação graceful | LT | ST | IT | 2 / 3 |
-| Claim | — (`SKIP LOCKED`, nunca espera) | ST | **IT** | 2 |
-| Liberação do claim com `COMMIT` desconhecido (§5; v3.6.6), imediata e adiada (v3.6.8) | LT | ST | IT | 2 |
-| Batimento inicial (antes do handler; §5; v3.6.8) | HBL | HBQ | HBQ | 2 |
-| Devolução antes do início por liberação graceful (§5; v3.6.9) | LT | ST | IT | 2 |
-| Recuperação (R-a, R-b; seção 5.2) | 2 s, constante | 10 s, constante | **10 s, constante** | 2 (no laço de manutenção a partir do PR 3) |
-| Liberação de órfãs e limpeza legada na manutenção (§8) | — (`SKIP LOCKED`, nunca espera) | **ST** | **IT** | 3 (regra (a), que depende do vínculo run→job, no PR 4) |
-| Schedules da manutenção (§9) | **LT** (o `INSERT … ON CONFLICT` pode esperar uma inserção concorrente da mesma chave) | **ST** | **IT** | 3 |
-| Heartbeat (conexão dedicada) | HBL | HBQ | **HBQ** | 2 |
-| Sonda da pausa de reivindicação (`worker_commit_probe`; v3.6.11; linha acrescentada na v3.6.12, V3611-09) | LT | ST | IT | 2 |
-| Limpeza de `worker_commit_probe` (`probe_cleanup`; manutenção; v3.6.19, V3618-03) | LT | ST | IT | 3 |
-| Auditoria `market.ingest_blocked` (`ingest_blocked_audit`; `ingestion.service.ts:201`; v3.6.19, V3618-03) | LT | ST | IT | 4 |
+| Unidade | `lock_timeout` | `statement_timeout` | `idle_in_transaction_session_timeout` | CC (`client_connection_check_interval`) | PR |
+|---|---|---|---|---|---|
+| TX0 (limpeza prévia da fonte, §3.1) | LT | **ST** | **IT** | a definir no PR 4 | 4 |
+| TX1, TX2, TX3 | LT | ST | IT | a definir no PR 4 | 4 |
+| TX-F | LT | ST | IT | a definir no PR 4 | 4 |
+| Métricas da run (transação própria, §3.3) | LT | **ST** | **IT** | a definir no PR 4 | 4 |
+| Revogações: conclusão e falha / liberação graceful | LT | ST | IT | CC | 2 / 3 |
+| Claim | — (`SKIP LOCKED`, nunca espera) | ST | **IT** | CC | 2 |
+| Liberação do claim com `COMMIT` desconhecido (§5; v3.6.6), imediata e adiada (v3.6.8) | LT | ST | IT | CC | 2 |
+| Batimento inicial (antes do handler; §5; v3.6.8) | HBL | HBQ | HBQ | CC | 2 |
+| Devolução antes do início por liberação graceful (§5; v3.6.9) | LT | ST | IT | CC | 2 |
+| Recuperação (R-a, R-b; seção 5.2) | 2 s, constante | 10 s, constante | **10 s, constante** | CC | 2 (no laço de manutenção a partir do PR 3) |
+| Liberação de órfãs e limpeza legada na manutenção (§8) | — (`SKIP LOCKED`, nunca espera) | **ST** | **IT** | a definir no PR 3 | 3 (regra (a), que depende do vínculo run→job, no PR 4) |
+| Schedules da manutenção (§9) | **LT** (o `INSERT … ON CONFLICT` pode esperar uma inserção concorrente da mesma chave) | **ST** | **IT** | a definir no PR 3 | 3 |
+| Heartbeat (conexão dedicada) | HBL | HBQ | **HBQ** | CC | 2 |
+| Sonda da pausa de reivindicação (`worker_commit_probe`; v3.6.11; linha acrescentada na v3.6.12, V3611-09) | LT | ST | IT | CC | 2 |
+| Limpeza de `worker_commit_probe` (`probe_cleanup`; manutenção; v3.6.19, V3618-03) | LT | ST | IT | a definir no PR 3 | 3 |
+| Auditoria `market.ingest_blocked` (`ingest_blocked_audit`; `ingestion.service.ts:201`; v3.6.19, V3618-03) | LT | ST | IT | a definir no PR 4 | 4 |
 
-Em negrito, o que a v3.6.5 acrescentou ou explicitou em relação à v3.6.4; a linha da liberação do claim é da v3.6.6. **CC (`client_connection_check_interval`, V365-13):** a tabela não tem coluna de CC porque as unidades em que ele é aplicado são definidas no PR 2; a escolha é **critério de aceite do PR 2** (ROADMAP): antes do merge, o PR 2 acrescenta a coluna CC a esta tabela, e o TY1 confere o valor nessas unidades. Fora desta tabela não há transação do protocolo: o `uploadFeed` é da API, e o `enqueue` e o `jobs.cleanup` não seguram lock em job `running` (§2). No caminho J, o `enqueue` do retry (`ingestion.service.ts:259`) roda dentro da TX3, condicionado ao CAS da run (§3.5), e o `audit` de `:201` é a unidade `ingest_blocked_audit` (PR 4; v3.6.19). O inventário fechado está em "Envoltório comum de unidade" (v3.6.18).
+Em negrito, o que a v3.6.5 acrescentou ou explicitou em relação à v3.6.4; a linha da liberação do claim é da v3.6.6. **CC (`client_connection_check_interval`, V365-13):** a tabela não tem coluna de CC porque as unidades em que ele é aplicado são definidas no PR 2; a escolha é **critério de aceite do PR 2** (ROADMAP): antes do merge, o PR 2 acrescenta a coluna CC a esta tabela, e o TY1 confere o valor nessas unidades. **Coluna acrescentada no PR 2c-1 (decisão A-1 do responsável):** CC se aplica a todas as unidades do PR 2, inclusive a sonda, por `SET LOCAL client_connection_check_interval = <CC>` enviado sempre (também com CC = 0), na sequência imediata da abertura, depois do `idle_in_transaction_session_timeout` (+1 ida, V366-10). Não se aplica fora das unidades: API, handlers fora do protocolo, consulta de inicialização, varredura, verificação da contenção, colisão, verificação de `synchronous_commit` e a transação do autoteste. As linhas dos PRs 3 e 4 ficam para esses PRs. Fora desta tabela não há transação do protocolo: o `uploadFeed` é da API, e o `enqueue` e o `jobs.cleanup` não seguram lock em job `running` (§2). No caminho J, o `enqueue` do retry (`ingestion.service.ts:259`) roda dentro da TX3, condicionado ao CAS da run (§3.5), e o `audit` de `:201` é a unidade `ingest_blocked_audit` (PR 4; v3.6.19). O inventário fechado está em "Envoltório comum de unidade" (v3.6.18).
 
 **`COMMIT`: limite, classificação da resposta e contenção do processo órfão (v3.6.10, V369-01 e V369-02; corrigido na v3.6.11, V3610-01, V3610-02, V3610-06 e V3610-07, e na v3.6.12, V3611-01 a V3611-04 e V3611-07 a V3611-10; decisões aprovadas: cancelar o processo órfão por conexão separada, na v3.6.11, e `query_timeout` finito no heartbeat regular desde o PR 2, com contenção de todo `COMMIT` pendente, na v3.6.12):**
 - **ST não limita o `COMMIT` (correção da v3.6.11, V3610-01):** a v3.6.10 afirmava que o `statement_timeout` continuava valendo no `COMMIT`. **Está errado:** o servidor desliga o `statement_timeout` antes de processar o `COMMIT` (`finish_xact_command()` chama `disable_statement_timeout()` antes de `CommitTransactionCommand()`, segundo o código do PostgreSQL consultado pela auditoria; dedução, não verificada por execução). Um `COMMIT` em espera de replicação síncrona, portanto, não termina por ST nem pela desconexão do cliente; termina com a confirmação da réplica, com um **cancelamento** (o servidor responde **sucesso com aviso**, e a transação fica confirmada só localmente), com o **término** da sessão ou com a mudança de `synchronous_standby_names`. A reversão do `SET LOCAL statement_timeout=0` (v3.6.10) continua valendo, porque ST limita as demais instruções; quem limita o `COMMIT` é a **contenção do processo órfão** (abaixo), sob hipótese.
