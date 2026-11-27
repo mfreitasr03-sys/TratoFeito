@@ -22,15 +22,22 @@ export async function one<T = any>(text: string, params: unknown[] = [], db: Que
 
 export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  // S0.2 TW1 (AF12): um ROLLBACK que falha descarta a conexão (nunca volta ao pool com estado desconhecido) e o erro
+  // original é preservado (o do ROLLBACK não o mascara).
+  let discard = false;
   try {
     await client.query('BEGIN');
     const out = await fn(client);
     await client.query('COMMIT');
     return out;
   } catch (e) {
-    await client.query('ROLLBACK');
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      discard = true;
+    }
     throw e;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }

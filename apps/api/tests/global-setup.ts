@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import pg from 'pg';
 import type { GlobalSetupContext } from 'vitest/node';
+import { resolveTestDatabases } from './support/test-databases.js';
 import { acquireClusterLock, cleanupSteps, deactivateOwnedAt, errorAfterSetupFailure, provisionS02, releaseClusterLock, runCleanup } from './support/s02-provision.js';
 
 declare module 'vitest' {
@@ -14,7 +15,9 @@ declare module 'vitest' {
 /** Recria o schema do banco de teste, aplica as migrations e provisiona as roles e o registro da S0.2 antes da suíte. */
 export default async function setup({ provide }: GlobalSetupContext) {
   dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
-  const url = process.env.TEST_DATABASE_URL ?? 'postgres://tratofeito:tratofeito_dev@localhost:5432/tratofeito_test';
+  // S0.2 (NV14): guard por nome exato. A suíte principal (K15) só roda no banco configurado (TF_TEST_K15_DATABASE,
+  // default tratofeito_test), nunca no do K14; a validação lança antes da trava e de qualquer DROP SCHEMA.
+  const url = resolveTestDatabases(process.env).k15Url;
   if (!/test/.test(new URL(url).pathname)) throw new Error('TEST_DATABASE_URL deve apontar para um banco de teste');
   // S0.2 (PR2A-05): trava por cluster antes de qualquer alteração; mantida até o teardown.
   const lock = await acquireClusterLock(url);

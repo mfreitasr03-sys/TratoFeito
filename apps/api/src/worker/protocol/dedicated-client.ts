@@ -126,3 +126,82 @@ interface CancelConnection {
   connect(port: number, host: string): void;
   cancel(pid: number, key: number): void;
 }
+
+/**
+ * Conexão dedicada do heartbeat (SYSTEM_ARCHITECTURE §3.4 e §5): uma por processo, fora do `max` do pool do
+ * protocolo, um batimento por vez (canal `heartbeat`). Aberta sob demanda com prazo de criação HBQ e a consulta de
+ * inicialização (identidade); reaproveitada depois de um batimento confirmado ou de um `ROLLBACK` bem-sucedido;
+ * recriada depois de destruída (erro, resultado desconhecido, contenção). Depois de `close()` (timer parado), nenhuma
+ * conexão nova é aberta (TY3 (d)).
+ *
+ * É a única fonte de conexão alternativa ao pool que o envoltório de produção aceita (`UnitSpec.connection`).
+ */
+export class HeartbeatConnection {
+  private current: pg.Client | undefined;
+  private lentOut = false;
+  private closed = false;
+  /** Quantas conexões já foram abertas (diagnóstico e testes). */
+  opened = 0;
+
+  constructor(
+    private readonly config: ProtocolConnectionConfig,
+    private readonly connectTimeoutMs: number,
+    private readonly initTimeoutMs: number,
+    private readonly diag: InitDiagnostics,
+    private readonly events: ProtocolEvents,
+  ) {}
+
+  get isClosed(): boolean { return this.closed; }
+
+  async lend(): Promise<{ client: pg.ClientBase; giveBack(destroy: boolean): void }> {
+    if (this.closed) throw new Error('conexão dedicada do heartbeat encerrada');
+    if (this.lentOut) throw new Error('conexão dedicada do heartbeat já emprestada (um batimento por vez)');
+    this.lentOut = true;
+    try {
+      if (!this.current) {
+        const c = new pg.Client({ ...this.config, connectionTimeoutMillis: this.connectTimeoutMs });
+        // ouvinte permanente: um 'error' depois da destruição não derruba o processo
+        c.on('error', () => { if (this.current === c) this.current = undefined; });
+        c.on('end', () => { if (this.current === c) this.current = undefined; });
+        this.opened++;
+        try {
+          await c.connect();
+          await runInitQuery(c, this.config.application_name, this.initTimeoutMs, this.diag, this.events);
+        } catch (e) {
+          destroyClient(c);
+          throw e;
+        }
+        if (this.closed) { destroyClient(c); throw new Error('conexão dedicada do heartbeat encerrada'); }
+        this.current = c;
+      }
+      const c = this.current;
+      let returned = false;
+      return {
+        client: c,
+        giveBack: (destroy: boolean) => {
+          if (returned) return;
+          returned = true;
+          this.lentOut = false;
+          if (destroy || this.closed) {
+            destroyClient(c);
+            if (this.current === c) this.current = undefined;
+          }
+        },
+      };
+    } catch (e) {
+      this.lentOut = false;
+      throw e;
+    }
+  }
+
+  /** Para de abrir conexões e destrói a atual (sem `end()` cortês). */
+  close(): void {
+    this.closed = true;
+    if (this.current && !this.lentOut) { destroyClient(this.current); this.current = undefined; }
+  }
+}
+
+function destroyClient(c: pg.Client): void {
+  const stream = (c as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream;
+  try { stream?.destroy(); } catch { /* já destruído */ }
+}

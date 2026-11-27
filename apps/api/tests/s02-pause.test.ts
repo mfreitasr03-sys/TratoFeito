@@ -297,7 +297,7 @@ describe('Controlador — eventos da pausa e R1 da sonda', () => {
     expect(r.pauseLog().filter((e) => e.event === 'worker.claim_pause_ongoing')).toHaveLength(1);
   });
 
-  it('a sonda: 8 idas, modo A, sem CC; R1 sem violação', async () => {
+  it('a sonda: 9 idas, modo A, com CC (coluna CC do PR 2c-1, A-1; no PR 2b eram 8, sem CC, L9); R1 sem violação', async () => {
     const r = await rig();
     const rec = installPgRecorder();
     try {
@@ -305,9 +305,10 @@ describe('Controlador — eventos da pausa e R1 da sonda', () => {
       const mine = rec.queries.filter((q) => (q.client.applicationName ?? '') === r.h.app && !q.text.startsWith('SELECT pg_backend_pid()'));
       expect(mine.map((q) => q.text.split(' ').slice(0, 3).join(' '))).toEqual([
         'BEGIN ISOLATION LEVEL', "SET LOCAL client_min_messages", 'SET LOCAL synchronous_commit', 'SET LOCAL lock_timeout',
-        'SET LOCAL statement_timeout', 'SET LOCAL idle_in_transaction_session_timeout', 'INSERT INTO worker_commit_probe', 'COMMIT',
+        'SET LOCAL statement_timeout', 'SET LOCAL idle_in_transaction_session_timeout', 'SET LOCAL client_connection_check_interval',
+        'INSERT INTO worker_commit_probe', 'COMMIT',
       ]);
-      expect(mine.some((q) => /client_connection_check_interval/.test(q.text))).toBe(false);
+      expect(mine.filter((q) => q.text === `SET LOCAL client_connection_check_interval = ${r.h.params.connectionCheckMs}`)).toHaveLength(1);
       expect(protocolR1(rec)).toEqual([]);
       expect(rec.unresolved()).toEqual([]);
     } finally { rec.uninstall(); }

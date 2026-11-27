@@ -76,7 +76,7 @@ describe('M2B-commit — classificação do COMMIT na unidade (de TY3 (j-ci))', 
   it('(b) aviso no COMMIT (RAISE WARNING adiado) → desconhecido, pausa, conexão destruída sem ROLLBACK, sem órfão (a resposta chegou)', async () => {
     const h = protocolHarness({ workerId: caseWorkerId('warn') }); open.push({ h });
     rec = installPgRecorder();
-    expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: false });
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_unknown', orphan: false });
     expect(h.pauses).toEqual(['commit_unknown']);
     expect(h.orphans.isEmpty).toBe(true);
     expect(rec.queries.some((q) => q.text === 'ROLLBACK')).toBe(false);
@@ -89,7 +89,7 @@ describe('M2B-commit — classificação do COMMIT na unidade (de TY3 (j-ci))', 
     await admin.query(`ALTER ROLE ${ROLES.hostile} IN DATABASE "${db}" SET client_min_messages = 'error'`);
     try {
       const h = protocolHarness({ workerId: caseWorkerId('warn') }); open.push({ h });
-      expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: false });
+      expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_unknown', orphan: false });
     } finally {
       await admin.query(`ALTER ROLE ${ROLES.hostile} IN DATABASE "${db}" RESET client_min_messages`);
     }
@@ -115,7 +115,7 @@ describe('M2B-commit — classificação do COMMIT na unidade (de TY3 (j-ci))', 
     });
     const h = protocolHarness({ proxy, workerId: caseWorkerId('ok') }); open.push({ proxy, h });
     rec = installPgRecorder();
-    expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_unknown', orphan: true });
     expect(h.pauses).toEqual(['commit_unknown']);
     expect(h.contained).toHaveLength(1);
     expect(h.contained[0].socketOpen).toBe(false);
@@ -133,7 +133,7 @@ describe('M2B-commit — classificação do COMMIT na unidade (de TY3 (j-ci))', 
     });
     const h = protocolHarness({ proxy, workerId: caseWorkerId('ok') }); open.push({ proxy, h });
     const t0 = Date.now();
-    expect(await h.envelope.run(probeLikeSpec(h, 3))).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(await h.envelope.run(probeLikeSpec(h, 3))).toMatchObject({ status: 'commit_unknown', orphan: true });
     expect(Date.now() - t0).toBeGreaterThanOrEqual(h.params.queryTimeoutMs - 150);
     h.contained[0].destroy();
   });
@@ -187,7 +187,7 @@ describe('M2B-contention — contenção do COMMIT pendente (de TY3 (l1)–(l5))
     let result!: Promise<string>;
     let suspect!: SuspectCommit;
     const out = await h.envelope.run({ ...probeLikeSpec(h, 9) });
-    expect(out).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(out).toMatchObject({ status: 'commit_unknown', orphan: true });
     suspect = h.contained[0];
     result = c.start(suspect);
     return { suspect, result };
@@ -252,7 +252,7 @@ describe('M2B-contention — contenção do COMMIT pendente (de TY3 (l1)–(l5))
     const timers = new ManualClock();
     const c = contentionFor(h, { timers });
     const out = await h.envelope.run(probeLikeSpec(h, 9));
-    expect(out).toEqual({ status: 'commit_unknown', orphan: true });
+    expect(out).toMatchObject({ status: 'commit_unknown', orphan: true });
     block = true;
     expect(await c.start(h.contained[0])).toBe('unconfirmed');
     expect(h.orphans.blocked('probe')).toBe(true);

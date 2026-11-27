@@ -22,11 +22,13 @@ describe('S0.2 PR 2b — parâmetros derivados', () => {
   });
 });
 
-describe('S0.2 PR 2b — lista fechada de unitKind', () => {
-  it('só probe no PR 2b; tipo desconhecido recusado', () => {
-    expect([...UNIT_KINDS]).toEqual(['probe']);
+describe('S0.2 PR 2c-1 — lista fechada de unitKind', () => {
+  it('probe (2b) e os nove tipos do 2c; tipo de PR seguinte recusado', () => {
+    expect([...UNIT_KINDS]).toEqual(['probe', 'claim', 'claim_release', 'prestart_return_graceful', 'heartbeat_initial', 'heartbeat',
+      'revoke_complete', 'revoke_fail', 'revoke_graceful', 'recovery']);
     expect(isUnitKind('probe')).toBe(true);
-    expect(isUnitKind('claim')).toBe(false);
+    expect(isUnitKind('claim')).toBe(true);
+    expect(isUnitKind('orphan_release')).toBe(false); // PR 3
     expect(isUnitKind(1)).toBe(false);
   });
 });

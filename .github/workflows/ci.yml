@@ -4,10 +4,17 @@ on:
   pull_request:
 jobs:
   verify:
+    # S0.2 PR 2 (critério 1 do RM): a mesma verificação em PostgreSQL 14 e 16, cada linha da matriz com o seu próprio
+    # serviço (cluster) PostgreSQL; checks "verify (14)" e "verify (16)".
+    name: verify (${{ matrix.pg }})
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['14', '16']
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.pg }}
         env: { POSTGRES_USER: tratofeito, POSTGRES_PASSWORD: ci_only_password, POSTGRES_DB: tratofeito_test }
         ports: ['5432:5432']
         options: >-
@@ -24,6 +31,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # S0.2 K14 (TEST_STRATEGY): TJ* e TY3 (e) sem o índice da 015, banco tratofeito_s02_k14_test, processo próprio,
+      # depois da suíte principal (os passos de um job são sequenciais; a trava por cluster também impede sobreposição).
+      - run: npm run test:k14 -w apps/api
       # S0.2 R5: 100% de cobertura de funções nos módulos do protocolo (src/worker/protocol).
       - run: npm run test:s02-coverage -w apps/api
       # S0.2 TY3 (m19)(ii): ALTER SYSTEM + reload exige superusuário e cluster exclusivo; roda sozinho neste passo.

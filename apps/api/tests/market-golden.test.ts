@@ -39,7 +39,7 @@ beforeAll(async () => {
   // retrato de 7 dias atrás para a variação de preço
   await pool.query(
     `INSERT INTO market_aggregates (snapshot_date, category, brand_key, model_key, region, n, excluded_outliers, median_cents, p25_cents, p75_cents, min_cents, max_cents, source_ids)
-     VALUES (current_date - 7, 'car', $1, $2, 'BR', 20, 0, 7_400_000, 7_000_000, 7_900_000, 6_000_000, 9_000_000, $3::uuid[])`, [BRAND, MODEL, [src.id]]);
+     VALUES (current_date - 7, 'car', $1, $2, 'BR', 20, 0, 7400000, 7000000, 7900000, 6000000, 9000000, $3::uuid[])`, [BRAND, MODEL, [src.id]]);
   // estoque da loja: abaixo, dentro e acima da faixa
   for (const priceCents of [5_500_000, 8_000_000, 11_500_000]) await publishVehicle(owner, storeId, { brand: BRAND, model: MODEL, modelYear: 2022, manufactureYear: 2021, priceCents });
 });
