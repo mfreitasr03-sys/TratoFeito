@@ -17,7 +17,7 @@ import { PROBE_SQL } from '../src/worker/protocol/probe.js';
 import type { DerivedParams } from '../src/worker/protocol/params.js';
 import { BootFailure, bootWorker, type BootDeps, type BootSeams, type WorkerProcess } from '../src/worker/protocol/runtime/boot.js';
 import type { HandlerLookup } from '../src/worker/protocol/runtime/job-cycle.js';
-import { HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL } from '../src/worker/protocol/units/sql.js';
+import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL } from '../src/worker/protocol/units/sql.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './support/pg-proxy.js';
 import { captureEvents, protocolUrl, smallParams } from './support/protocol-env.js';
 import { adminClient } from './support/s02-db.js';
@@ -348,4 +348,76 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
     expect(ev[0].fields.orphans).toEqual([expect.objectContaining({ channel: 'probe' })]);
     expect(b.cap.named('worker.shutdown_ceiling')[0].fields).toMatchObject({ ceiling_ms: 150, orphans: 1 });
   }, 60_000);
+});
+
+/**
+ * Segura a resposta do `COMMIT` do próximo claim (o servidor confirma; o cliente estoura QT e o resultado fica
+ * desconhecido) e, enquanto `failRelease`, injeta `55P03` na resposta do `SELECT … FOR UPDATE` da liberação do claim.
+ * CancelRequest e verificação da contenção passam: o órfão do claim é confirmado.
+ */
+function claimUnknown() {
+  const st = { armed: false, failRelease: false, marked: new Set<number>(), held: new Set<number>(), releases: 0 };
+  const rules: ProxyRules = {
+    onClientMessage: (conn, _m, text) => {
+      if (st.armed && text === CLAIM_SQL) { st.marked.add(conn.id); st.armed = false; }
+      if (text === 'COMMIT' && st.marked.delete(conn.id)) st.held.add(conn.id);
+      if (text === CLAIM_RELEASE_SELECT_SQL) st.releases++;
+      return 'pass';
+    },
+    onServerMessage: (conn, m, ctx) => {
+      if (st.held.has(conn.id) && ctx.pendingQuery === 'COMMIT') return [];
+      if (!st.failRelease || ctx.pendingQuery !== CLAIM_RELEASE_SELECT_SQL) return [m.bytes];
+      if (m.type === 'C') return [build.errorResponse('55P03')];
+      if (m.type === 'D') return [];
+      if (m.type === 'Z') return [build.readyForQuery('E')];
+      return [m.bytes];
+    },
+  };
+  return { rules, st };
+}
+
+describe('Encerramento: claim com COMMIT desconhecido e liberação adiada pendente (F5)', () => {
+  it('COMMIT do claim desconhecido durante o encerramento → liberação com uma execução e sem liberação adiada; o job fica para a recuperação; saída 0', async () => {
+    const cu = claimUnknown();
+    const px = await proxy(cu.rules);
+    const ran: string[] = [];
+    const b = boot({ proxy: px, params: P({ leaseSeconds: 15 }), handlers: (t) => (t === 's02.f5' ? async (_p, ctx) => { ran.push(ctx.jobId); } : undefined) });
+    const w = await b.run();
+    await openAndResume(w);
+    cu.st.armed = true;
+    cu.st.failRelease = true;
+    const id = await insertJob(admin, { type: 's02.f5' });
+    await expect.poll(() => cu.st.held.size, { timeout: 10_000, interval: 20 }).toBe(1); // COMMIT do claim enviado e segurado
+    const done = w.shutdown(0, 'SIGTERM'); // o pedido chega com o claim ainda esperando a resposta
+    expect(await done).toBe(0);
+    expect(cu.st.releases).toBe(1); // uma execução (fora do encerramento: 3, e depois a adiada)
+    expect(w.runtime.loopDeps.deferred.occupied).toBe(false);
+    expect(ran).toEqual([]);
+    expect(await jobRow(admin, id)).toMatchObject({ status: 'running', prestart_returns: 0 }); // fica para a recuperação (NS)
+    expect(b.cap.named('worker.containment_confirmed')).toHaveLength(1);
+  }, 40_000);
+
+  it('liberação adiada pendente no encerramento → executada uma vez agora, antes do instante agendado; job devolvido; saída 0', async () => {
+    const cu = claimUnknown();
+    const px = await proxy(cu.rules);
+    const ran: string[] = [];
+    const params = P({ leaseSeconds: 30, idleInTxTimeoutMs: 20_000 }); // t0 + IT + ST + LT (21,5 s) < t0 + TTL: agendada bem depois do encerramento
+    const b = boot({ proxy: px, params, handlers: (t) => (t === 's02.f5' ? async (_p, ctx) => { ran.push(ctx.jobId); } : undefined) });
+    const w = await b.run();
+    await openAndResume(w);
+    cu.st.armed = true;
+    cu.st.failRelease = true;
+    const id = await insertJob(admin, { type: 's02.f5' });
+    await expect.poll(() => w.runtime.loopDeps.deferred.occupied, { timeout: 15_000, interval: 20 }).toBe(true); // imediata esgotada (3)
+    expect(cu.st.releases).toBe(3);
+    const scheduledAt = Date.now();
+    cu.st.failRelease = false;
+    expect(await w.shutdown(0, 'SIGTERM')).toBe(0);
+    const tookMs = Date.now() - scheduledAt;
+    expect(cu.st.releases).toBe(4); // a adiada, uma execução, agora
+    expect(tookMs).toBeLessThan(10_000); // bem antes do instante agendado (t0 + 21,5 s): executada pelo encerramento, não pelo timer
+    expect(w.runtime.loopDeps.deferred.occupied).toBe(false);
+    expect(ran).toEqual([]);
+    expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', prestart_returns: 1, lease_token: null });
+  }, 40_000);
 });

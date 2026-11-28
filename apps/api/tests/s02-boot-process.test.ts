@@ -107,14 +107,19 @@ describe('TY3 (f) — erro em conexão ociosa dos pools do worker', () => {
   it('pg_terminate_backend das conexões ociosas → pool.on(error) registra, o processo continua e o job seguinte executa', async () => {
     const w = start();
     await w.waitFor((l) => l.event === 'worker.boot', 30_000);
-    // conexões ociosas dos dois pools (o pg-pool fecha as ociosas depois de 10 s): término por uma sessão de teste,
-    // quando houver ao menos uma ociosa de cada (a manutenção inicial usa o db/pool.ts logo depois do boot)
-    const idle = (c: pg.Client) => c.query(`SELECT application_name AS a FROM pg_stat_activity WHERE datname = $1 AND state = 'idle'
-      AND pid <> pg_backend_pid() AND application_name <> 'tf_test_f4_check'`, [DB]);
-    await expect.poll(async () => { const r = (await withDb(DB, idle)).rows as { a: string }[]; return r.some((x) => x.a.startsWith('tfp1:')) && r.some((x) => !x.a.startsWith('tfp1:')); },
-      { timeout: 8000, interval: 100 }).toBe(true);
-    const killed = await withDb(DB, async (c) => (await c.query(`SELECT pg_terminate_backend(pid) AS t, application_name AS a FROM pg_stat_activity
-      WHERE datname = $1 AND state = 'idle' AND pid <> pg_backend_pid() AND application_name <> 'tf_test_f4_check'`, [DB])).rows as { t: boolean; a: string }[]);
+    // conexões ociosas dos dois pools (o pg-pool fecha as ociosas depois de 10 s): término por uma sessão de teste.
+    // Só sessões ociosas no servidor há ≥ 300 ms: uma conexão ociosa no servidor mas ainda em uso pelo processo (entre
+    // duas consultas da manutenção, por exemplo) devolve o erro à consulta em curso, não ao `pool.on('error')`. Repete
+    // até os dois pools registrarem o evento (corrida observada uma vez com a suíte completa em paralelo).
+    const kill = () => withDb(DB, async (c) => (await c.query(`SELECT pg_terminate_backend(pid) AS t, application_name AS a FROM pg_stat_activity
+      WHERE datname = $1 AND state = 'idle' AND state_change < now() - interval '300 milliseconds' AND pid <> pg_backend_pid()
+      AND application_name <> 'tf_test_f4_check'`, [DB])).rows as { t: boolean; a: string }[]);
+    const killed: { t: boolean; a: string }[] = [];
+    const seen = (e: string) => events(w, e).length > 0;
+    for (let i = 0; i < 40 && !(seen('worker.protocol_pool_error') && seen('worker.app_pool_error')); i++) {
+      killed.push(...(await kill()));
+      await new Promise((r) => setTimeout(r, 200));
+    }
     expect(killed.some((k) => k.a.startsWith('tfp1:'))).toBe(true);
     expect(killed.some((k) => !k.a.startsWith('tfp1:'))).toBe(true);
     const proto = await w.waitFor((l) => l.event === 'worker.protocol_pool_error', 10_000);

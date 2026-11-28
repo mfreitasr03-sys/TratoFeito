@@ -44,10 +44,16 @@ export interface WorkerChild {
 
 export function events(w: WorkerChild, name: string): LogLine[] { return w.lines.filter((l) => l.event === name); }
 
-export function spawnWorker(env: Record<string, string | undefined>): WorkerChild {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/worker.ts'], {
+/**
+ * `script`: `src/worker.ts` (produção, log pelo pino com `NODE_ENV=development`) ou o ponto de entrada de teste
+ * `tests/support/worker-child-entry.ts` (mesmo `startWorkerProcess`, com o predicado `PgSleep` na varredura e eventos
+ * em JSON na saída padrão; exige `NODE_ENV=test`).
+ */
+export function spawnWorker(env: Record<string, string | undefined>, script = 'src/worker.ts'): WorkerChild {
+  const nodeEnv = script === 'src/worker.ts' ? 'development' : 'test';
+  const child = spawn(process.execPath, ['--import', 'tsx', script], {
     cwd: apiDir,
-    env: { ...process.env, NODE_ENV: 'development', LOG_LEVEL: 'info', ...CHILD_PARAMS, ...env },
+    env: { ...process.env, NODE_ENV: nodeEnv, LOG_LEVEL: 'info', ...CHILD_PARAMS, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });
@@ -102,7 +108,7 @@ export async function createWorkerDb(admin: pg.Client, db: string): Promise<void
   const c = new pg.Client({ connectionString: dbUrl(db) });
   await c.connect();
   try {
-    await c.query('CREATE TABLE f4_write_log (seq bigserial PRIMARY KEY, table_name text NOT NULL, operation text NOT NULL, app text NOT NULL)');
+    await c.query('CREATE TABLE f4_write_log (seq bigserial PRIMARY KEY, table_name text NOT NULL, operation text NOT NULL, app text NOT NULL, at timestamptz NOT NULL DEFAULT clock_timestamp())');
     await c.query(`CREATE FUNCTION f4_log() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       INSERT INTO f4_write_log (table_name, operation, app) VALUES (TG_TABLE_NAME, TG_OP, current_setting('application_name')); RETURN NULL; END $$`);
     for (const t of ['jobs', 'job_schedules', 'worker_commit_probe', 'job_prestart_evidence']) {
@@ -118,3 +124,5 @@ export async function withDb<T>(db: string, fn: (c: pg.Client) => Promise<T>): P
 }
 
 export const writes = (db: string) => withDb(db, async (c) => (await c.query('SELECT table_name, operation, app FROM f4_write_log ORDER BY seq')).rows as { table_name: string; operation: string; app: string }[]);
+/** Escritas com o instante (ms desde a época) do registro. */
+export const timedWrites = (db: string) => withDb(db, async (c) => (await c.query('SELECT table_name, operation, app, (extract(epoch FROM at) * 1000)::float8 AS at FROM f4_write_log ORDER BY seq')).rows as { table_name: string; operation: string; app: string; at: number }[]);
