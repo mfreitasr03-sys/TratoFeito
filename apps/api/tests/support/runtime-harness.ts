@@ -55,3 +55,54 @@ export function runtimeHarness(o: RuntimeHarnessOptions = {}) {
   return { ...u, deps, loop, runOneCycle, recoverNow };
 }
 export type RuntimeHarness = ReturnType<typeof runtimeHarness>;
+
+// ------------------------------------------------------------------------------------------- runtime composto (F3)
+import { systemClock } from '../../src/shared/clock.js';
+import { appNameOf, generateWorkerId } from '../../src/worker/protocol/app-id.js';
+import { InitDiagnostics, runInitQuery } from '../../src/worker/protocol/init-query.js';
+import type { DerivedParams } from '../../src/worker/protocol/params.js';
+import { buildProtocolConnectionConfig, createProtocolPool } from '../../src/worker/protocol/protocol-pool.js';
+import { ProtocolRuntime } from '../../src/worker/protocol/runtime/compose.js';
+import type { PgProxy } from './pg-proxy.js';
+import { captureEvents, protocolUrl, smallParams, type ProtocolTestRole } from './protocol-env.js';
+import { createTestEnvelope } from './protocol-test-factory.js';
+import { ROLES } from './s02-provision.js';
+
+export interface ComposedOptions {
+  params?: DerivedParams;
+  proxy?: PgProxy;
+  role?: ProtocolTestRole;
+  handlers?: HandlerLookup;
+  autotestPassed?: () => boolean;
+  maintenance?: () => Promise<unknown>;
+  pollMs?: number;
+  maintenanceEveryMs?: number;
+  workerId?: string;
+}
+
+/**
+ * Runtime composto (`ProtocolRuntime`) com o pool do protocolo da role de teste, relógio real, controlador, sonda,
+ * portão e varredura de produção; só o envoltório é o de teste (lista de teste dos grupos 1 e 2, S8).
+ */
+export function composedRuntime(o: ComposedOptions = {}) {
+  const params = o.params ?? smallParams();
+  const cap = captureEvents();
+  const workerId = o.workerId ?? generateWorkerId();
+  const app = appNameOf(workerId);
+  const diag = new InitDiagnostics(systemClock.time, cap.events);
+  const config = buildProtocolConnectionConfig(protocolUrl(o.role ?? ROLES.hostile, o.proxy), app, {}, cap.events);
+  const pool = createProtocolPool(config, params, {
+    onConnect: async (c) => { await runInitQuery(c, app, params.lockTimeoutMs, diag, cap.events); },
+    events: cap.events,
+  });
+  const rt = new ProtocolRuntime({
+    pool, config, params, workerId, diag, events: cap.events, clock: systemClock,
+    autotestPassed: o.autotestPassed ?? (() => true),
+    handlers: o.handlers ?? handlerFor,
+    maintenance: o.maintenance, pollMs: o.pollMs ?? 100, maintenanceEveryMs: o.maintenanceEveryMs,
+    envelopeFactory: (d) => createTestEnvelope(d),
+  });
+  const close = async () => { await rt.stop(); await pool.end().catch(() => {}); };
+  return { rt, cap, params, workerId, app, pool, config, close };
+}
+export type Composed = ReturnType<typeof composedRuntime>;
