@@ -4,10 +4,11 @@ import { DEFAULT_PROTOCOL_PARAMS, type ProtocolParams } from './protocol/params.
  * Parâmetros do worker S0.2 pelo ambiente e regras do PR 2 (DEPLOYMENT, "Parâmetros"; TP1–TP3).
  *
  * Fora do protocolo (`src/worker/protocol` não lê ambiente; L10): este módulo lê as variáveis, aplica as regras
- * individuais e cruzadas **vigentes no PR 2** e devolve o conjunto exato de violações. Regras de PRs seguintes não
- * são lidas nem aplicadas aqui: R-MI, R-MJ, R-SG e R-HP (PR 3), R-BT, C2 e R-SLOW (PR 4/6). A matriz V1–V13 da
- * DEPLOYMENT, coluna "Esperado no PR 2", é o TP2. No boot (PR 2c-2), qualquer violação → saída com código 1 sem
- * reivindicar job (TP3). `<sc>` não vem do ambiente: é o `synchronous_commit` validado no servidor no boot (L15).
+ * individuais e cruzadas e devolve o conjunto exato de violações. `readPr2Params`/`checkPr2Rules`: só as regras do
+ * PR 2 (coluna "Esperado no PR 2" da matriz V1–V13, TP2). `readWorkerParams` (PR 3, a que o boot usa): as do PR 2
+ * mais R-MI, R-MJ, R-SG e R-HP (coluna "No PR 3", TP2-PR3). Regras de PRs seguintes não são lidas nem aplicadas:
+ * R-BT, C2 (PR 4) e R-SLOW (PR 6). No boot, qualquer violação → saída com código 1 sem reivindicar job (TP3).
+ * `<sc>` não vem do ambiente: é o `synchronous_commit` validado no servidor no boot (L15).
  */
 export type Pr2Rule = 'R-TTL' | 'R-HB' | 'R-HBT' | 'R-SF' | 'R-G' | 'R-LT' | 'R-IT' | 'R-CC' | 'C1' | 'C3';
 
@@ -75,4 +76,88 @@ export function checkPr2Rules(p: Record<NumericKey, number>): Pr2ParamsResult {
   if (!(SF + ST / 1000 <= TTL + G)) v.push({ rule: 'C3', detail: `SF + ST/1000 ≤ TTL + G (${SF + ST / 1000} ≤ ${TTL + G})` });
   if (v.length) return { ok: false, violations: v };
   return { ok: true, params: Object.freeze({ ...p }) };
+}
+
+// ------------------------------------------------------------------------------------------------ PR 3
+export type Pr3Rule = Pr2Rule | 'R-MI' | 'R-MJ' | 'R-SG' | 'R-HP';
+export interface Pr3Violation { readonly rule: Pr3Rule; readonly detail: string }
+
+export const PR3_ENV = Object.freeze({
+  maintenanceIntervalSeconds: 'JOB_MAINTENANCE_INTERVAL_SECONDS',
+  maintenanceJitterSeconds: 'JOB_MAINTENANCE_JITTER_SECONDS',
+  shutdownGraceSeconds: 'SHUTDOWN_GRACE_SECONDS',
+  healthPort: 'WORKER_HEALTH_PORT',
+} as const);
+
+/** Parâmetros do processo do worker que entram no PR 3 (fora de `ProtocolParams`). */
+export interface Pr3ProcessParams {
+  /** MI (s): intervalo do laço de manutenção. */
+  readonly maintenanceIntervalSeconds: number;
+  /** MJ (s): jitter do laço de manutenção, sorteado em [−MJ, +MJ]. */
+  readonly maintenanceJitterSeconds: number;
+  /** SG (s): espera do handler no SIGTERM. */
+  readonly shutdownGraceSeconds: number;
+  /** Porta do health HTTP; `null` = desligado (padrão). */
+  readonly healthPort: number | null;
+}
+
+export const DEFAULT_PR3_PROCESS_PARAMS: Pr3ProcessParams = Object.freeze({
+  maintenanceIntervalSeconds: 30, maintenanceJitterSeconds: 5, shutdownGraceSeconds: 40, healthPort: null,
+});
+
+export type WorkerParamsResult =
+  | { readonly ok: true; readonly params: Omit<ProtocolParams, 'syncCommit'>; readonly process: Pr3ProcessParams }
+  | { readonly ok: false; readonly violations: readonly Pr3Violation[] };
+
+const PR3_OWN_RULE = { maintenanceIntervalSeconds: 'R-MI', maintenanceJitterSeconds: 'R-MJ', shutdownGraceSeconds: 'R-SG', healthPort: 'R-HP' } as const;
+
+/**
+ * Regras vigentes no PR 3 (DEPLOYMENT, "Parâmetros"; TP1, TP2-PR3): todas as do PR 2 e, além delas, R-MI
+ * (5 ≤ MI ≤ TTL/2), R-MJ (0 ≤ MJ ≤ MI/2), R-SG (SG ≥ ST/1000 + 5) e R-HP (vazio ou inteiro 1–65535). Devolve o
+ * conjunto exato de violações; uma variável que nem é inteira viola só a regra dela, e as regras cruzadas que
+ * dependem dela não são avaliadas (como no PR 2).
+ */
+export function readWorkerParams(env: Readonly<Record<string, string | undefined>>): WorkerParamsResult {
+  const v: Pr3Violation[] = [];
+  const pr2 = readPr2Params(env);
+  const p3 = { ...DEFAULT_PR3_PROCESS_PARAMS } as { -readonly [K in keyof Pr3ProcessParams]: Pr3ProcessParams[K] };
+  const bad = new Set<keyof Pr3ProcessParams>();
+  for (const k of Object.keys(PR3_ENV) as (keyof Pr3ProcessParams)[]) {
+    const raw = env[PR3_ENV[k]];
+    if (raw === undefined || raw.trim() === '') continue;
+    const t = raw.trim();
+    const n = Number(t);
+    if (!/^-?\d+$/.test(t) || !Number.isSafeInteger(n)) {
+      v.push({ rule: PR3_OWN_RULE[k], detail: `${PR3_ENV[k]}=${JSON.stringify(raw)} não é inteiro` });
+      bad.add(k);
+      continue;
+    }
+    (p3 as Record<string, number | null>)[k] = n;
+  }
+  // regras do PR 3 que dependem de TTL e ST: com valores do PR 2 inválidos, usa os lidos (ou o default) mesmo assim
+  const base = pr2.ok ? pr2.params : null;
+  const num = (k: keyof typeof PR2_ENV) => {
+    const raw = env[PR2_ENV[k]];
+    if (base) return base[k];
+    if (raw === undefined || raw.trim() === '') return DEFAULT_PROTOCOL_PARAMS[k];
+    return /^-?\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  };
+  const TTL = num('leaseSeconds');
+  const ST = num('statementTimeoutMs');
+  const { maintenanceIntervalSeconds: MI, maintenanceJitterSeconds: MJ, shutdownGraceSeconds: SG, healthPort: HP } = p3;
+  if (!bad.has('maintenanceIntervalSeconds') && !Number.isNaN(TTL) && !(MI >= 5 && MI <= TTL / 2)) {
+    v.push({ rule: 'R-MI', detail: `5 ≤ MI ≤ TTL/2 (MI=${MI}, TTL/2=${TTL / 2})` });
+  }
+  if (!bad.has('maintenanceJitterSeconds') && !bad.has('maintenanceIntervalSeconds') && !(MJ >= 0 && MJ <= MI / 2)) {
+    v.push({ rule: 'R-MJ', detail: `0 ≤ MJ ≤ MI/2 (MJ=${MJ}, MI/2=${MI / 2})` });
+  }
+  if (!bad.has('shutdownGraceSeconds') && !Number.isNaN(ST) && !(SG >= ST / 1000 + 5)) {
+    v.push({ rule: 'R-SG', detail: `SG ≥ ST/1000 + 5 (SG=${SG}, ST/1000 + 5=${ST / 1000 + 5})` });
+  }
+  if (!bad.has('healthPort') && HP !== null && !(HP >= 1 && HP <= 65535)) {
+    v.push({ rule: 'R-HP', detail: `WORKER_HEALTH_PORT vazio ou inteiro 1–65535 (${HP})` });
+  }
+  const all: Pr3Violation[] = [...(pr2.ok ? [] : pr2.violations), ...v];
+  if (all.length || !pr2.ok) return { ok: false, violations: all };
+  return { ok: true, params: pr2.params, process: Object.freeze({ ...p3 }) };
 }

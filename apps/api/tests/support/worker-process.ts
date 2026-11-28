@@ -18,6 +18,8 @@ export const CHILD_PARAMS: Readonly<Record<string, string>> = Object.freeze({
   JOB_LEASE_SECONDS: '30', JOB_HEARTBEAT_SECONDS: '5', JOB_HEARTBEAT_LOCK_TIMEOUT_MS: '300', JOB_HEARTBEAT_QUERY_TIMEOUT_MS: '1000',
   JOB_SELF_FENCE_SECONDS: '11', JOB_RECOVERY_GRACE_SECONDS: '5', WORKER_LOCK_TIMEOUT_MS: '200', WORKER_STATEMENT_TIMEOUT_MS: '400',
   WORKER_IDLE_IN_TX_TIMEOUT_MS: '5000',
+  // PR 3 (D3-7): R-MI exige MI ≤ TTL/2 = 15 com TTL 30 (o default 30 violaria); MJ ≤ MI/2
+  JOB_MAINTENANCE_INTERVAL_SECONDS: '10', JOB_MAINTENANCE_JITTER_SECONDS: '2',
 });
 
 export function dbUrl(db: string, via?: { port: number }, query = ''): string {
