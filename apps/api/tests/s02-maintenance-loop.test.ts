@@ -15,10 +15,10 @@ import { macrotaskTurn, ManualClock } from './support/manual-clock.js';
 
 type Ev = { event: string; fields: Record<string, unknown> };
 
-function setup(o: { gate?: () => boolean; envelopeRun?: (spec: { channel: string }) => Promise<unknown>; schedules?: () => Promise<unknown>; random?: () => number } = {}) {
+function setup(o: { events?: (event: string) => void; gate?: () => boolean; envelopeRun?: (spec: { channel: string }) => Promise<unknown>; schedules?: () => Promise<unknown>; random?: () => number } = {}) {
   const clock = new ManualClock();
   const evs: Ev[] = [];
-  const events = (event: string, _l: unknown, fields: Record<string, unknown> = {}) => { evs.push({ event, fields }); };
+  const events = (event: string, _l: unknown, fields: Record<string, unknown> = {}) => { evs.push({ event, fields }); o.events?.(event); };
   const channels: string[] = [];
   const envelope = {
     run: async (spec: { channel: string }) => { channels.push(spec.channel); return o.envelopeRun ? o.envelopeRun(spec) : { status: 'committed', value: { ra: [], rb: [], evidence: 0 } }; },
@@ -129,5 +129,64 @@ describe('PR 3 (G2) — laço de manutenção', () => {
     await s2.loop.stop(); // timer ainda pendente: cancelado
     expect(s2.clock.pendingDue()).toEqual([]);
     expect(calls).toBe(1);
+  });
+
+  it('falha do logger no registro do erro: nenhuma rejeição não tratada; o laço continua; stop() resolve', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => { unhandled.push(e); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let sched = 0;
+      let release: (() => void) | undefined;
+      const s = setup({
+        events: (ev) => { if (ev === 'worker.maintenance_error') throw new Error('logger lançou'); },
+        schedules: async () => { sched++; if (sched === 3) await new Promise<void>((r) => { release = r; }); throw new Error('falha das agendas'); },
+      });
+      s.loop.start();
+      first(s.clock);
+      await settle();
+      expect(sched).toBe(1);
+      expect(s.clock.pendingDue()).toHaveLength(1); // ciclo rejeitado internamente → próximo agendado mesmo assim
+      s.clock.advanceTime(60_000); s.clock.runDueTimers(); await settle(); // 2º ciclo, de novo com o logger lançando
+      expect(sched).toBe(2);
+      s.clock.advanceTime(60_000); s.clock.runDueTimers(); await settle(); // 3º ciclo, preso no passo
+      expect(sched).toBe(3);
+      const stopped = s.loop.stop();
+      release!(); // o ciclo em curso termina com o logger lançando, durante o stop()
+      await expect(stopped).resolves.toBeUndefined();
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(s.clock.pendingDue()).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('stop() seguido de start() com o ciclo anterior em curso: uma só cadeia, nunca dois ciclos simultâneos', async () => {
+    let release: (() => void) | undefined;
+    let running = 0;
+    let maxRunning = 0;
+    let calls = 0;
+    const s = setup({ random: () => 0.5, schedules: async () => {
+      calls++; running++; maxRunning = Math.max(maxRunning, running);
+      if (calls === 1) await new Promise<void>((r) => { release = r; });
+      running--;
+    } });
+    s.loop.start();
+    first(s.clock);
+    await settle();
+    const stopped = s.loop.stop();
+    s.loop.start(); // reinício com o 1º ciclo em curso
+    expect(s.clock.pendingDue()).toEqual([]); // nada agendado enquanto o ciclo anterior não termina
+    s.clock.advanceTime(1); s.clock.runDueTimers(); await settle();
+    expect(calls).toBe(1);
+    release!();
+    await stopped;
+    await settle();
+    expect(s.clock.pendingDue()).toHaveLength(1); // o fim do ciclo anterior agenda o próximo, uma única vez
+    for (let i = 0; i < 3; i++) { s.clock.advanceTime(30_000); s.clock.runDueTimers(); await settle(); expect(s.clock.pendingDue()).toHaveLength(1); }
+    expect(calls).toBe(4);
+    expect(maxRunning).toBe(1);
+    await s.loop.stop();
   });
 });

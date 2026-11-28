@@ -76,7 +76,9 @@ export class MaintenanceLoop {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.schedule(0);
+    // ciclo de um start anterior ainda em curso (stop() seguido de start()): o fim dele agenda o próximo; agendar aqui
+    // criaria uma segunda cadeia, com ciclos simultâneos
+    if (this.inflight === undefined) this.schedule(0);
   }
 
   /** Nenhum ciclo novo; espera o ciclo em curso terminar. */
@@ -91,6 +93,13 @@ export class MaintenanceLoop {
       this.timer = undefined;
       if (!this.running) return;
       this.inflight = runInProtocolContext({ kind: 'machinery', activity: 'maintenance_loop' }, () => this.runOnce())
+        // o ciclo nunca rejeita: uma falha fora dos passos (por exemplo, do próprio logger em `report`) não pode virar
+        // rejeição não tratada nem fazer `stop()` rejeitar
+        .catch((e: unknown) => {
+          try {
+            this.d.events('worker.maintenance_error', 'error', { step: 'cycle', error: ((e as Error)?.message ?? 'erro').slice(0, 200), sqlstate: null, suppressed: 0 });
+          } catch { /* logger indisponível: nada mais a fazer */ }
+        })
         .finally(() => {
           this.inflight = undefined;
           if (this.running) this.schedule(this.nextDelayMs());
