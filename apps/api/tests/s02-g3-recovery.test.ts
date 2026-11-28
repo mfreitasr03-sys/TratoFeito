@@ -1,6 +1,8 @@
 /**
- * S0.2 PR 3 (G3) — garantia G3 (SYSTEM_ARCHITECTURE §5, "Garantias"): com a manutenção em laço próprio, um job cujo
- * worker morre é devolvido em até t0 + TTL + G + MI + MJ (185 s com os defaults). Dois workers reais
+ * S0.2 PR 3 (G3) — garantia G3 (SYSTEM_ARCHITECTURE §5, "Garantias"): com a manutenção em laço próprio e o intervalo
+ * contado do início do ciclo, um job cujo worker morre é devolvido em até t0 + TTL + G + max(MI + MJ, D_max) + R
+ * (155 + max(35, D_max) + R com os defaults; R = a unidade de recuperação até o COMMIT, ressalva formal; 185 s + R
+ * quando D_max ≤ 35 s). Os testes conferem o limite TTL + G + MI + MJ com o banco respondendo (D e R de milissegundos). Dois workers reais
  * (`src/worker.ts`) num banco descartável; o que reivindicou o job leva SIGKILL com o handler em curso; mede-se do
  * SIGKILL até a recuperação efetiva pelo outro (o token do job deixa de ser o do morto: devolução pela recuperação e,
  * em seguida, novo claim).

@@ -48,7 +48,9 @@ describe('PR 3 (G2) — laço de manutenção', () => {
     }
   });
 
-  it('timer encadeado: primeiro ciclo no start; nenhum ciclo novo com o anterior em curso; o próximo vem MI ± MJ depois do FIM do anterior', async () => {
+  // G3 (correção do agendamento): o intervalo conta do INÍCIO do ciclo; com D (120 s) > δ (25 s), o próximo vem logo
+  // depois do fim (o ManualClock vence um atraso 0 em 1 ms, PR2A-11). Antes: δ depois do fim.
+  it('timer encadeado: primeiro ciclo no start; nenhum ciclo novo com o anterior em curso; com D > δ, o próximo vem logo depois do fim', async () => {
     let release!: () => void;
     let calls = 0;
     const s = setup({ random: () => 0, schedules: async () => { calls++; if (calls === 1) await new Promise<void>((r) => { release = r; }); } });
@@ -65,9 +67,7 @@ describe('PR 3 (G2) — laço de manutenção', () => {
     release();
     await settle();
     expect(s.loop.completedCycles).toBe(1);
-    expect(s.clock.pendingDue()).toEqual([endAt + 25_000]);
-    s.clock.advanceTime(24_999);
-    expect(s.clock.runDueTimers()).toBe(0);
+    expect(s.clock.pendingDue()).toEqual([endAt + 1]); // max(0, δ − D) = 0
     s.clock.advanceTime(1);
     s.clock.runDueTimers();
     await settle();
@@ -242,5 +242,119 @@ describe('PR 3 (G3) — os quatro passos da manutenção', () => {
     kinds.length = 0;
     await s.loop.runOnce();
     expect(kinds).toEqual(['recovery', 'orphan_release']); // fechou de novo no 2º
+  });
+});
+
+describe('PR 3 (G3) — intervalo contado do início do ciclo: s_{k+1} = s_k + max(δ, D_k), sem sobreposição', () => {
+  /** Passo falso com duração controlada pelo teste; registra início e fim de cada ciclo e a concorrência máxima. */
+  function timed(random = () => 0.5) {
+    const starts: number[] = [];
+    const ends: number[] = [];
+    let running = 0;
+    let maxRunning = 0;
+    let release: (() => void) | undefined;
+    const s = setup({ random, schedules: async () => {
+      starts.push(s.clock.time.now()); running++; maxRunning = Math.max(maxRunning, running);
+      await new Promise<void>((r) => { release = r; });
+      running--; ends.push(s.clock.time.now());
+    } });
+    const finish = async (durationMs: number) => { s.clock.advanceTime(durationMs); release!(); release = undefined; await settle(); };
+    const fireDue = async () => { const n = s.clock.runDueTimers(); await settle(); return n; };
+    return { s, starts, ends, finish, fireDue, maxRunning: () => maxRunning };
+  }
+
+  it('1. D < δ: o próximo ciclo começa em s_k + δ (não em fim + δ)', async () => {
+    const t = timed(); // δ = 30 s
+    t.s.loop.start();
+    first(t.s.clock); await settle();
+    const s0 = t.starts[0];
+    await t.finish(10_000); // D = 10 s
+    expect(t.s.clock.pendingDue()).toEqual([s0 + 30_000]);
+    t.s.clock.advanceTime(19_999);
+    expect(await t.fireDue()).toBe(0);
+    t.s.clock.advanceTime(1);
+    expect(await t.fireDue()).toBe(1);
+    expect(t.starts[1]).toBe(s0 + 30_000);
+    await t.finish(0); // D = 0: o seguinte em s_1 + δ
+    expect(t.s.clock.pendingDue()).toEqual([t.starts[1] + 30_000]);
+    await t.s.loop.stop();
+  });
+
+  it('2. D > δ: o próximo ciclo começa logo depois do fim do anterior; D = δ também', async () => {
+    const t = timed(() => 0); // δ = 25 s
+    t.s.loop.start();
+    first(t.s.clock); await settle();
+    await t.finish(40_000); // D = 40 s > δ
+    const end0 = t.ends[0];
+    expect(t.s.clock.pendingDue()).toEqual([end0 + 1]); // atraso 0 (o ManualClock vence em 1 ms)
+    t.s.clock.advanceTime(1); await t.fireDue();
+    expect(t.starts[1]).toBe(end0 + 1);
+    await t.finish(25_000); // D = δ
+    expect(t.s.clock.pendingDue()).toEqual([t.ends[1] + 1]);
+    await t.s.loop.stop();
+  });
+
+  it('3. nunca dois ciclos simultâneos, com durações abaixo, igual e acima de δ e jitter variável', async () => {
+    const us = [0, 0.9999999, 0.5, 0.25, 0, 0.75];
+    let i = 0;
+    const t = timed(() => us[i++ % us.length]);
+    t.s.loop.start();
+    first(t.s.clock); await settle();
+    for (const d of [5_000, 60_000, 30_000, 0, 24_999, 100_000]) {
+      // enquanto o ciclo está em curso, o tempo passa muito além de qualquer δ: nada dispara
+      t.s.clock.advanceTime(Math.floor(d / 2));
+      expect(await t.fireDue()).toBe(0);
+      await t.finish(d - Math.floor(d / 2));
+      expect(t.s.clock.pendingDue()).toHaveLength(1);
+      t.s.clock.advanceTime(t.s.clock.pendingDue()[0] - t.s.clock.time.now());
+      expect(await t.fireDue()).toBe(1);
+    }
+    expect(t.maxRunning()).toBe(1);
+    for (let k = 1; k < t.starts.length; k++) expect(t.starts[k]).toBeGreaterThan(t.ends[k - 1]); // começa depois do fim
+    await t.finish(0);
+    await t.s.loop.stop();
+  });
+
+  it('4. stop(): com o ciclo em curso espera o fim e não agenda; com o atraso restante pendente, cancela', async () => {
+    const t = timed();
+    t.s.loop.start();
+    first(t.s.clock); await settle();
+    let stopped = false;
+    const p = t.s.loop.stop().then(() => { stopped = true; });
+    await settle();
+    expect(stopped).toBe(false); // espera o ciclo em curso
+    await t.finish(10_000);
+    await p;
+    expect(t.s.clock.pendingDue()).toEqual([]);
+    // atraso restante (δ − D) pendente: cancelado
+    const u = timed();
+    u.s.loop.start();
+    first(u.s.clock); await settle();
+    await u.finish(10_000);
+    expect(u.s.clock.pendingDue()).toEqual([u.starts[0] + 30_000]);
+    await u.s.loop.stop();
+    expect(u.s.clock.pendingDue()).toEqual([]);
+    u.s.clock.advanceTime(60_000);
+    expect(await u.fireDue()).toBe(0);
+    expect(u.starts).toHaveLength(1);
+  });
+
+  it('5. reinício (stop + start) com o ciclo em curso: uma só cadeia, o próximo em s_k + δ contado do ciclo em curso', async () => {
+    const t = timed();
+    t.s.loop.start();
+    first(t.s.clock); await settle();
+    const s0 = t.starts[0];
+    const stopped = t.s.loop.stop();
+    t.s.loop.start(); // reinício durante o ciclo
+    expect(t.s.clock.pendingDue()).toEqual([]);
+    await t.finish(10_000);
+    await stopped;
+    expect(t.s.clock.pendingDue()).toEqual([s0 + 30_000]); // uma só cadeia, intervalo do início do ciclo em curso
+    t.s.clock.advanceTime(20_000);
+    expect(await t.fireDue()).toBe(1);
+    expect(t.starts[1]).toBe(s0 + 30_000);
+    expect(t.maxRunning()).toBe(1);
+    await t.finish(0);
+    await t.s.loop.stop();
   });
 });

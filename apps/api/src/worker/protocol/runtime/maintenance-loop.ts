@@ -10,8 +10,10 @@ import type { GatePermit } from './loop.js';
  * handler. Um por processo, no canal `maintenance` (o 6º canal; cota de órfãos 6).
  *
  * - **Timer encadeado** (`setTimer` sobre o relógio injetável): o próximo ciclo só é agendado depois de o anterior
- *   terminar, então nunca há dois ciclos sobrepostos no processo. O primeiro ciclo roda no `start()`; os seguintes,
- *   MI ± MJ depois do fim do anterior (jitter uniforme em [−MJ, +MJ], que espalha as réplicas).
+ *   terminar, então nunca há dois ciclos sobrepostos no processo. O primeiro ciclo roda no `start()`; o intervalo δ
+ *   (MI ± MJ, jitter uniforme em [−MJ, +MJ], que espalha as réplicas) conta do **início** do ciclo anterior: o próximo
+ *   atraso é max(0, δ − D), ou seja, s_{k+1} = s_k + max(δ, D_k). Assim a duração dos passos não se soma ao intervalo,
+ *   e a garantia G3 fica TTL + G + max(MI + MJ, D_max) + R (R: a recuperação até o COMMIT; ressalva formal).
  * - **Passos isolados**, em série, cada um com seu `try/catch`: a falha de um não impede os seguintes nem o próximo
  *   ciclo. Erro (exceção, ou resultado de erro/desconhecido da unidade) → `worker.maintenance_error` com o passo, no
  *   máximo um por minuto por passo, com a contagem dos suprimidos (RateLimiter).
@@ -118,6 +120,7 @@ export class MaintenanceLoop {
     this.timer = this.d.clock.timers.setTimer(delayMs, () => {
       this.timer = undefined;
       if (!this.running) return;
+      const startedAt = this.d.clock.time.now();
       this.inflight = runInProtocolContext({ kind: 'machinery', activity: 'maintenance_loop' }, () => this.runOnce())
         // o ciclo nunca rejeita: uma falha fora dos passos (por exemplo, do próprio logger em `report`) não pode virar
         // rejeição não tratada nem fazer `stop()` rejeitar
@@ -128,7 +131,8 @@ export class MaintenanceLoop {
         })
         .finally(() => {
           this.inflight = undefined;
-          if (this.running) this.schedule(this.nextDelayMs());
+          // intervalo contado do INÍCIO do ciclo (G3): s_{k+1} = s_k + max(δ, D_k); nunca antes do fim do ciclo atual
+          if (this.running) this.schedule(Math.max(0, this.nextDelayMs() - (this.d.clock.time.now() - startedAt)));
         });
     });
   }
