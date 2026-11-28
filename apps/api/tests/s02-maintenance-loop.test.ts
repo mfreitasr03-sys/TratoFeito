@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { OrphanRegistry } from '../src/worker/protocol/channels.js';
 import type { UnitEnvelope } from '../src/worker/protocol/envelope.js';
 import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
-import { MaintenanceLoop, type MaintenanceDeps } from '../src/worker/protocol/runtime/maintenance-loop.js';
+import { MaintenanceLoop, maintenanceSteps, type MaintenanceDeps } from '../src/worker/protocol/runtime/maintenance-loop.js';
 import { RecoveryState } from '../src/worker/protocol/units/recovery.js';
 import { unitLimits } from '../src/worker/protocol/units/timeouts.js';
 import { macrotaskTurn, ManualClock } from './support/manual-clock.js';
@@ -25,10 +25,15 @@ function setup(o: { events?: (event: string) => void; gate?: () => boolean; enve
   } as unknown as UnitEnvelope;
   const d: MaintenanceDeps = {
     envelope, params: deriveParams({ ...DEFAULT_PROTOCOL_PARAMS }), events: events as never, clock, orphans: new OrphanRegistry(clock.time, events as never),
-    permit: { gateOpen: o.gate ?? (() => true) }, recovery: new RecoveryState(), schedules: o.schedules,
+    permit: { gateOpen: o.gate ?? (() => true) }, recovery: new RecoveryState(),
     intervalMs: 30_000, jitterMs: 5_000, random: o.random ?? (() => 0.5),
   };
-  return { clock, evs, channels, loop: new MaintenanceLoop(d) };
+  // G3 (D3-7): `schedules` vira um passo `schedules_enqueue` falso depois da recuperação real (antes, o gancho fora do
+  // protocolo); sem ele, os quatro passos reais do PR 3 sobre o envoltório falso
+  const recovery = maintenanceSteps(d)[0];
+  const sched = o.schedules;
+  const steps = sched ? [recovery, { name: 'schedules_enqueue' as const, run: async () => { await sched(); return undefined; } }] : undefined;
+  return { clock, evs, channels, loop: new MaintenanceLoop({ ...d, steps }) };
 }
 /** O primeiro ciclo é agendado com atraso 0; o relógio manual o vence em 1 ms (PR2A-11). */
 const first = (c: ManualClock) => { c.advanceTime(1); c.runDueTimers(); };
@@ -82,29 +87,30 @@ describe('PR 3 (G2) — laço de manutenção', () => {
     expect(sched).toBe(1); // a falha da recuperação não impediu as agendas
     expect(errs(s.evs).map((e) => e.fields)).toEqual([
       { step: 'recovery', error: 'falha de recuperação', sqlstate: '57014', suppressed: 0 },
-      { step: 'schedules', error: 'falha das agendas', sqlstate: null, suppressed: 0 },
+      { step: 'schedules_enqueue', error: 'falha das agendas', sqlstate: null, suppressed: 0 },
     ]);
     expect(s.loop.completedCycles).toBe(1);
     s.clock.advanceTime(30_000); s.clock.runDueTimers(); await settle(); // segundo ciclo, dentro do minuto
     expect(sched).toBe(2);
     expect(errs(s.evs)).toHaveLength(2);
     s.clock.advanceTime(30_000); s.clock.runDueTimers(); await settle(); // terceiro, 60 s depois do primeiro
-    expect(errs(s.evs).slice(2).map((e) => [e.fields.step, e.fields.suppressed])).toEqual([['recovery', 1], ['schedules', 1]]);
+    expect(errs(s.evs).slice(2).map((e) => [e.fields.step, e.fields.suppressed])).toEqual([['recovery', 1], ['schedules_enqueue', 1]]);
     expect(s.loop.completedCycles).toBe(3);
     await s.loop.stop();
   });
 
-  it('recuperação com resultado de erro de banco também é registrada; portão fechado → recuperação não começa (as agendas seguem fora do protocolo até o G3)', async () => {
+  it('recuperação com resultado de erro de banco também é registrada; portão fechado → nenhum passo começa', async () => {
     let gate = false;
     let sched = 0;
     const s = setup({ gate: () => gate, schedules: async () => { sched++; },
       envelopeRun: async () => ({ status: 'commit_not_confirmed', sqlstate: '40P01' }) });
     await s.loop.runOnce();
     expect(s.channels).toEqual([]);
-    expect(sched).toBe(1);
+    expect(sched).toBe(0); // G3: as agendas também esperam o portão (no G2, fora do protocolo, rodavam)
     gate = true;
     await s.loop.runOnce();
     expect(s.channels).toEqual(['maintenance']);
+    expect(sched).toBe(1);
     const e = errs(s.evs);
     expect(e).toHaveLength(1);
     expect(e[0].fields).toEqual({ step: 'recovery', error: 'commit_not_confirmed', sqlstate: '40P01', suppressed: 0 });
@@ -188,5 +194,53 @@ describe('PR 3 (G2) — laço de manutenção', () => {
     expect(calls).toBe(4);
     expect(maxRunning).toBe(1);
     await s.loop.stop();
+  });
+});
+
+describe('PR 3 (G3) — os quatro passos da manutenção', () => {
+  it('inventário: orphan_release (LT "—", SKIP LOCKED), schedules_enqueue e probe_cleanup (LT) no canal maintenance, com ST, IT, CC, QT = ST + LT e CA = LT', () => {
+    const p = deriveParams({ ...DEFAULT_PROTOCOL_PARAMS });
+    const std = { statementTimeoutMs: p.statementTimeoutMs, idleInTxTimeoutMs: p.idleInTxTimeoutMs, connectionCheckMs: p.connectionCheckMs };
+    expect(unitLimits('orphan_release', p)).toEqual({ timeouts: { ...std, lockTimeoutMs: null }, queryTimeoutMs: p.queryTimeoutMs, acquireTimeoutMs: p.acquireTimeoutMs, channel: 'maintenance' });
+    for (const k of ['schedules_enqueue', 'probe_cleanup'] as const) {
+      expect(unitLimits(k, p)).toEqual({ timeouts: { ...std, lockTimeoutMs: p.lockTimeoutMs }, queryTimeoutMs: p.queryTimeoutMs, acquireTimeoutMs: p.acquireTimeoutMs, channel: 'maintenance' });
+    }
+    expect(p.queryTimeoutMs).toBe(p.statementTimeoutMs + p.lockTimeoutMs);
+    expect(p.acquireTimeoutMs).toBe(p.lockTimeoutMs);
+  });
+
+  it('TMT3 ampliado: a falha de cada passo (exceção, erro ou desconhecido) não impede os outros três; um evento por passo', async () => {
+    for (const failing of ['recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup'] as const) {
+      const kinds: string[] = [];
+      const s = setup({ envelopeRun: async (spec) => {
+        const k = (spec as unknown as { kind: string }).kind;
+        kinds.push(k);
+        if (k !== failing) return { status: 'committed', value: k === 'recovery' ? { ra: [], rb: [], evidence: 0 } : k === 'orphan_release' ? { locked: 0, leaseLost: 0, stale: 0 } : 0 };
+        if (k === 'orphan_release') throw new Error('exceção do passo');
+        if (k === 'schedules_enqueue') return { status: 'commit_unknown' };
+        return { status: 'commit_not_confirmed', sqlstate: '57014' };
+      } });
+      await s.loop.runOnce();
+      expect(kinds, failing).toEqual(['recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup']);
+      expect(errs(s.evs).map((e) => e.fields.step), failing).toEqual([failing]);
+      expect(s.loop.completedCycles).toBe(1);
+    }
+  });
+
+  it('portão por passo: fechado no meio do ciclo → os passos seguintes não começam', async () => {
+    const kinds: string[] = [];
+    let open = true;
+    const s = setup({ gate: () => open, envelopeRun: async (spec) => {
+      const k = (spec as unknown as { kind: string }).kind;
+      kinds.push(k);
+      if (k === 'orphan_release') open = false; // a varredura fecha o portão durante o 2º passo
+      return { status: 'committed', value: k === 'recovery' ? { ra: [], rb: [], evidence: 0 } : { locked: 0, leaseLost: 0, stale: 0 } };
+    } });
+    await s.loop.runOnce();
+    expect(kinds).toEqual(['recovery', 'orphan_release']);
+    open = true;
+    kinds.length = 0;
+    await s.loop.runOnce();
+    expect(kinds).toEqual(['recovery', 'orphan_release']); // fechou de novo no 2º
   });
 });

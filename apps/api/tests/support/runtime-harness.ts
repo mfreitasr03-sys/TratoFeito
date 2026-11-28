@@ -13,7 +13,7 @@ import { RecoveryState, runRecovery } from '../../src/worker/protocol/units/reco
 import type { HandlerLookup, HeartbeatDriver } from '../../src/worker/protocol/runtime/job-cycle.js';
 import { ChainedHeartbeat } from '../../src/worker/protocol/runtime/heartbeat-timer.js';
 import { JobLoop, type GatePermit, type LoopDeps, type WorkPermit } from '../../src/worker/protocol/runtime/loop.js';
-import { MaintenanceLoop, type MaintenanceDeps } from '../../src/worker/protocol/runtime/maintenance-loop.js';
+import { MaintenanceLoop, type MaintenanceDeps, type MaintenanceStep } from '../../src/worker/protocol/runtime/maintenance-loop.js';
 import type { HarnessOptions } from './protocol-harness.js';
 import { unitsHarness } from './units-harness.js';
 
@@ -24,7 +24,8 @@ export interface RuntimeHarnessOptions extends HarnessOptions {
   driver?: HeartbeatDriver;
   /** `claimAllowed` para o laço de claims; `gateOpen` para o laço de manutenção (PR 3). */
   permit?: WorkPermit & GatePermit;
-  maintenance?: () => Promise<unknown>;
+  /** Passos da manutenção (padrão: os quatro do PR 3). */
+  maintenanceSteps?: readonly MaintenanceStep[];
   pollMs?: number;
   maintenanceEveryMs?: number;
 }
@@ -46,8 +47,8 @@ export function runtimeHarness(o: RuntimeHarnessOptions = {}) {
   const loop = new JobLoop(deps);
   // PR 3 (G2): a manutenção saiu do JobLoop para o laço próprio; mesmo portão, mesmo estado de recuperação
   const maintDeps: MaintenanceDeps = {
-    ...u.deps, permit: o.permit ?? OPEN_PERMIT_FOR_TESTS, recovery, schedules: o.maintenance,
-    intervalMs: o.maintenanceEveryMs, jitterMs: 0,
+    ...u.deps, permit: o.permit ?? OPEN_PERMIT_FOR_TESTS, recovery,
+    intervalMs: o.maintenanceEveryMs, jitterMs: 0, steps: o.maintenanceSteps,
   };
   const maint = new MaintenanceLoop(maintDeps);
   /** Um ciclo completo: claim → batimento inicial → handler → revogação. `false` quando não havia job a reivindicar. */
@@ -79,7 +80,6 @@ export interface ComposedOptions {
   role?: ProtocolTestRole;
   handlers?: HandlerLookup;
   autotestPassed?: () => boolean;
-  maintenance?: () => Promise<unknown>;
   pollMs?: number;
   maintenanceEveryMs?: number;
   workerId?: string;
@@ -104,7 +104,7 @@ export function composedRuntime(o: ComposedOptions = {}) {
     pool, config, params, workerId, diag, events: cap.events, clock: systemClock,
     autotestPassed: o.autotestPassed ?? (() => true),
     handlers: o.handlers ?? handlerFor,
-    maintenance: o.maintenance, pollMs: o.pollMs ?? 100,
+    pollMs: o.pollMs ?? 100,
     // PR 3 (G2): `maintenanceEveryMs` dos testes = MI sem jitter
     maintenanceIntervalMs: o.maintenanceEveryMs, maintenanceJitterMs: o.maintenanceEveryMs === undefined ? undefined : 0,
     envelopeFactory: (d) => createTestEnvelope(d),

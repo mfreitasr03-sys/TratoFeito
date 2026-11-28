@@ -1,6 +1,7 @@
 import { runInProtocolContext } from '../context.js';
 import { RateLimiter } from '../rate-limit.js';
-import type { UnitDeps } from '../units/common.js';
+import type { Execution, UnitDeps } from '../units/common.js';
+import { runOrphanRelease, runProbeCleanup, runSchedulesEnqueue } from '../units/maintenance.js';
 import { runRecovery, type RecoveryState } from '../units/recovery.js';
 import type { GatePermit } from './loop.js';
 
@@ -12,30 +13,55 @@ import type { GatePermit } from './loop.js';
  *   terminar, então nunca há dois ciclos sobrepostos no processo. O primeiro ciclo roda no `start()`; os seguintes,
  *   MI ± MJ depois do fim do anterior (jitter uniforme em [−MJ, +MJ], que espalha as réplicas).
  * - **Passos isolados**, em série, cada um com seu `try/catch`: a falha de um não impede os seguintes nem o próximo
- *   ciclo. Erro (exceção, ou resultado de erro de banco da unidade) → `worker.maintenance_error` com o passo, no máximo
- *   um por minuto por passo, com a contagem dos suprimidos (RateLimiter).
- * - **Portão:** a recuperação só começa com o portão de trabalho novo aberto (e fora da suspensão da evidência).
- * - Passos do G2: (1) recuperação, unidade `recovery` no canal `maintenance`; (2) as agendas, ainda fora do protocolo
- *   (`enqueueDueSchedules` em autocommit pelo `db/pool.ts`, contexto `handler_outside`) até a unidade
- *   `schedules_enqueue` (G3), que também passa a respeitar o portão. Liberação de órfãs e limpeza da sonda: G3.
+ *   ciclo. Erro (exceção, ou resultado de erro/desconhecido da unidade) → `worker.maintenance_error` com o passo, no
+ *   máximo um por minuto por passo, com a contagem dos suprimidos (RateLimiter).
+ * - **Portão:** cada passo só começa com o portão de trabalho novo aberto (SA §3.4, "Portão de trabalho novo").
+ * - **Passos** (PR 3, G3), em série: recuperação (`recovery`, fora da suspensão da evidência), liberação de runs órfãs
+ *   e limpeza legada (`orphan_release`, corpo da §8), schedules (`schedules_enqueue`, uma instrução) e limpeza da sonda
+ *   (`probe_cleanup`). Todos são unidades do protocolo no canal `maintenance`.
  */
 export interface MaintenanceDeps extends UnitDeps {
   readonly permit: GatePermit;
   readonly recovery: RecoveryState;
-  /** Passo fora do protocolo (as agendas). */
-  readonly schedules?: () => Promise<unknown>;
   /** MI em ms. */
   readonly intervalMs?: number;
   /** MJ em ms. */
   readonly jitterMs?: number;
   /** Fonte do jitter, em [0, 1); injetável nos testes. */
   readonly random?: () => number;
+  /** Passos do ciclo; padrão: `maintenanceSteps(this)`. Só os testes passam outros. */
+  readonly steps?: readonly MaintenanceStep[];
 }
 
 export const DEFAULT_MAINTENANCE_INTERVAL_MS = 30_000;
 export const DEFAULT_MAINTENANCE_JITTER_MS = 5_000;
 
-export type MaintenanceStepName = 'recovery' | 'schedules';
+export type MaintenanceStepName = 'recovery' | 'orphan_release' | 'schedules_enqueue' | 'probe_cleanup';
+
+/** Falha conhecida de um passo, para o registro (o passo não lança por erro de banco: devolve a falha). */
+export interface StepFailure { readonly cause: string; readonly sqlstate?: string }
+
+export interface MaintenanceStep {
+  readonly name: MaintenanceStepName;
+  run(): Promise<StepFailure | undefined>;
+}
+
+const failureOf = (e: Execution<unknown>): StepFailure | undefined =>
+  e.kind === 'error' ? { cause: e.cause, sqlstate: e.sqlstate } : e.kind === 'unknown' ? { cause: e.cause } : undefined;
+
+/** Os quatro passos da manutenção do PR 3, na ordem da SA §9 (mais a limpeza da sonda, §3.4). */
+export function maintenanceSteps(d: Omit<MaintenanceDeps, 'steps'>): readonly MaintenanceStep[] {
+  return [
+    { name: 'recovery', run: async () => {
+      if (d.recovery.isSuspended(d.clock.time.now())) return undefined;
+      const r = await runRecovery(d, d.recovery);
+      return r.kind === 'error' ? { cause: r.cause, sqlstate: r.sqlstate } : undefined;
+    } },
+    { name: 'orphan_release', run: async () => failureOf(await runOrphanRelease(d)) },
+    { name: 'schedules_enqueue', run: async () => failureOf(await runSchedulesEnqueue(d)) },
+    { name: 'probe_cleanup', run: async () => failureOf(await runProbeCleanup(d)) },
+  ];
+}
 
 export class MaintenanceLoop {
   private running = false;
@@ -43,9 +69,11 @@ export class MaintenanceLoop {
   private inflight: Promise<void> | undefined;
   private readonly errors: RateLimiter;
   private cycles = 0;
+  private readonly steps: readonly MaintenanceStep[];
 
   constructor(private readonly d: MaintenanceDeps) {
     this.errors = new RateLimiter(d.clock.time);
+    this.steps = d.steps ?? maintenanceSteps(d);
   }
 
   /** Ciclos completos desde a criação (observabilidade dos testes). */
@@ -59,16 +87,14 @@ export class MaintenanceLoop {
     return Math.max(0, Math.round(mi + (2 * u - 1) * mj));
   }
 
-  /** Um ciclo: os passos em série, cada um isolado. */
+  /** Um ciclo: os passos em série, cada um isolado e só com o portão aberto. */
   async runOnce(): Promise<void> {
-    await this.step('recovery', async () => {
-      if (!this.d.permit.gateOpen() || this.d.recovery.isSuspended(this.d.clock.time.now())) return;
-      const r = await runRecovery(this.d, this.d.recovery);
-      if (r.kind === 'error') this.report('recovery', r.cause, r.sqlstate);
-    });
-    if (this.d.schedules) {
-      const schedules = this.d.schedules;
-      await this.step('schedules', () => runInProtocolContext({ kind: 'handler_outside' }, schedules));
+    for (const st of this.steps) {
+      if (!this.d.permit.gateOpen()) continue;
+      await this.step(st.name, async () => {
+        const f = await st.run();
+        if (f) this.report(st.name, f.cause, f.sqlstate);
+      });
     }
     this.cycles++;
   }
@@ -115,7 +141,7 @@ export class MaintenanceLoop {
     }
   }
 
-  private report(step: MaintenanceStepName, cause: string, sqlstate: string | undefined): void {
+  private report(step: MaintenanceStepName | 'cycle', cause: string, sqlstate: string | undefined): void {
     const hit = this.errors.hit(step);
     if (hit.emit) this.d.events('worker.maintenance_error', 'error', { step, error: cause.slice(0, 200), sqlstate: sqlstate ?? null, suppressed: hit.suppressed });
   }

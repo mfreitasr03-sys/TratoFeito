@@ -214,12 +214,13 @@ describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decis
     expect(SQL.RECOVERY_RA_SQL).toMatch(/COALESCE\(\$2::uuid\[\], '\{\}'::uuid\[\]\)/);
     expect(SQL.RECOVERY_RA_ONE_SQL).toMatch(/AND id=\$3\s+ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED/);
   });
-  it('tabela de limites: um tipo por linha do inventário do PR 2, com CC em todos (A-1) e lock_timeout "—" só no claim', () => {
+  // PR 3 (G3, D3-7): o inventário passa a ter os tipos do PR 3; o "—" de lock_timeout vale também para orphan_release (SKIP LOCKED, §3.4)
+  it('tabela de limites: um tipo por linha do inventário até o PR 3, com CC em todos (A-1) e lock_timeout "—" só no claim e no orphan_release', () => {
     const p = deriveParams(DEFAULT_PROTOCOL_PARAMS);
     for (const k of UNIT_KINDS) {
       const l = unitLimits(k, p);
       expect(l.timeouts.connectionCheckMs).toBe(5000);
-      if (k === 'claim') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
+      if (k === 'claim' || k === 'orphan_release') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
     }
     expect(unitLimits('heartbeat', p)).toMatchObject({ queryTimeoutMs: 12000, acquireTimeoutMs: 10000, channel: 'heartbeat', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
     expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'maintenance', // PR 3 (G2): laço de manutenção

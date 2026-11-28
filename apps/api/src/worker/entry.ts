@@ -5,7 +5,7 @@ import { registerCreditHandlers, registerCreditSchedules } from '../modules/cred
 import { registerMarketHandlers, registerMarketSchedules } from '../modules/market-radar/jobs.js';
 import { systemClock } from '../shared/clock.js';
 import { registerCoreHandlers, registerCoreSchedules } from '../shared/job-handlers.js';
-import { enqueueDueSchedules, handlerFor } from '../shared/jobs.js';
+import { handlerFor } from '../shared/jobs.js';
 import { logger } from '../shared/logger.js';
 import { readWorkerParams } from './params-env.js';
 import type { EventLevel, ProtocolEvents } from './protocol/events.js';
@@ -74,7 +74,6 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
       host: { hostname: os.hostname(), pid: process.pid },
       handlers: handlerFor,
       registerJobs,
-      maintenance: enqueueDueSchedules,
       maintenanceSchedule: { intervalMs: p.process.maintenanceIntervalSeconds * 1000, jitterMs: p.process.maintenanceJitterSeconds * 1000 },
       exit,
       seams: o.seams,

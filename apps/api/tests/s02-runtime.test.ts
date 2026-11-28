@@ -19,11 +19,12 @@ import { currentProtocolContext } from '../src/worker/protocol/context.js';
 import { runJobCycle, type HeartbeatDriver, type RuntimeHandler } from '../src/worker/protocol/runtime/job-cycle.js';
 import { runClaim, type ClaimedJob } from '../src/worker/protocol/units/claim.js';
 import type { GracefulSlot } from '../src/worker/protocol/units/prestart-graceful.js';
-import { CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_SELECT_SQL } from '../src/worker/protocol/units/sql.js';
+import { ORPHAN_RUNS_SELECT_SKIP_SQL } from '../src/worker/bodies/run-orphans.js';
+import { CLAIM_SQL, HEARTBEAT_INITIAL_SQL, PROBE_CLEANUP_SQL, RECOVERY_RA_SQL, REVOKE_SELECT_SQL, SCHEDULES_ENQUEUE_SQL } from '../src/worker/protocol/units/sql.js';
 import { smallParams } from './support/protocol-env.js';
 import { runtimeHarness, type RuntimeHarness, type RuntimeHarnessOptions } from './support/runtime-harness.js';
 import { adminClient } from './support/s02-db.js';
-import { insertJob, jobRow } from './support/units-harness.js';
+import { insertJob, installObserver, jobRow } from './support/units-harness.js';
 
 let admin: pg.Client;
 const open: RuntimeHarness[] = [];
@@ -226,25 +227,31 @@ describe('JobLoop — laço de posse', () => {
     expect((await jobRow(admin, id)).status).toBe('queued');
   });
 
-  it('recuperação só com o portão aberto; agendas fora do contexto do protocolo', async () => {
-    const ctxs: (string | undefined)[] = [];
+  // PR 3 (G3, D3-7): as agendas deixaram de ser um passo fora do protocolo; os quatro passos são unidades `tfp1:` e
+  // todos esperam o portão (antes: recuperação com portão, agendas em handler_outside sem portão)
+  it('os quatro passos da manutenção só com o portão aberto, todos como unidades do protocolo', async () => {
+    const MAINT = [RECOVERY_RA_SQL, ORPHAN_RUNS_SELECT_SKIP_SQL, SCHEDULES_ENQUEUE_SQL, PROBE_CLEANUP_SQL];
+    const obs = installObserver((t) => MAINT.includes(t));
+    try {
     let gate = false;
-    const r = rt({ permit: { claimAllowed: () => true, gateOpen: () => gate }, maintenance: async () => { ctxs.push(currentProtocolContext()?.kind); } });
+    const r = rt({ permit: { claimAllowed: () => true, gateOpen: () => gate } });
     const id = await insertJob(admin, { type: 's02.rt', status: 'running', attempts: 1 });
     await admin.query("UPDATE jobs SET locked_at = now() - interval '1 hour', locked_by = 'morto' WHERE id = $1", [id]);
     await r.maint.runOnce();
     expect((await jobRow(admin, id)).status).toBe('running'); // portão fechado: sem recuperação
+    expect(obs.records).toEqual([]); // nenhum passo começou
     gate = true;
     await r.maint.runOnce();
     expect((await jobRow(admin, id)).status).toBe('queued');
-    expect(ctxs).toEqual(['handler_outside', 'handler_outside']);
+    expect(obs.records.map((o) => MAINT.indexOf(o.text))).toEqual([0, 1, 2, 3]); // em série, na ordem da SA §9
+    expect(obs.records.every((o) => o.app === r.app)).toBe(true);
+    } finally { obs.uninstall(); }
   });
 
   // PR 3 (G2, D3-7): a manutenção tem laço próprio; o teste liga os dois laços (antes, o JobLoop a rodava no início)
   it('start/stop: executa os jobs prontos, roda a manutenção e para sem deixar passo em curso', async () => {
     const done: number[] = [];
-    let maint = 0;
-    const r = rt({ pollMs: 50, maintenanceEveryMs: 60_000, maintenance: async () => { maint++; },
+    const r = rt({ pollMs: 50, maintenanceEveryMs: 60_000,
       handlers: handlersOf({ 's02.rt': async (p) => { done.push(p.k); } }) });
     for (let k = 0; k < 3; k++) await admin.query(`INSERT INTO jobs (type, payload) VALUES ('s02.rt', $1)`, [JSON.stringify({ k })]);
     r.loop.start();
@@ -254,7 +261,7 @@ describe('JobLoop — laço de posse', () => {
     await expect.poll(async () => (await admin.query("SELECT count(*)::int AS n FROM jobs WHERE status = 'succeeded'")).rows[0].n, { timeout: 10_000 }).toBe(3);
     await Promise.all([r.loop.stop(), r.maint.stop()]);
     expect(done.sort()).toEqual([0, 1, 2]);
-    expect(maint).toBe(1);
+    expect(r.maint.completedCycles).toBe(1);
   });
 
   it('erro no laço → worker.loop_error com limite de frequência; o laço continua', async () => {

@@ -17,7 +17,7 @@ import { PROBE_SQL } from '../src/worker/protocol/probe.js';
 import type { DerivedParams } from '../src/worker/protocol/params.js';
 import { BootFailure, bootWorker, type BootDeps, type BootSeams, type WorkerProcess } from '../src/worker/protocol/runtime/boot.js';
 import type { HandlerLookup } from '../src/worker/protocol/runtime/job-cycle.js';
-import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL } from '../src/worker/protocol/units/sql.js';
+import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL, SCHEDULES_ENQUEUE_SQL } from '../src/worker/protocol/units/sql.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './support/pg-proxy.js';
 import { captureEvents, protocolUrl, smallParams } from './support/protocol-env.js';
 import { createTestSweep, PG_SLEEP_WAIT } from './support/protocol-test-factory.js';
@@ -44,7 +44,7 @@ interface Boot {
   run(): Promise<WorkerProcess>;
 }
 /** Dependências do boot: pool do protocolo e `db/pool.ts` com a role da `DATABASE_URL` de teste (a paridade exige a mesma). */
-function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams; maintenance?: () => Promise<unknown> } = {}): Boot {
+function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams } = {}): Boot {
   const cap = captureEvents();
   const exits: number[] = [];
   const registered: number[] = [];
@@ -55,7 +55,6 @@ function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handle
     params, databaseUrl: o.url ?? protocolUrl('app', o.proxy), connectionEnv: {}, appPool, events: cap.events, clock: systemClock,
     host: { hostname: os.hostname(), pid: process.pid },
     handlers: o.handlers ?? (() => undefined),
-    maintenance: o.maintenance,
     registerJobs: async () => { registered.push(cap.log.length); },
     exit: (c) => { exits.push(c); },
     seams: { pollMs: 100, ...o.seams },
@@ -227,13 +226,18 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
   // o laço preso na manutenção garantia que não houvesse passo em curso); as asserções são as mesmas, e o encerramento
   // também espera o ciclo de manutenção em curso.
   it('P2-1: SIGTERM durante a manutenção (lenta) → nenhum claim novo depois do pedido; o job continua queued com attempts inalterado; saída 0', async () => {
-    const px = await proxy();
+    // PR 3 (G3, D3-7): o passo lento agora é a unidade schedules_enqueue (no protocolo), com a resposta retida pelo proxy
+    // (abaixo de QT); antes, um passo injetado fora do protocolo
     let slow = false;
     let entered = false;
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
+    const px = await proxy({ onServerMessage: async (_c, m, ctx) => {
+      if (slow && ctx.pendingQuery === SCHEDULES_ENQUEUE_SQL) { entered = true; await held; }
+      return [m.bytes];
+    } });
     const ran: string[] = [];
-    const b = boot({ proxy: px, seams: { maintenanceEveryMs: 200 }, maintenance: async () => { if (slow) { entered = true; await held; } },
+    const b = boot({ proxy: px, seams: { maintenanceEveryMs: 200 },
       handlers: (t) => (t === 's02.p21' ? async (_p, ctx) => { ran.push(ctx.jobId); } : undefined) });
     const w = await b.run();
     await openAndResume(w);

@@ -14,6 +14,10 @@ export const UNIT_KINDS = Object.freeze([
   'revoke_fail',
   'revoke_graceful',
   'recovery',
+  // PR 3: passos da manutenção (canal maintenance)
+  'orphan_release',
+  'schedules_enqueue',
+  'probe_cleanup',
 ] as const);
 export type UnitKind = (typeof UNIT_KINDS)[number];
 

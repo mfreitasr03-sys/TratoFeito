@@ -69,7 +69,9 @@ afterAll(async () => {
   await admin.end();
 });
 
-describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
+// PR 3 (G3, D3-7): o mesmo estímulo passa a cobrir os 13 tipos (o ciclo da manutenção roda também orphan_release,
+// schedules_enqueue e probe_cleanup); fixtures novas para que cada passo escreva, e R3 com as tabelas deles
+describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () => {
   it('R1–R4 sem violação; R3 registra só escritas da role hostil com a abertura da unidade; R4 observa exatamente UNIT_KINDS', async () => {
     // fixture (antes do marco): um job por caminho, todos pela conexão de fixture
     const f = await fixtureClient();
@@ -88,6 +90,12 @@ describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
       await ins('e_graceful____', 's02.tcov');
       await ins('f_revgrace___', 's02.tcov');
       await ins('g_recovery', 's02.tcov', "UPDATE jobs SET status='running', attempts=1, locked_at = now() - interval '1 hour', locked_by='morto' WHERE id = $1");
+      // PR 3: run legada de mais de 60 min (orphan_release), agenda vencida (schedules_enqueue), linha antiga da sonda (probe_cleanup)
+      await f.query("DELETE FROM market_sources WHERE code = 'tcov-g3'; DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = false");
+      const src = (await f.query("INSERT INTO market_sources (code, name, kind) VALUES ('tcov-g3', 'TCOV', 'internal') RETURNING id")).rows[0].id;
+      ids.run = (await f.query("INSERT INTO market_ingestion_runs (source_id, status, started_at) VALUES ($1, 'running', now() - interval '2 hours') RETURNING id", [src])).rows[0].id;
+      await f.query("INSERT INTO job_schedules (name, type, interval_seconds) VALUES ('tcov-g3', 's02.tcov_sched', 60)");
+      await f.query("INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('tcovold', now() - interval '8 days', 1)");
     } finally { await f.end(); }
     const marker = await writeMarker(admin);
     const rec: Recorder = installPgRecorder();
@@ -147,6 +155,9 @@ describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
     expect(await st('e_graceful____')).toMatchObject({ status: 'queued', prestart_returns: 1 });
     expect(await st('f_revgrace___')).toMatchObject({ status: 'queued' });
     expect(await st('g_recovery')).toMatchObject({ status: 'queued' });
+    expect((await admin.query('SELECT error_code FROM market_ingestion_runs WHERE id = $1', [ids.run])).rows[0].error_code).toBe('stale');
+    expect((await admin.query("SELECT count(*)::int AS n FROM jobs WHERE dedup_key = 'schedule:tcov-g3'")).rows[0].n).toBe(1);
+    expect((await admin.query("SELECT count(*)::int AS n FROM worker_commit_probe WHERE worker_id = 'tcovold'")).rows[0].n).toBe(0);
 
     // R1
     expect(protocolR1(rec)).toEqual([]);
@@ -159,6 +170,9 @@ describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
     expect(new Set(ctx.log.flatMap((q) => (q.ctx?.kind === 'unit' ? [q.ctx.unitKind] : [])))).toEqual(new Set(UNIT_KINDS));
     // R4 negativo: sem o estímulo da recuperação, o tipo falta
     expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === 'recovery')))).toEqual(['recovery']);
+    for (const k of ['orphan_release', 'schedules_enqueue', 'probe_cleanup'] as const) {
+      expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === k)))).toEqual([k]);
+    }
     // R3
     const rows = await auditAfter(admin, marker);
     expect(fixtureLeaks(rows)).toEqual([]);
@@ -168,6 +182,7 @@ describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
         transaction_isolation: 'read committed', transaction_read_only: 'off', client_min_messages: 'warning' });
       expect(row.idle_in_transaction_session_timeout).not.toBe('0');
     }
-    expect(new Set(rows.map((x) => x.table_name))).toEqual(new Set(['jobs', 'worker_commit_probe']));
+    expect(new Set(rows.map((x) => x.table_name))).toEqual(new Set(['jobs', 'worker_commit_probe', 'market_ingestion_runs', 'job_schedules']));
+    await admin.query("DELETE FROM market_sources WHERE code = 'tcov-g3'; DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = true");
   }, 90_000);
 });

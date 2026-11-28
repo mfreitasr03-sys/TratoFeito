@@ -206,12 +206,18 @@ describe('TPA4 e TY3 (k) — durante a pausa, o trabalho começado continua e o 
       await expect.poll(async () => (await jobRow(admin, id)).status, { timeout: 5000 }).toBe('succeeded'); // revogação com 1 linha
       expect(l.count(REVOKE_COMPLETE_SQL, pausedAt)).toBe(1);
       // recuperação: uma por ciclo de 1 s do laço de manutenção (próprio desde o PR 3; antes, entre ciclos do laço serial), com o portão aberto
+      // PR 3 (G3, D3-7): o ciclo tem agora quatro unidades (≈ 0,4 s cada através do proxy deste teste) e o intervalo MI
+      // conta do fim do ciclo; a asserção passa a ser "uma recuperação por ciclo", contada pelos ciclos do laço
       const freeAt = Date.now();
-      await sleep(3500);
+      const cyclesAt = c.rt.maintenance.completedCycles;
+      await sleep(6000);
       expect(c.rt.controller.isPaused).toBe(true);
       const ra = l.count(RECOVERY_RA_SQL, freeAt);
-      expect(ra).toBeGreaterThanOrEqual(3);
-      expect(ra).toBeLessThanOrEqual(5);
+      const cycles = c.rt.maintenance.completedCycles - cyclesAt;
+      expect(cycles).toBeGreaterThanOrEqual(2);
+      // ciclo em curso nas bordas: o do início pode ter enviado a recuperação antes da janela, o do fim já dentro dela
+      expect(ra).toBeGreaterThanOrEqual(cycles - 1);
+      expect(ra).toBeLessThanOrEqual(cycles + 1);
       expect(claims(l, pausedAt)).toEqual([]);
       expect((await jobRow(admin, second)).status).toBe('queued');
       // sonda sem o aviso → sai da pausa; o claim volta

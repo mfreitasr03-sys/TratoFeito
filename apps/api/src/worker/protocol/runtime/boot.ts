@@ -64,8 +64,6 @@ export interface BootDeps {
   readonly handlers: HandlerLookup;
   /** Registro dos handlers e das agendas (B-4). */
   registerJobs(): Promise<void>;
-  /** Passo fora do protocolo da manutenção (as agendas), no laço de manutenção. */
-  readonly maintenance?: () => Promise<unknown>;
   /** MI e MJ do laço de manutenção, em ms (PR 3; do ambiente, R-MI e R-MJ). Ausente: 30 s e 5 s. */
   readonly maintenanceSchedule?: { readonly intervalMs: number; readonly jitterMs: number };
   /** Saída do processo (`process.exit` no ponto de entrada). */
@@ -151,7 +149,7 @@ export async function bootWorker(d: BootDeps): Promise<WorkerProcess> {
     const runtime = new ProtocolRuntime({
       pool: a.pool, config: a.config, params, workerId, diag, events, clock: d.clock,
       autotestPassed: () => true, // o runtime só existe depois do autoteste aprovado
-      handlers: d.handlers, maintenance: d.maintenance,
+      handlers: d.handlers,
       pollMs: d.seams?.pollMs,
       ...(d.seams?.maintenanceEveryMs !== undefined
         ? { maintenanceIntervalMs: d.seams.maintenanceEveryMs, maintenanceJitterMs: 0 }

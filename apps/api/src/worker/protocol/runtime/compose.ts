@@ -57,8 +57,6 @@ export interface ProtocolRuntimeDeps {
   /** Resultado do autoteste do boot (a ausência de linha só confirma o término de um órfão depois dele). */
   autotestPassed(): boolean;
   readonly handlers: HandlerLookup;
-  /** Passo fora do protocolo da manutenção (as agendas), até a unidade `schedules_enqueue` (PR 3, G3). */
-  readonly maintenance?: () => Promise<unknown>;
   /** Início da janela de boot (padrão: o instante da composição). */
   readonly bootAt?: number;
   readonly pollMs?: number;
@@ -124,7 +122,6 @@ export class ProtocolRuntime {
       ...this.unitDeps,
       permit: { gateOpen: () => this.gate.isOpen() },
       recovery: new RecoveryState(),
-      schedules: d.maintenance,
       intervalMs: d.maintenanceIntervalMs,
       jitterMs: d.maintenanceJitterMs,
       random: d.maintenanceRandom,

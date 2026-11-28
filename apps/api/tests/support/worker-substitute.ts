@@ -107,5 +107,7 @@ export async function expectSingleExecution(db: string, sc: Scenario): Promise<v
   }
   expect(events(sc.first, 'job.started')).toEqual([]); // o claim do primeiro nunca confirmou
   const ws = await timedWrites(db);
-  expect(ws.filter((w) => w.app === sc.stuck.app && w.table_name === 'jobs')).toEqual([]); // o claim preso foi desfeito: nada dele ficou em jobs
+  // o claim preso foi desfeito: nada dele ficou em jobs. PR 3 (G3, D3-7): os INSERT em jobs do primeiro worker são do
+  // schedules_enqueue (agendas, agora uma unidade do protocolo; antes, pelo pool da aplicação, fora do tfp1:) e ficam fora
+  expect(ws.filter((w) => w.app === sc.stuck.app && w.table_name === 'jobs' && w.operation !== 'INSERT')).toEqual([]);
 }

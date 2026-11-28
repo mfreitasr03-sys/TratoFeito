@@ -135,3 +135,27 @@ SELECT jb.id, jb.type, jb.dedup_key, e.r, e.tok, jb.claimed_at, jb.attempts, jb.
   FROM unnest($1::uuid[], $2::text[], $3::uuid[]) AS e(j, r, tok)
   JOIN jobs jb ON jb.id = e.j AND jb.lease_token IS NULL
 ON CONFLICT (job_id, reason, claim_token) DO NOTHING`;
+
+// ------------------------------------------------------------------------------------------- PR 3: manutenção
+/**
+ * `schedules_enqueue` (SA §9): uma instrução — agendas vencidas `FOR UPDATE SKIP LOCKED` → `UPDATE last_enqueued_at`
+ * → `INSERT INTO jobs … ON CONFLICT DO NOTHING` sobre o `jobs_dedup_active_uq` (mesma `dedup_key` `schedule:<nome>` e
+ * mesmo `max_attempts` 5 do `enqueueDueSchedules`). Tudo ou nada: uma queda antes do `COMMIT` não perde a janela; com
+ * várias réplicas, cada agenda vencida é enfileirada por uma só (as outras pulam a linha travada e, depois do `COMMIT`,
+ * já não a veem vencida).
+ */
+export const SCHEDULES_ENQUEUE_SQL = `WITH due AS (
+  SELECT name FROM job_schedules
+   WHERE enabled AND (last_enqueued_at IS NULL OR last_enqueued_at <= clock_timestamp() - make_interval(secs=>interval_seconds))
+   FOR UPDATE SKIP LOCKED
+), upd AS (
+  UPDATE job_schedules s SET last_enqueued_at=clock_timestamp() FROM due WHERE s.name=due.name
+  RETURNING s.name, s.type, s.payload
+)
+INSERT INTO jobs (type, payload, run_at, dedup_key, max_attempts)
+SELECT type, payload, clock_timestamp(), 'schedule:' || name, 5 FROM upd
+ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL AND status IN ('queued','running') DO NOTHING
+RETURNING id`;
+
+/** `probe_cleanup` (SA §3.4, pausa): apaga as linhas da tabela sentinela com `probed_at` de mais de 7 dias. */
+export const PROBE_CLEANUP_SQL = "DELETE FROM worker_commit_probe WHERE probed_at < clock_timestamp() - interval '7 days'";

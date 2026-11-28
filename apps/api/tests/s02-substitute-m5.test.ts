@@ -42,7 +42,12 @@ describe('TY3 (m5) — substituto depois de SIGKILL com COMMIT preso', () => {
       const subWrites = (await timedWrites(DB)).filter((w) => w.app === subApp);
       expect(subWrites.length).toBeGreaterThan(0);
       expect(subWrites.every((w) => w.at > goneAt)).toBe(true); // nenhuma escrita (sonda, claim, recuperação) enquanto o órfão existia
-      expect(subWrites[0].table_name).toBe('worker_commit_probe'); // a sonda vem antes do primeiro claim
+      // a sonda vem antes do primeiro claim. PR 3 (G3, D3-7): a manutenção (job_schedules, INSERT em jobs) também começa
+      // com o portão aberto e pode escrever antes da sonda; a ordem exigida é a da sonda antes do claim (UPDATE em jobs)
+      const firstProbe = subWrites.findIndex((w) => w.table_name === 'worker_commit_probe');
+      const firstClaim = subWrites.findIndex((w) => w.table_name === 'jobs' && w.operation === 'UPDATE');
+      expect(firstProbe).toBeGreaterThanOrEqual(0);
+      expect(firstClaim).toBeGreaterThan(firstProbe);
       await expectSingleExecution(DB, sc);
       expect(events(sc.sub, 'worker.orphan_unresolved')).toEqual([]);
       sc.sub.signal('SIGTERM');
