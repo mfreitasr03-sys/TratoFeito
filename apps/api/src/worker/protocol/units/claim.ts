@@ -26,7 +26,8 @@ export interface ClaimedJob {
  *   abertura ou de aquisição, canal bloqueado): o job continua `queued`, sem tentativa consumida.
  */
 export type ClaimResult =
-  | { readonly kind: 'claimed'; readonly job: ClaimedJob }
+  /** `h`: envio do `UPDATE` do claim (relógio do worker); base do auto-fence do batimento inicial (h + SF, §5). */
+  | { readonly kind: 'claimed'; readonly job: ClaimedJob; readonly h: number }
   | { readonly kind: 'empty' }
   | { readonly kind: 'release_needed'; readonly jobId: string; readonly token: string; readonly t0: number }
   | { readonly kind: 'not_claimed'; readonly outcome: UnitOutcome<ClaimedJob | null>['status'] };
@@ -40,6 +41,7 @@ export interface ClaimDeps extends UnitDeps {
 export async function runClaim(d: ClaimDeps): Promise<ClaimResult> {
   const lim = unitLimits('claim', d.params);
   let t0 = 0;
+  let h = 0;
   const outcome = await d.envelope.run<ClaimedJob | null>({
     kind: 'claim',
     channel: lim.channel,
@@ -48,6 +50,7 @@ export async function runClaim(d: ClaimDeps): Promise<ClaimResult> {
     queryTimeoutMs: lim.queryTimeoutMs,
     acquireTimeoutMs: lim.acquireTimeoutMs,
     body: async (tx) => {
+      h = d.clock.time.now(); // envio do UPDATE do claim: o lease inicial é gravado nele (§5, "No claim, h é…")
       const r = await rows<ClaimedJob & Record<string, unknown>>(tx, CLAIM_SQL, [d.workerId, d.params.leaseSeconds]);
       t0 = d.clock.time.now(); // fim do UPDATE do claim (t0 da liberação adiada, §5)
       return r[0] ?? null;
@@ -55,7 +58,7 @@ export async function runClaim(d: ClaimDeps): Promise<ClaimResult> {
   });
   d.streak?.observe(outcome);
   switch (outcome.status) {
-    case 'committed': return outcome.value ? { kind: 'claimed', job: outcome.value } : { kind: 'empty' };
+    case 'committed': return outcome.value ? { kind: 'claimed', job: outcome.value, h } : { kind: 'empty' };
     case 'commit_unknown':
       // Sem linha no UPDATE não há o que liberar (o COMMIT desconhecido de uma transação sem escrita não muda jobs).
       return outcome.value ? { kind: 'release_needed', jobId: outcome.value.id, token: outcome.value.lease_token, t0 } : { kind: 'not_claimed', outcome: outcome.status };

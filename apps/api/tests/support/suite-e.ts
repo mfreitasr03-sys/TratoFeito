@@ -17,9 +17,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Containment } from '../../src/worker/protocol/contention.js';
 import { runClaim } from '../../src/worker/protocol/units/claim.js';
 import { CLAIM_RELEASE_CAUSE, DeferredReleaseSlot, runClaimRelease } from '../../src/worker/protocol/units/claim-release.js';
-import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL } from '../../src/worker/protocol/units/sql.js';
+import { runHeartbeat } from '../../src/worker/protocol/units/heartbeat.js';
+import { runRevoke } from '../../src/worker/protocol/units/revoke.js';
+import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, PRESTART_RETURN_SQL, REREAD_SQL, REVOKE_COMPLETE_SQL } from '../../src/worker/protocol/units/sql.js';
 import { ManualClock } from './manual-clock.js';
-import { startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './pg-proxy.js';
+import { build, errorFields, startPgProxy, testDbTarget, type PgProxy, type ProxyRules, type ServerAction } from './pg-proxy.js';
 import { installPgRecorder } from './pg-recorder.js';
 import { smallParams } from './protocol-env.js';
 import { insertJob, jobRow, unitsHarness, type UnitsHarness } from './units-harness.js';
@@ -197,6 +199,72 @@ export function defineESuite(config: DbConfig): void {
       } finally { await b.close(); }
     });
 
+    it('(e5b) outro dono com lote aberto (sessão de teste com FOR KEY SHARE, mantida até depois da desistência): a liberação espera até LT, 3 × 55P03 e desiste; job e token de B inalterados; o lote de B confirma', async () => {
+      const id = await insertJob(admin);
+      const { h } = await setup((s) => ({ onClientMessage: (conn, _m, text) => (conn.id === s.claimConn && text === 'COMMIT' ? 'close' : 'pass') }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'release_needed') throw new Error(c.kind);
+      await waitConfirmed(h);
+      const b = unitsHarness({ role: 'app', params: h.params });
+      try {
+        const jb = await runClaim({ ...b.deps, workerId: b.workerId });
+        if (jb.kind !== 'claimed') throw new Error(jb.kind);
+        expect((await runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'initial')).kind).toBe('renewed');
+        const lote = await connect('tf_test_e5b_lote');
+        extra.push(lote);
+        await lote.query('BEGIN');
+        await lote.query('SELECT 1 FROM jobs WHERE id = $1 FOR KEY SHARE', [id]);
+        const before = await jobRow(admin, id);
+        const t = Date.now();
+        const p = runClaimRelease(h.deps, { jobId: c.jobId, token: c.token });
+        expect(await waitsLock(h.app)).toBe(true); // espera o lock (até LT) em cada execução
+        expect(await p).toEqual({ kind: 'gave_up', executions: 3 });
+        expect(Date.now() - t).toBeGreaterThanOrEqual(3 * h.params.lockTimeoutMs + 3000 - 100); // 3 × LT + pausas de 1 s e 2 s
+        expect(await jobRow(admin, id)).toEqual(before); // job e token de B inalterados
+        await lote.query('COMMIT'); // o lote de B confirma normalmente
+        expect((await runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'regular')).kind).toBe('renewed');
+        expect((await jobRow(admin, id)).lease_token).toBe(jb.job.lease_token);
+      } finally { await b.close(); }
+    }, 30_000);
+
+    it('(e5b) outro dono com o batimento pausado entre o UPDATE e o COMMIT (HBQ/1000 > 3 × LT/1000 + 3): a liberação recebe 3 × 55P03 e desiste; o batimento pausado de B termina por 25P03 depois da desistência e conta como falha de batimento de B', async () => {
+      const p6 = smallParams({ lockTimeoutMs: 500, statementTimeoutMs: 1000, idleInTxTimeoutMs: 5000, leaseSeconds: 30, heartbeatSeconds: 10, heartbeatLockTimeoutMs: 500, heartbeatQueryTimeoutMs: 6000 });
+      expect(p6.heartbeatQueryTimeoutMs / 1000).toBeGreaterThan(3 * p6.lockTimeoutMs / 1000 + 3); // condição da variante
+      const id = await insertJob(admin);
+      const { h } = await setup((s) => ({ onClientMessage: (conn, _m, text) => (conn.id === s.claimConn && text === 'COMMIT' ? 'close' : 'pass') }), p6);
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'release_needed') throw new Error(c.kind);
+      await waitConfirmed(h);
+      // B pelo próprio proxy: o COMMIT do batimento inicial de B não é repassado (pausa entre o UPDATE e o COMMIT)
+      const beatConns = new Set<number>();
+      const bProxy = await startPgProxy(testDbTarget(), {
+        onClientMessage: (conn, _m, text) => {
+          if (text === HEARTBEAT_INITIAL_SQL) beatConns.add(conn.id);
+          return text === 'COMMIT' && beatConns.has(conn.id) ? 'drop' : 'pass';
+        },
+      });
+      let bContain: Containment | undefined;
+      const b = unitsHarness({ role: 'app', proxy: bProxy, params: p6, contain: (s) => { void bContain!.start(s); } });
+      bContain = new Containment({ config: b.config, params: b.params, orphans: b.orphans, events: b.cap.events, diag: b.diag, autotestPassed: () => true, timers: new ManualClock().timers });
+      try {
+        const jb = await runClaim({ ...b.deps, workerId: b.workerId });
+        if (jb.kind !== 'claimed') throw new Error(jb.kind);
+        const before = await jobRow(admin, id);
+        let beatDoneAt = 0;
+        const beat = runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'initial').finally(() => { beatDoneAt = Date.now(); });
+        await expect.poll(async () => (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle in transaction'", [b.app])).rows[0].n, { timeout: 3000, interval: 20 }).toBe(1);
+        const r = await runClaimRelease(h.deps, { jobId: c.jobId, token: c.token });
+        const gaveUpAt = Date.now();
+        expect(r).toEqual({ kind: 'gave_up', executions: 3 });
+        expect(await jobRow(admin, id)).toMatchObject({ status: before.status, lease_token: before.lease_token, attempts: before.attempts });
+        const res = await beat;
+        expect(res).toMatchObject({ kind: 'failed' }); // conta como falha de batimento de B
+        expect(beatDoneAt).toBeGreaterThan(gaveUpAt); // termina depois da desistência
+        expect(bProxy.log.some((e) => e.dir === 's2c' && e.type === 'E' && e.text === '25P03' && beatConns.has(e.conn))).toBe(true);
+        expect(await jobRow(admin, id)).toMatchObject({ status: 'running', lease_token: jb.job.lease_token });
+      } finally { await b.close(); await bProxy.close(); }
+    }, 40_000);
+
     it('(e6a) conexão da liberação derrubada durante a espera de lock → nova execução sem releitura sem lock; depois a linha é devolvida', async () => {
       const id = await insertJob(admin);
       let dropOnce = true;
@@ -252,5 +320,140 @@ export function defineESuite(config: DbConfig): void {
       expect(results[0]).toMatchObject({ kind: 'returned', executions: 1 });
       expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 2, prestart_returns: 1 });
     }, 20_000);
+  });
+
+  /**
+   * B-F2-1 (SA §3.4, V364-05 e V365-05): o `25P03` recebido numa consulta ativa e o erro do servidor que encerra a
+   * sessão (severidade FATAL ou PANIC) são resultado desconhecido — o envoltório não envia `ROLLBACK` e a unidade segue o
+   * próprio fluxo (liberação do claim: nova execução direta; revogação: releitura NV9 e nova execução). Erros conhecidos
+   * (ERROR com `ReadyForQuery`) continuam conhecidos. Tudo pelo envoltório real, com o servidor real ou pelo proxy.
+   */
+  describe(`B-F2-1 (${config}) — 25P03 e FATAL/PANIC numa consulta ativa`, () => {
+    it('(e6b) a liberação pausada entre a resposta do SELECT … FOR UPDATE e o UPDATE além de IT → 25P03 pelo listener, nova execução, mesmo desfecho (devolução antes do início)', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      let holdOnce = true;
+      const errs: Record<string, string>[] = [];
+      const { h, proxy, st } = await setup((s) => ({
+        onServerMessage: async (conn, m, ctx) => {
+          if (conn.id === s.claimConn && ctx.pendingQuery === 'COMMIT' && m.type === 'C') return 'close'; // o claim confirmou; resposta perdida
+          if (m.type === 'E') errs.push(errorFields(m));
+          return [m.bytes];
+        },
+        onClientMessage: async (conn, _m, text) => {
+          // pausa além de IT: o Parse do UPDATE (e, atrás dele na fila, Bind/Execute/Sync) só segue depois de IT + 1 s
+          if (text === PRESTART_RETURN_SQL && holdOnce && s.releaseConns.includes(conn.id)) { holdOnce = false; await new Promise((r) => setTimeout(r, 4000)); }
+          return 'pass' as const;
+        },
+      }), smallParams({ lockTimeoutMs: 500, statementTimeoutMs: 5000, idleInTxTimeoutMs: 3000, leaseSeconds: 30 })); // IT < QT (= ST + LT): o servidor encerra por ociosidade antes do prazo do cliente
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'release_needed') throw new Error(c.kind);
+      await waitConfirmed(h);
+      const t = Date.now();
+      const r = await runClaimRelease(h.deps, { jobId: c.jobId, token: c.token });
+      expect(r).toEqual({ kind: 'returned', status: 'queued', prestartReturns: 1, executions: 2 });
+      expect(Date.now() - t).toBeGreaterThanOrEqual(h.params.idleInTxTimeoutMs - 200);
+      expect(st.releaseConns.length).toBe(2);
+      expect(proxy.log.some((e) => e.dir === 's2c' && e.type === 'E' && e.text === '25P03' && e.conn === st.releaseConns[0])).toBe(true);
+      expect(errs).toContainEqual(expect.objectContaining({ C: '25P03', S: 'FATAL' })); // no servidor real, o 25P03 vem com severidade FATAL
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 1, prestart_returns: 1, prestart_error: CLAIM_RELEASE_CAUSE });
+    }, 30_000);
+
+
+    /** Substitui a resposta do servidor à consulta `sql` (na conexão escolhida) pelas mensagens dadas; descarta o resto até o `ReadyForQuery` real. */
+    function replaceResponse(sql: string, pick: (conn: number) => boolean, reply: (conn: { close(): void }) => Buffer[], once = true): ProxyRules['onServerMessage'] {
+      let used = false;
+      const replacing = new Set<number>();
+      return async (conn, m, ctx): Promise<ServerAction> => {
+        if (replacing.has(conn.id)) { if (m.type === 'Z') replacing.delete(conn.id); return []; }
+        if (ctx.pendingQuery === sql && pick(conn.id) && !(once && used)) {
+          used = true;
+          if (m.type !== 'Z') replacing.add(conn.id);
+          return reply(conn);
+        }
+        return [m.bytes];
+      };
+    }
+
+    it('FATAL real (pg_terminate_backend da sessão da liberação esperando o lock) → resultado desconhecido: sem ROLLBACK, nova execução direta, mesmo desfecho', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      const { h, proxy, st } = await setup(() => ({}), smallParams({ lockTimeoutMs: 3000, statementTimeoutMs: 6000, idleInTxTimeoutMs: 15000, leaseSeconds: 30 }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'claimed') throw new Error(c.kind);
+      const lock = await connect('tf_test_bf21_lock');
+      extra.push(lock);
+      await lock.query('BEGIN');
+      await lock.query('SELECT 1 FROM jobs WHERE id = $1 FOR UPDATE', [id]);
+      const p = runClaimRelease(h.deps, { jobId: id, token: c.job.lease_token });
+      expect(await waitsLock(h.app)).toBe(true);
+      const pid = (await admin.query("SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'", [h.app])).rows[0].pid;
+      expect((await admin.query('SELECT pg_terminate_backend($1) AS ok', [pid])).rows[0].ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 300));
+      await lock.query('ROLLBACK');
+      expect(await p).toEqual({ kind: 'returned', status: 'queued', prestartReturns: 1, executions: 2 });
+      expect(proxy.log.some((e) => e.dir === 's2c' && e.type === 'E' && e.text === '57P01' && e.conn === st.releaseConns[0])).toBe(true);
+      expect(proxy.clientQueries(st.releaseConns[0])).not.toContain('ROLLBACK');
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 1, prestart_returns: 1 });
+    }, 30_000);
+
+    it('PANIC injetado (ErrorResponse PANIC e fim da sessão 300 ms depois) → resultado desconhecido, sem ROLLBACK, nova execução', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      const { h, proxy, st } = await setup((s) => ({
+        onServerMessage: replaceResponse(CLAIM_RELEASE_SELECT_SQL, (cid) => s.releaseConns.includes(cid), (conn) => {
+          setTimeout(() => conn.close(), 300);
+          return [build.errorResponse('XX000', 'PANIC injetado pelo proxy de teste', 'PANIC')];
+        }),
+      }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'claimed') throw new Error(c.kind);
+      expect(await runClaimRelease(h.deps, { jobId: id, token: c.job.lease_token })).toEqual({ kind: 'returned', status: 'queued', prestartReturns: 1, executions: 2 });
+      expect(st.releaseConns.length).toBe(2);
+      expect(proxy.clientQueries(st.releaseConns[0])).not.toContain('ROLLBACK');
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 1, prestart_returns: 1 });
+    }, 20_000);
+
+    it('25P03 injetado com severidade ERROR e fim da sessão 300 ms depois (cláusula do SQLSTATE, independente da severidade) → resultado desconhecido, nova execução', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      const { h, proxy, st } = await setup((s) => ({
+        onServerMessage: replaceResponse(CLAIM_RELEASE_SELECT_SQL, (cid) => s.releaseConns.includes(cid), (conn) => {
+          setTimeout(() => conn.close(), 300);
+          return [build.errorResponse('25P03', '25P03 injetado pelo proxy de teste', 'ERROR')];
+        }),
+      }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'claimed') throw new Error(c.kind);
+      expect(await runClaimRelease(h.deps, { jobId: id, token: c.job.lease_token })).toEqual({ kind: 'returned', status: 'queued', prestartReturns: 1, executions: 2 });
+      expect(proxy.clientQueries(st.releaseConns[0])).not.toContain('ROLLBACK');
+    }, 20_000);
+
+    it('erro conhecido (ERROR com ReadyForQuery, mesmo SQLSTATE XX000) continua conhecido: ROLLBACK, sem nova execução (fora do orçamento)', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      const { h, proxy, st } = await setup((s) => ({
+        onServerMessage: replaceResponse(CLAIM_RELEASE_SELECT_SQL, (cid) => s.releaseConns.includes(cid), () => [build.errorResponse('XX000', 'ERROR injetado pelo proxy de teste', 'ERROR'), build.readyForQuery('E')]),
+      }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'claimed') throw new Error(c.kind);
+      expect(await runClaimRelease(h.deps, { jobId: id, token: c.job.lease_token })).toEqual({ kind: 'failed', sqlstate: 'XX000', executions: 1 });
+      expect(st.releaseConns.length).toBe(1);
+      const q = proxy.clientQueries(st.releaseConns[0]);
+      expect(q[q.indexOf(CLAIM_RELEASE_SELECT_SQL) + 1]).toBe('ROLLBACK');
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'running', lease_token: c.job.lease_token });
+    }, 20_000);
+
+    it('revogação: 25P03 numa consulta ativa (UPDATE retido além de IT) → resultado desconhecido → releitura NV9 → nova execução → revogada', async () => {
+      const id = await insertJob(admin, { attempts: 1 });
+      let holdOnce = true;
+      const { h, proxy } = await setup(() => ({
+        onClientMessage: async (_conn, _m, text) => {
+          if (text === REVOKE_COMPLETE_SQL && holdOnce) { holdOnce = false; await new Promise((r) => setTimeout(r, 4000)); }
+          return 'pass' as const;
+        },
+      }), smallParams({ lockTimeoutMs: 500, statementTimeoutMs: 5000, idleInTxTimeoutMs: 3000, leaseSeconds: 30 })); // IT < QT
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'claimed') throw new Error(c.kind);
+      expect(await runRevoke(h.deps, 'complete', { jobId: id, token: c.job.lease_token })).toEqual({ kind: 'revoked', executions: 2 });
+      expect(proxy.log.some((e) => e.dir === 's2c' && e.type === 'E' && e.text === '25P03')).toBe(true);
+      expect(proxy.clientQueries()).toContain(REREAD_SQL); // releitura NV9 entre as execuções
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'succeeded', lease_token: null });
+    }, 30_000);
   });
 }

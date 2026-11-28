@@ -358,15 +358,20 @@ function checkS8(files: Files): string[] {
   return v;
 }
 
-// ---------------------------------------------------------------------------------------------- NA (PR 2c-1)
+// ---------------------------------------------------------------------------------------------- NA (PR 2c-1 → 2c-2 F4)
 /**
- * Não ativação do motor novo no PR 2c-1 (adendo do PR 2c, seção 5): as unidades de posse (`src/worker/protocol/units`)
- * e a leitura dos parâmetros (`src/worker/params-env.ts`) só são importadas de dentro do protocolo e por testes;
- * `src/worker.ts` e `src/shared/jobs.ts` não importam nada do protocolo além do que já importavam. Removida no PR 2c-2,
- * que faz a integração.
+ * Ponto único de ativação do motor novo. No PR 2c-1 (adendo do PR 2c, seção 5) era a não ativação: nada fora do
+ * protocolo importava as unidades, o runtime nem `params-env.ts`. Na F4 do PR 2c-2, que liga o boot, a regra passa a ser:
+ * - as unidades e o runtime só são importados de dentro do protocolo, com uma exceção: `src/worker/entry.ts` importa
+ *   `runtime/boot.ts` (e só ele) do runtime;
+ * - `src/worker/params-env.ts` só é importado por `src/worker/entry.ts`;
+ * - `src/worker.ts` só importa `src/worker/entry.ts` de `src/worker/`, e nada do protocolo;
+ * - `src/shared/jobs.ts` não importa nada de `src/worker/`.
  */
 const UNITS_DIR = `${PROTOCOL_DIR}units/`;
-const NA_GUARDED = new Set(['src/worker.ts', 'src/shared/jobs.ts']);
+const RUNTIME_DIR = `${PROTOCOL_DIR}runtime/`;
+const ENTRY = 'src/worker/entry.ts';
+const BOOT = `${RUNTIME_DIR}boot.ts`;
 function checkNA(files: Files): string[] {
   const v: string[] = [];
   for (const [f, text] of Object.entries(files)) {
@@ -374,10 +379,36 @@ function checkNA(files: Files): string[] {
     for (const im of imports(parse(f, text))) {
       const r = resolveSpec(f, im.spec);
       if (!r) continue;
-      if (r.startsWith(UNITS_DIR) && !isProtocol(f)) v.push(`${f}: importa ${r}`);
-      if (r === 'src/worker/params-env.ts') v.push(`${f}: importa ${r}`);
-      if (NA_GUARDED.has(f) && (r.startsWith(PROTOCOL_DIR) || r.startsWith('src/worker/'))) v.push(`${f}: importa ${r}`);
+      if ((r.startsWith(UNITS_DIR) || r.startsWith(RUNTIME_DIR)) && !isProtocol(f) && !(f === ENTRY && r === BOOT)) v.push(`${f}: importa ${r}`);
+      if (r === 'src/worker/params-env.ts' && f !== ENTRY) v.push(`${f}: importa ${r}`);
+      if (f === 'src/worker.ts' && (r.startsWith(PROTOCOL_DIR) || (r.startsWith('src/worker/') && r !== ENTRY))) v.push(`${f}: importa ${r}`);
+      if (f === 'src/shared/jobs.ts' && r.startsWith('src/worker/')) v.push(`${f}: importa ${r}`);
     }
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- LQ (PR 2c-2)
+/**
+ * Fila anterior fora dos caminhos de produção (PR 2c-2, F1; critério de aceite 5 do F0): nenhum arquivo de `src/` fora
+ * do protocolo tem SQL que atualize `jobs` (as decisões de posse — claim, conclusão, falha, recuperação — são unidades do
+ * protocolo; `enqueue` é `INSERT` e a limpeza é `DELETE` de jobs encerrados); nenhum arquivo de `src/` declara, exporta
+ * ou importa os nomes da fila anterior (`runOne`, `recoverStale`, `startWorker`, `VISIBILITY_TIMEOUT_SECONDS`).
+ */
+const LEGACY_NAMES = new Set(['runOne', 'recoverStale', 'startWorker', 'VISIBILITY_TIMEOUT_SECONDS']);
+const UPDATE_JOBS = /\bUPDATE\s+(?:public\.)?jobs\b/i;
+function checkLQ(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    if (isTest(f) || isScript(f) || !f.startsWith('src/')) continue;
+    const sf = parse(f, text);
+    if (!isProtocol(f) && literals(sf).some((l) => UPDATE_JOBS.test(l))) v.push(`${f}: SQL que atualiza jobs fora do protocolo`);
+    for (const im of imports(sf)) for (const n of im.names) if (LEGACY_NAMES.has(n)) v.push(`${f}: importa ${n}`);
+    visit(sf, (n) => {
+      const name = (ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n) || ts.isClassDeclaration(n)) && n.name && ts.isIdentifier(n.name) ? n.name.text
+        : ts.isExportSpecifier(n) ? n.name.text : undefined;
+      if (name && LEGACY_NAMES.has(name)) v.push(`${f}: declara ${name}`);
+    });
   }
   return v;
 }
@@ -529,14 +560,39 @@ describe('S7 — sem pipeline no pool do protocolo nem nos Client dedicados', ()
   });
 });
 
-describe('NA — motor novo sem conexão ao worker real (PR 2c-1)', () => {
+describe('NA — ponto único de ativação do motor novo (PR 2c-1 → 2c-2 F4)', () => {
   it('código real', () => { expect(checkNA(files)).toEqual([]); });
   it('negativos', () => {
-    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { runClaim } from './worker/protocol/units/claim.js';`))).toHaveLength(2);
+    const w = 'src/worker.ts';
+    expect(checkNA(withFile(w, `${files[w]}\nimport { runClaim } from './worker/protocol/units/claim.js';`))).toHaveLength(2);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { bootWorker } from './worker/protocol/runtime/boot.js';`))).toHaveLength(2);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { readPr2Params } from './worker/params-env.js';`))).toHaveLength(2);
     expect(checkNA(withFile('src/shared/jobs.ts', `${files['src/shared/jobs.ts']}\nimport { unitLimits } from '../worker/protocol/units/timeouts.js';`))).toHaveLength(2);
     expect(checkNA(withFile('src/modules/z.ts', "import { readPr2Params } from '../worker/params-env.js';"))).toHaveLength(1);
-    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
+    expect(checkNA(withFile('src/modules/z.ts', "import { JobLoop } from '../worker/protocol/runtime/loop.js';"))).toHaveLength(1);
+    expect(checkNA(withFile('src/modules/z.ts', "import { bootWorker } from '../worker/protocol/runtime/boot.js';"))).toHaveLength(1);
+    expect(checkNA(withFile(ENTRY, `${files[ENTRY]}\nimport { JobLoop } from './protocol/runtime/loop.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(ENTRY, `${files[ENTRY]}\nimport { runClaim } from './protocol/units/claim.js';`))).toHaveLength(1);
     expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { runClaim } from './units/claim.js';"))).toEqual([]);
+    expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { JobLoop } from './runtime/loop.js';"))).toEqual([]);
+  });
+});
+
+describe('LQ — fila anterior fora dos caminhos de produção (PR 2c-2)', () => {
+  it('código real', () => { expect(checkLQ(files)).toEqual([]); });
+  it('negativos', () => {
+    const j = 'src/shared/jobs.ts';
+    expect(checkLQ(withFile(j, `${files[j]}\nexport async function claim() { await query("UPDATE jobs SET status = 'running' WHERE id = $1", []); }`))).toHaveLength(1);
+    expect(checkLQ(withFile('src/modules/z.ts', 'export const q = `UPDATE public.jobs SET locked_at = now()`;'))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nexport async function runOne() { return false; }`))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nconst recoverStale = 1; export { recoverStale };`))).toHaveLength(2);
+    expect(checkLQ(withFile('src/modules/z.ts', "import { startWorker } from '../shared/jobs.js';"))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nexport const VISIBILITY_TIMEOUT_SECONDS = 900;`))).toHaveLength(1);
+    // positivos: SQL de jobs dentro do protocolo; INSERT e DELETE fora dele; o nome só em teste
+    expect(checkLQ(withFile(`${PROTOCOL_DIR}units/x.ts`, 'export const q = `UPDATE jobs SET status = 1`;'))).toEqual([]);
+    expect(checkLQ(withFile('src/modules/z.ts', 'export const q = `DELETE FROM jobs WHERE id = $1`;'))).toEqual([]);
+    expect(checkLQ(withFile('tests/z.test.ts', 'const runOne = 1;'))).toEqual([]);
   });
 });
 
