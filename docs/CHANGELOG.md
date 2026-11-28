@@ -3,6 +3,10 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Correção da auditoria do PR #25 (S0.2 PR 2c-2, P2-1)
+- **P2-1 — "para de reivindicar" no encerramento:** o laço fazia um claim novo quando o SIGTERM chegava durante a manutenção (recuperação e agendas), porque o passo de claim seguia a manutenção sem conferir o pedido. Agora o laço sai antes do claim quando o encerramento foi pedido durante a manutenção (`runtime/loop.ts`). Nenhum outro comportamento muda.
+- **Teste** (`s02-boot.test.ts`, "P2-1"): SIGTERM com a manutenção lenta em curso → nenhum claim novo depois do pedido, job `queued` com `attempts` e `prestart_returns` inalterados, handler não executado, saída 0. **Mutação** que remove a guarda: detectada (1 claim depois do pedido).
+
 ### Fechamento do PR 2c-2 (S0.2; pendências do F0, decisões e desvios formais; sem mudança em `src/`)
 - **Decisões do responsável:** TJW1/TJW2 **transferidos para o PR 4** (desvio formal; justificativa, risco residual e relação com o TO4 e a D-5 no ROADMAP, registro do PR 2c-2); **TR5** aceito com a cobertura existente (3 réplicas concorrentes em `s02-units`, 5 runtimes no `jobs.test.ts`, execução única entre processos no (m5)/(m12)), sem teste novo; TY3 (e3b2), (m8c) e (m9) implementados; mutações das linhas 170–172 da tabela da TEST_STRATEGY executadas. A TEST_STRATEGY (congelada) não muda.
 - **Registro das decisões do 2c-2:** B-1 (TY3 (m4) → PR 3), B-2 (`jobs.test.ts` só no ponto de entrada), B-3 (5 runtimes no mesmo processo), B-4 (agendas depois da identidade), B-5 (runtime em `worker/protocol/runtime/`), B-6 (`synchronous_commit` lido logo depois do pool, antes de qualquer escrita), A-2 (runbook no DEPLOYMENT), D-F0-1 (TMIG15 no banco MIG), D-F0-2 (`worker.orphan_unresolved` no teto de 20 s), F0-1 a F0-4 (TCOV com 10 tipos, TR3, mutações 170–172, (e5b)/(e6b)) e F0-5/F0-6 (= D-F0-1 e B-1).

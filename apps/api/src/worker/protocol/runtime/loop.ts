@@ -99,6 +99,8 @@ export class JobLoop {
       try {
         const now = this.d.clock.time.now();
         if (this.lastMaintenance === undefined || now - this.lastMaintenance >= every) await this.maintain();
+        // encerramento pedido durante a manutenção: nenhum claim novo (SA §9, SIGTERM passo 1)
+        if (!this.running) break;
         const s = await this.step();
         worked = s.kind === 'cycle' || s.kind === 'released';
       } catch (e) {

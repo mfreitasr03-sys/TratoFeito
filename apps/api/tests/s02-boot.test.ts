@@ -44,7 +44,7 @@ interface Boot {
   run(): Promise<WorkerProcess>;
 }
 /** Dependências do boot: pool do protocolo e `db/pool.ts` com a role da `DATABASE_URL` de teste (a paridade exige a mesma). */
-function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams } = {}): Boot {
+function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams; maintenance?: () => Promise<unknown> } = {}): Boot {
   const cap = captureEvents();
   const exits: number[] = [];
   const registered: number[] = [];
@@ -55,6 +55,7 @@ function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handle
     params, databaseUrl: o.url ?? protocolUrl('app', o.proxy), connectionEnv: {}, appPool, events: cap.events, clock: systemClock,
     host: { hostname: os.hostname(), pid: process.pid },
     handlers: o.handlers ?? (() => undefined),
+    maintenance: o.maintenance,
     registerJobs: async () => { registered.push(cap.log.length); },
     exit: (c) => { exits.push(c); },
     seams: { pollMs: 100, ...o.seams },
@@ -219,6 +220,30 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
       expect(sent.filter((q) => q === REVOKE_COMPLETE_SQL)).toHaveLength(1);
       expect(b.exits).toEqual([0]);
     } finally { proto.query = orig; release(); }
+  }, 40_000);
+
+  it('P2-1: SIGTERM durante a manutenção (lenta) → nenhum claim novo depois do pedido; o job continua queued com attempts inalterado; saída 0', async () => {
+    const px = await proxy();
+    let slow = false;
+    let entered = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const ran: string[] = [];
+    const b = boot({ proxy: px, seams: { maintenanceEveryMs: 200 }, maintenance: async () => { if (slow) { entered = true; await held; } },
+      handlers: (t) => (t === 's02.p21' ? async (_p, ctx) => { ran.push(ctx.jobId); } : undefined) });
+    const w = await b.run();
+    await openAndResume(w);
+    slow = true;
+    await expect.poll(() => entered, { timeout: 10_000, interval: 20 }).toBe(true); // o laço está dentro da manutenção
+    const id = await insertJob(admin, { type: 's02.p21', attempts: 2 });
+    const claimsBefore = px.clientQueries().filter((q) => q === CLAIM_SQL).length;
+    const done = w.shutdown(0, 'SIGTERM'); // pedido com a manutenção em curso
+    await sleep(300);
+    release(); // a manutenção termina depois do pedido
+    expect(await done).toBe(0);
+    expect(px.clientQueries().filter((q) => q === CLAIM_SQL).length).toBe(claimsBefore); // nenhum claim novo
+    expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 2, prestart_returns: 0, lease_token: null });
+    expect(ran).toEqual([]);
   }, 40_000);
 
   it('claim confirmado com o batimento inicial não confirmado: devolução graceful de uma execução, o handler não roda, saída 0', async () => {
