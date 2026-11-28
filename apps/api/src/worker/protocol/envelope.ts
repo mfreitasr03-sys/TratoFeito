@@ -203,6 +203,11 @@ function isQueryTimeout(e: unknown): boolean {
   return e instanceof Error && !(e as { code?: string }).code && /query read timeout/i.test(e.message);
 }
 
+/** Erro do servidor que encerra a sessão: 25P03 (ociosidade em transação) ou severidade FATAL/PANIC. */
+function endsSession(e: Error & { code: string; severity?: string }): boolean {
+  return e.code === '25P03' || e.severity === 'FATAL' || e.severity === 'PANIC';
+}
+
 function isServerError(e: unknown): e is Error & { code: string; severity?: string } {
   const code = (e as { code?: unknown } | null)?.code;
   return e instanceof Error && typeof code === 'string' && code.length === 5;
@@ -458,7 +463,9 @@ export class UnitEnvelope {
         try {
           return await loan.client.query<R>({ text, values, query_timeout: spec.queryTimeoutMs } as pg.QueryConfig);
         } catch (e) {
-          if (isQueryTimeout(e) || loan.ended || loan.localDestroyed || !isServerError(e)) state.unknown = true;
+          // SA §3.4 (V364-05, V365-05): o 25P03 recebido numa consulta ativa e o erro que encerra a sessão (FATAL/PANIC,
+          // como 57P01) são tratados como perda de conexão: resultado desconhecido (o `'end'` pode chegar depois da rejeição)
+          if (isQueryTimeout(e) || loan.ended || loan.localDestroyed || !isServerError(e) || endsSession(e)) state.unknown = true;
           throw e;
         } finally {
           state.active = false;
