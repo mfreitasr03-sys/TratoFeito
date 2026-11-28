@@ -17,7 +17,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Containment } from '../../src/worker/protocol/contention.js';
 import { runClaim } from '../../src/worker/protocol/units/claim.js';
 import { CLAIM_RELEASE_CAUSE, DeferredReleaseSlot, runClaimRelease } from '../../src/worker/protocol/units/claim-release.js';
-import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL } from '../../src/worker/protocol/units/sql.js';
+import { runHeartbeat } from '../../src/worker/protocol/units/heartbeat.js';
+import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL } from '../../src/worker/protocol/units/sql.js';
 import { ManualClock } from './manual-clock.js';
 import { startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './pg-proxy.js';
 import { installPgRecorder } from './pg-recorder.js';
@@ -196,6 +197,72 @@ export function defineESuite(config: DbConfig): void {
         expect(await jobRow(admin, id)).toEqual(before);
       } finally { await b.close(); }
     });
+
+    it('(e5b) outro dono com lote aberto (sessão de teste com FOR KEY SHARE, mantida até depois da desistência): a liberação espera até LT, 3 × 55P03 e desiste; job e token de B inalterados; o lote de B confirma', async () => {
+      const id = await insertJob(admin);
+      const { h } = await setup((s) => ({ onClientMessage: (conn, _m, text) => (conn.id === s.claimConn && text === 'COMMIT' ? 'close' : 'pass') }));
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'release_needed') throw new Error(c.kind);
+      await waitConfirmed(h);
+      const b = unitsHarness({ role: 'app', params: h.params });
+      try {
+        const jb = await runClaim({ ...b.deps, workerId: b.workerId });
+        if (jb.kind !== 'claimed') throw new Error(jb.kind);
+        expect((await runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'initial')).kind).toBe('renewed');
+        const lote = await connect('tf_test_e5b_lote');
+        extra.push(lote);
+        await lote.query('BEGIN');
+        await lote.query('SELECT 1 FROM jobs WHERE id = $1 FOR KEY SHARE', [id]);
+        const before = await jobRow(admin, id);
+        const t = Date.now();
+        const p = runClaimRelease(h.deps, { jobId: c.jobId, token: c.token });
+        expect(await waitsLock(h.app)).toBe(true); // espera o lock (até LT) em cada execução
+        expect(await p).toEqual({ kind: 'gave_up', executions: 3 });
+        expect(Date.now() - t).toBeGreaterThanOrEqual(3 * h.params.lockTimeoutMs + 3000 - 100); // 3 × LT + pausas de 1 s e 2 s
+        expect(await jobRow(admin, id)).toEqual(before); // job e token de B inalterados
+        await lote.query('COMMIT'); // o lote de B confirma normalmente
+        expect((await runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'regular')).kind).toBe('renewed');
+        expect((await jobRow(admin, id)).lease_token).toBe(jb.job.lease_token);
+      } finally { await b.close(); }
+    }, 30_000);
+
+    it('(e5b) outro dono com o batimento pausado entre o UPDATE e o COMMIT (HBQ/1000 > 3 × LT/1000 + 3): a liberação recebe 3 × 55P03 e desiste; o batimento pausado de B termina por 25P03 depois da desistência e conta como falha de batimento de B', async () => {
+      const p6 = smallParams({ lockTimeoutMs: 500, statementTimeoutMs: 1000, idleInTxTimeoutMs: 5000, leaseSeconds: 30, heartbeatSeconds: 10, heartbeatLockTimeoutMs: 500, heartbeatQueryTimeoutMs: 6000 });
+      expect(p6.heartbeatQueryTimeoutMs / 1000).toBeGreaterThan(3 * p6.lockTimeoutMs / 1000 + 3); // condição da variante
+      const id = await insertJob(admin);
+      const { h } = await setup((s) => ({ onClientMessage: (conn, _m, text) => (conn.id === s.claimConn && text === 'COMMIT' ? 'close' : 'pass') }), p6);
+      const c = await runClaim({ ...h.deps, workerId: h.workerId });
+      if (c.kind !== 'release_needed') throw new Error(c.kind);
+      await waitConfirmed(h);
+      // B pelo próprio proxy: o COMMIT do batimento inicial de B não é repassado (pausa entre o UPDATE e o COMMIT)
+      const beatConns = new Set<number>();
+      const bProxy = await startPgProxy(testDbTarget(), {
+        onClientMessage: (conn, _m, text) => {
+          if (text === HEARTBEAT_INITIAL_SQL) beatConns.add(conn.id);
+          return text === 'COMMIT' && beatConns.has(conn.id) ? 'drop' : 'pass';
+        },
+      });
+      let bContain: Containment | undefined;
+      const b = unitsHarness({ role: 'app', proxy: bProxy, params: p6, contain: (s) => { void bContain!.start(s); } });
+      bContain = new Containment({ config: b.config, params: b.params, orphans: b.orphans, events: b.cap.events, diag: b.diag, autotestPassed: () => true, timers: new ManualClock().timers });
+      try {
+        const jb = await runClaim({ ...b.deps, workerId: b.workerId });
+        if (jb.kind !== 'claimed') throw new Error(jb.kind);
+        const before = await jobRow(admin, id);
+        let beatDoneAt = 0;
+        const beat = runHeartbeat(b.deps, b.hb, { jobId: id, token: jb.job.lease_token }, 'initial').finally(() => { beatDoneAt = Date.now(); });
+        await expect.poll(async () => (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle in transaction'", [b.app])).rows[0].n, { timeout: 3000, interval: 20 }).toBe(1);
+        const r = await runClaimRelease(h.deps, { jobId: c.jobId, token: c.token });
+        const gaveUpAt = Date.now();
+        expect(r).toEqual({ kind: 'gave_up', executions: 3 });
+        expect(await jobRow(admin, id)).toMatchObject({ status: before.status, lease_token: before.lease_token, attempts: before.attempts });
+        const res = await beat;
+        expect(res).toMatchObject({ kind: 'failed' }); // conta como falha de batimento de B
+        expect(beatDoneAt).toBeGreaterThan(gaveUpAt); // termina depois da desistência
+        expect(bProxy.log.some((e) => e.dir === 's2c' && e.type === 'E' && e.text === '25P03' && beatConns.has(e.conn))).toBe(true);
+        expect(await jobRow(admin, id)).toMatchObject({ status: 'running', lease_token: jb.job.lease_token });
+      } finally { await b.close(); await bProxy.close(); }
+    }, 40_000);
 
     it('(e6a) conexão da liberação derrubada durante a espera de lock → nova execução sem releitura sem lock; depois a linha é devolvida', async () => {
       const id = await insertJob(admin);

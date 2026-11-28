@@ -9,13 +9,14 @@ import { runRevoke, type RevokeResult } from '../units/revoke.js';
 /**
  * Ciclo de posse de um job reivindicado (SYSTEM_ARCHITECTURE §5 e §9, "Heartbeat no caminho normal"; PR 2c-2, F1):
  *
- * 1. batimento inicial, repetido (pausa de HBL, `query_timeout` QT_HB) até confirmar ou até h + SF (h do claim);
+ * 1. batimento inicial, repetido (pausa de HBL, `query_timeout` QT_HB) até confirmar ou até h + SF (h do claim); em
+ *    h + SF um timer destrói a conexão dedicada mesmo com batimento em voo (`envelope.abortLocal('heartbeat')`);
  *    0 linhas → nada executa; sem confirmação no prazo → devolução antes do início pela tarefa graceful (vaga única),
  *    sem esperar por ela;
  * 2. só então o `payload` é interpretado (o claim devolve `payload::text`, V368-03);
  * 3. o handler roda fora do protocolo (`handler_outside`) com `ctx = { jobId, attempt, signal }`;
- * 4. durante o handler, o heartbeat regular é do `HeartbeatDriver` (timer encadeado e auto-fence: PR 2c-2, F2); com 0
- *    linhas, `signal` é abortado e nenhuma escrita de estado do job é feita a partir daí;
+ * 4. durante o handler, o heartbeat regular é do `HeartbeatDriver` (timer encadeado e auto-fence por SF); com 0 linhas
+ *    ou com o auto-fence, `signal` é abortado e nenhuma escrita de estado do job é feita a partir daí;
  * 5. ao fim do handler: o driver para e o batimento em voo é aguardado; posse perdida → sem escrita final; senão,
  *    revogação (conclusão ou falha), com o orçamento de 3 execuções da unidade.
  *
@@ -35,7 +36,7 @@ export type HandlerLookup = (type: string) => RuntimeHandler | undefined;
 export interface HeartbeatSession {
   stop(): Promise<{ readonly lost: boolean }>;
 }
-/** Fonte do heartbeat regular. O timer encadeado com auto-fence é da etapa F2; sem driver, não há batimento regular. */
+/** Fonte do heartbeat regular. Em produção, `ChainedHeartbeat` (`heartbeat-timer.ts`): timer encadeado e auto-fence. */
 export interface HeartbeatDriver {
   start(target: BeatTarget & { readonly h: number }, onLost: () => void): HeartbeatSession;
 }
@@ -44,7 +45,7 @@ export interface CycleDeps extends UnitDeps {
   readonly heartbeat: HeartbeatConnection;
   readonly handlers: HandlerLookup;
   readonly graceful: GracefulSlot;
-  readonly driver?: HeartbeatDriver;
+  readonly driver: HeartbeatDriver;
 }
 
 export type CycleResult =
@@ -63,22 +64,34 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   const deadline = h + d.params.selfFenceSeconds * 1000;
   let hu = h;
   let renewedAt: number;
-  for (;;) {
-    const r = await runHeartbeat(d, d.heartbeat, target, 'initial');
-    if (r.kind === 'renewed') { renewedAt = r.h; break; }
-    if (r.kind === 'lost') {
-      d.events('job.not_started', 'warn', { ...ev, reason: 'lost' });
-      return { kind: 'not_started', reason: 'lost' };
+  let expired = false;
+  let beating = false;
+  const sf = d.clock.timers.setTimer(Math.max(0, deadline - d.clock.time.now()), () => {
+    expired = true;
+    if (beating) d.envelope.abortLocal('heartbeat');
+  });
+  try {
+    for (;;) {
+      beating = true;
+      const r = await runHeartbeat(d, d.heartbeat, target, 'initial').finally(() => { beating = false; });
+      if (r.kind === 'renewed') { renewedAt = r.h; break; }
+      if (r.kind === 'lost') {
+        d.events('job.not_started', 'warn', { ...ev, reason: 'lost' });
+        return { kind: 'not_started', reason: 'lost' };
+      }
+      if (r.h) hu = r.h;
+      if (expired || d.clock.time.now() + d.params.heartbeatLockTimeoutMs >= deadline) return startGraceful(d, job, hu, ev);
+      await pause(d.clock, d.params.heartbeatLockTimeoutMs);
+      if (expired) return startGraceful(d, job, hu, ev);
     }
-    if (r.h) hu = r.h;
-    if (d.clock.time.now() + d.params.heartbeatLockTimeoutMs >= deadline) return startGraceful(d, job, hu, ev);
-    await pause(d.clock, d.params.heartbeatLockTimeoutMs);
+  } finally {
+    d.clock.timers.clearTimer(sf);
   }
 
   // 2.–3. payload só agora; handler fora do protocolo
   const ac = new AbortController();
   let lost = false;
-  const session = d.driver?.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
+  const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
   let failure: unknown;
   let failed = false;
   try {
@@ -93,7 +106,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   }
 
   // 5. driver parado e batimento em voo aguardado antes de qualquer escrita final
-  if (session && (await session.stop()).lost) lost = true;
+  if ((await session.stop()).lost) lost = true;
   if (lost) {
     d.events('job.lease_lost', 'warn', ev);
     return { kind: 'lost' };

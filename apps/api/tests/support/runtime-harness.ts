@@ -11,6 +11,7 @@ import { DeferredReleaseSlot } from '../../src/worker/protocol/units/claim-relea
 import { GracefulSlot } from '../../src/worker/protocol/units/prestart-graceful.js';
 import { RecoveryState, runRecovery } from '../../src/worker/protocol/units/recovery.js';
 import type { HandlerLookup, HeartbeatDriver } from '../../src/worker/protocol/runtime/job-cycle.js';
+import { ChainedHeartbeat } from '../../src/worker/protocol/runtime/heartbeat-timer.js';
 import { JobLoop, type LoopDeps, type WorkPermit } from '../../src/worker/protocol/runtime/loop.js';
 import type { HarnessOptions } from './protocol-harness.js';
 import { unitsHarness } from './units-harness.js';
@@ -38,7 +39,7 @@ export function runtimeHarness(o: RuntimeHarnessOptions = {}) {
     deferred: new DeferredReleaseSlot(u.deps),
     recovery,
     permit: o.permit ?? OPEN_PERMIT_FOR_TESTS,
-    driver: o.driver,
+    driver: o.driver ?? new ChainedHeartbeat({ ...u.deps, heartbeat: u.hb }),
     maintenance: o.maintenance,
     pollMs: o.pollMs,
     maintenanceEveryMs: o.maintenanceEveryMs,
