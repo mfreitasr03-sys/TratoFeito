@@ -6,6 +6,7 @@
  * Gatilhos de teste (`tf_test_*`) só no banco de teste, removidos no fim. A observação do TY1 executa `current_setting`
  * na mesma transação, imediatamente antes da instrução observada (wrapper em `pg.Client.prototype.query`).
  */
+import { PROTOCOL_POOL_MAX } from '../src/worker/protocol/protocol-pool.js';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OrphanRegistry } from '../src/worker/protocol/channels.js';
@@ -311,7 +312,7 @@ describe('TY3 (h) — limites no cliente: QT e CA', () => {
     const { h } = await setup(undefined);
     await insertJob(admin);
     const held: pg.PoolClient[] = [];
-    for (let i = 0; i < 8; i++) held.push(await h.pool.connect());
+    for (let i = 0; i < PROTOCOL_POOL_MAX; i++) held.push(await h.pool.connect()); // PR 3 (G2, D3-7): max 10 (era o literal 8)
     const t0 = Date.now();
     expect(await runClaim({ ...h.deps, workerId: h.workerId })).toEqual({ kind: 'not_claimed', outcome: 'acquire_failed' });
     expect(Date.now() - t0).toBeGreaterThanOrEqual(h.params.acquireTimeoutMs - 50);

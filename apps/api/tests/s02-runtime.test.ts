@@ -232,14 +232,15 @@ describe('JobLoop — laço de posse', () => {
     const r = rt({ permit: { claimAllowed: () => true, gateOpen: () => gate }, maintenance: async () => { ctxs.push(currentProtocolContext()?.kind); } });
     const id = await insertJob(admin, { type: 's02.rt', status: 'running', attempts: 1 });
     await admin.query("UPDATE jobs SET locked_at = now() - interval '1 hour', locked_by = 'morto' WHERE id = $1", [id]);
-    await r.loop.maintain();
+    await r.maint.runOnce();
     expect((await jobRow(admin, id)).status).toBe('running'); // portão fechado: sem recuperação
     gate = true;
-    await r.loop.maintain();
+    await r.maint.runOnce();
     expect((await jobRow(admin, id)).status).toBe('queued');
     expect(ctxs).toEqual(['handler_outside', 'handler_outside']);
   });
 
+  // PR 3 (G2, D3-7): a manutenção tem laço próprio; o teste liga os dois laços (antes, o JobLoop a rodava no início)
   it('start/stop: executa os jobs prontos, roda a manutenção e para sem deixar passo em curso', async () => {
     const done: number[] = [];
     let maint = 0;
@@ -248,8 +249,10 @@ describe('JobLoop — laço de posse', () => {
     for (let k = 0; k < 3; k++) await admin.query(`INSERT INTO jobs (type, payload) VALUES ('s02.rt', $1)`, [JSON.stringify({ k })]);
     r.loop.start();
     r.loop.start(); // idempotente
+    r.maint.start();
+    r.maint.start(); // idempotente
     await expect.poll(async () => (await admin.query("SELECT count(*)::int AS n FROM jobs WHERE status = 'succeeded'")).rows[0].n, { timeout: 10_000 }).toBe(3);
-    await r.loop.stop();
+    await Promise.all([r.loop.stop(), r.maint.stop()]);
     expect(done.sort()).toEqual([0, 1, 2]);
     expect(maint).toBe(1);
   });

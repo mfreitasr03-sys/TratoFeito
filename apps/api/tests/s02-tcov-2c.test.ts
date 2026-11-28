@@ -132,7 +132,7 @@ describe('TCOV (PR 2c) — os 10 tipos com a role hostil', () => {
       expect((await runHeartbeat(r.deps, r.hb, { jobId: cf.job.id, token: cf.job.lease_token }, 'initial')).kind).toBe('renewed');
       expect(await runRevoke(r.deps, 'graceful', { jobId: cf.job.id, token: cf.job.lease_token })).toMatchObject({ kind: 'revoked' });
       // recovery (job g, linha legada), pelo passo de manutenção do laço (portão aberto)
-      await r.loop.maintain();
+      await r.maint.runOnce();
     } finally {
       for (const l of locks) await l.end().catch(() => {});
       rec.uninstall(); ctx.uninstall();

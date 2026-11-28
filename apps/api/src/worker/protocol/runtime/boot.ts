@@ -64,8 +64,10 @@ export interface BootDeps {
   readonly handlers: HandlerLookup;
   /** Registro dos handlers e das agendas (B-4). */
   registerJobs(): Promise<void>;
-  /** Passo fora do protocolo da manutenção do PR 2 (as agendas). */
+  /** Passo fora do protocolo da manutenção (as agendas), no laço de manutenção. */
   readonly maintenance?: () => Promise<unknown>;
+  /** MI e MJ do laço de manutenção, em ms (PR 3; do ambiente, R-MI e R-MJ). Ausente: 30 s e 5 s. */
+  readonly maintenanceSchedule?: { readonly intervalMs: number; readonly jitterMs: number };
   /** Saída do processo (`process.exit` no ponto de entrada). */
   exit(code: number): void;
   /** Pontos só de teste (sorteio, leitura do servidor, fábricas internas e prazos); vazio em produção. */
@@ -78,6 +80,7 @@ export interface BootSeams {
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly pollMs?: number;
+  /** MI em ms, com jitter 0 (só testes; em produção, MI ± MJ de `maintenanceSchedule`). */
   readonly maintenanceEveryMs?: number;
   readonly ceilingMs?: number;
 }
@@ -149,7 +152,10 @@ export async function bootWorker(d: BootDeps): Promise<WorkerProcess> {
       pool: a.pool, config: a.config, params, workerId, diag, events, clock: d.clock,
       autotestPassed: () => true, // o runtime só existe depois do autoteste aprovado
       handlers: d.handlers, maintenance: d.maintenance,
-      pollMs: d.seams?.pollMs, maintenanceEveryMs: d.seams?.maintenanceEveryMs,
+      pollMs: d.seams?.pollMs,
+      ...(d.seams?.maintenanceEveryMs !== undefined
+        ? { maintenanceIntervalMs: d.seams.maintenanceEveryMs, maintenanceJitterMs: 0 }
+        : { maintenanceIntervalMs: d.maintenanceSchedule?.intervalMs, maintenanceJitterMs: d.maintenanceSchedule?.jitterMs }),
       envelopeFactory: d.seams?.envelopeFactory, sweepFactory: d.seams?.sweepFactory,
     });
     const lists = runtime.envelope.sqlstateLists;

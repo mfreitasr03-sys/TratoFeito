@@ -12,16 +12,18 @@ import { GracefulSlot } from '../../src/worker/protocol/units/prestart-graceful.
 import { RecoveryState, runRecovery } from '../../src/worker/protocol/units/recovery.js';
 import type { HandlerLookup, HeartbeatDriver } from '../../src/worker/protocol/runtime/job-cycle.js';
 import { ChainedHeartbeat } from '../../src/worker/protocol/runtime/heartbeat-timer.js';
-import { JobLoop, type LoopDeps, type WorkPermit } from '../../src/worker/protocol/runtime/loop.js';
+import { JobLoop, type GatePermit, type LoopDeps, type WorkPermit } from '../../src/worker/protocol/runtime/loop.js';
+import { MaintenanceLoop, type MaintenanceDeps } from '../../src/worker/protocol/runtime/maintenance-loop.js';
 import type { HarnessOptions } from './protocol-harness.js';
 import { unitsHarness } from './units-harness.js';
 
-export const OPEN_PERMIT_FOR_TESTS: WorkPermit = Object.freeze({ claimAllowed: () => true, gateOpen: () => true });
+export const OPEN_PERMIT_FOR_TESTS: WorkPermit & GatePermit = Object.freeze({ claimAllowed: () => true, gateOpen: () => true });
 
 export interface RuntimeHarnessOptions extends HarnessOptions {
   handlers?: HandlerLookup;
   driver?: HeartbeatDriver;
-  permit?: WorkPermit;
+  /** `claimAllowed` para o laço de claims; `gateOpen` para o laço de manutenção (PR 3). */
+  permit?: WorkPermit & GatePermit;
   maintenance?: () => Promise<unknown>;
   pollMs?: number;
   maintenanceEveryMs?: number;
@@ -37,14 +39,17 @@ export function runtimeHarness(o: RuntimeHarnessOptions = {}) {
     handlers: o.handlers ?? handlerFor,
     graceful: new GracefulSlot(u.deps),
     deferred: new DeferredReleaseSlot(u.deps),
-    recovery,
     permit: o.permit ?? OPEN_PERMIT_FOR_TESTS,
     driver: o.driver ?? new ChainedHeartbeat({ ...u.deps, heartbeat: u.hb }),
-    maintenance: o.maintenance,
     pollMs: o.pollMs,
-    maintenanceEveryMs: o.maintenanceEveryMs,
   };
   const loop = new JobLoop(deps);
+  // PR 3 (G2): a manutenção saiu do JobLoop para o laço próprio; mesmo portão, mesmo estado de recuperação
+  const maintDeps: MaintenanceDeps = {
+    ...u.deps, permit: o.permit ?? OPEN_PERMIT_FOR_TESTS, recovery, schedules: o.maintenance,
+    intervalMs: o.maintenanceEveryMs, jitterMs: 0,
+  };
+  const maint = new MaintenanceLoop(maintDeps);
   /** Um ciclo completo: claim → batimento inicial → handler → revogação. `false` quando não havia job a reivindicar. */
   const runOneCycle = async (): Promise<boolean> => {
     const s = await loop.step();
@@ -52,7 +57,7 @@ export function runtimeHarness(o: RuntimeHarnessOptions = {}) {
   };
   /** Recuperação (R-a)/(R-b) desta instância, pela unidade `recovery`. */
   const recoverNow = () => runRecovery(deps, recovery);
-  return { ...u, deps, loop, runOneCycle, recoverNow };
+  return { ...u, deps, loop, maint, runOneCycle, recoverNow };
 }
 export type RuntimeHarness = ReturnType<typeof runtimeHarness>;
 
@@ -99,7 +104,9 @@ export function composedRuntime(o: ComposedOptions = {}) {
     pool, config, params, workerId, diag, events: cap.events, clock: systemClock,
     autotestPassed: o.autotestPassed ?? (() => true),
     handlers: o.handlers ?? handlerFor,
-    maintenance: o.maintenance, pollMs: o.pollMs ?? 100, maintenanceEveryMs: o.maintenanceEveryMs,
+    maintenance: o.maintenance, pollMs: o.pollMs ?? 100,
+    // PR 3 (G2): `maintenanceEveryMs` dos testes = MI sem jitter
+    maintenanceIntervalMs: o.maintenanceEveryMs, maintenanceJitterMs: o.maintenanceEveryMs === undefined ? undefined : 0,
     envelopeFactory: (d) => createTestEnvelope(d),
   });
   const close = async () => { await rt.stop(); await pool.end().catch(() => {}); };

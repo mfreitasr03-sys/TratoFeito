@@ -222,7 +222,8 @@ describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decis
       if (k === 'claim') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
     }
     expect(unitLimits('heartbeat', p)).toMatchObject({ queryTimeoutMs: 12000, acquireTimeoutMs: 10000, channel: 'heartbeat', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
-    expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'job_unit', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
+    expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'maintenance', // PR 3 (G2): laço de manutenção
+      timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
     expect(unitLimits('claim', p)).toMatchObject({ queryTimeoutMs: 35000, acquireTimeoutMs: 5000, channel: 'job_unit' });
     expect(unitLimits('prestart_return_graceful', p).channel).toBe('graceful');
     expect(unitLimits('revoke_graceful', p).channel).toBe('graceful');

@@ -222,6 +222,10 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
     } finally { proto.query = orig; release(); }
   }, 40_000);
 
+  // PR 3 (G2, D3-7): a manutenção saiu do laço de claims, que agora segue livre enquanto ela roda. O job passa a ser
+  // inserido DEPOIS do pedido e de o passo de claim em curso terminar (SA §9, passo 1: o passo em curso termina; antes,
+  // o laço preso na manutenção garantia que não houvesse passo em curso); as asserções são as mesmas, e o encerramento
+  // também espera o ciclo de manutenção em curso.
   it('P2-1: SIGTERM durante a manutenção (lenta) → nenhum claim novo depois do pedido; o job continua queued com attempts inalterado; saída 0', async () => {
     const px = await proxy();
     let slow = false;
@@ -234,11 +238,16 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
     const w = await b.run();
     await openAndResume(w);
     slow = true;
-    await expect.poll(() => entered, { timeout: 10_000, interval: 20 }).toBe(true); // o laço está dentro da manutenção
+    await expect.poll(() => entered, { timeout: 10_000, interval: 20 }).toBe(true); // o laço de manutenção está no passo lento
+    const done = w.shutdown(0, 'SIGTERM'); // pedido com a manutenção em curso
+    await w.runtime.loop.stop(); // o passo de claim que já estava em curso no pedido termina
     const id = await insertJob(admin, { type: 's02.p21', attempts: 2 });
     const claimsBefore = px.clientQueries().filter((q) => q === CLAIM_SQL).length;
-    const done = w.shutdown(0, 'SIGTERM'); // pedido com a manutenção em curso
     await sleep(300);
+    let finished = false;
+    void done.then(() => { finished = true; });
+    await sleep(50);
+    expect(finished).toBe(false); // o encerramento espera o ciclo de manutenção em curso
     release(); // a manutenção termina depois do pedido
     expect(await done).toBe(0);
     expect(px.clientQueries().filter((q) => q === CLAIM_SQL).length).toBe(claimsBefore); // nenhum claim novo

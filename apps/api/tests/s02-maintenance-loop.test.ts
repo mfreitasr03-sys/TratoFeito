@@ -1,0 +1,133 @@
+/**
+ * S0.2 PR 3 (G2) — laço de manutenção próprio (SYSTEM_ARCHITECTURE §9, "Manutenção (PR 3)"; §3.4, canal 6): timer
+ * encadeado sem sobreposição, MI ± MJ, passos isolados (TMT3), erro no máximo uma vez por minuto por passo, portão.
+ * Puro: relógio manual, envoltório falso (sem banco). O TMT1 (job longo não para a manutenção) roda no runtime
+ * composto, em `s02-runtime-f3.test.ts`.
+ */
+import { describe, expect, it } from 'vitest';
+import { OrphanRegistry } from '../src/worker/protocol/channels.js';
+import type { UnitEnvelope } from '../src/worker/protocol/envelope.js';
+import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
+import { MaintenanceLoop, type MaintenanceDeps } from '../src/worker/protocol/runtime/maintenance-loop.js';
+import { RecoveryState } from '../src/worker/protocol/units/recovery.js';
+import { unitLimits } from '../src/worker/protocol/units/timeouts.js';
+import { macrotaskTurn, ManualClock } from './support/manual-clock.js';
+
+type Ev = { event: string; fields: Record<string, unknown> };
+
+function setup(o: { gate?: () => boolean; envelopeRun?: (spec: { channel: string }) => Promise<unknown>; schedules?: () => Promise<unknown>; random?: () => number } = {}) {
+  const clock = new ManualClock();
+  const evs: Ev[] = [];
+  const events = (event: string, _l: unknown, fields: Record<string, unknown> = {}) => { evs.push({ event, fields }); };
+  const channels: string[] = [];
+  const envelope = {
+    run: async (spec: { channel: string }) => { channels.push(spec.channel); return o.envelopeRun ? o.envelopeRun(spec) : { status: 'committed', value: { ra: [], rb: [], evidence: 0 } }; },
+  } as unknown as UnitEnvelope;
+  const d: MaintenanceDeps = {
+    envelope, params: deriveParams({ ...DEFAULT_PROTOCOL_PARAMS }), events: events as never, clock, orphans: new OrphanRegistry(clock.time, events as never),
+    permit: { gateOpen: o.gate ?? (() => true) }, recovery: new RecoveryState(), schedules: o.schedules,
+    intervalMs: 30_000, jitterMs: 5_000, random: o.random ?? (() => 0.5),
+  };
+  return { clock, evs, channels, loop: new MaintenanceLoop(d) };
+}
+/** O primeiro ciclo é agendado com atraso 0; o relógio manual o vence em 1 ms (PR2A-11). */
+const first = (c: ManualClock) => { c.advanceTime(1); c.runDueTimers(); };
+const settle = async () => { for (let i = 0; i < 20; i++) await macrotaskTurn(); };
+const errs = (evs: Ev[]) => evs.filter((e) => e.event === 'worker.maintenance_error');
+
+describe('PR 3 (G2) — laço de manutenção', () => {
+  it('canal maintenance na recuperação; MI ± MJ com jitter uniforme', () => {
+    expect(unitLimits('recovery', deriveParams({ ...DEFAULT_PROTOCOL_PARAMS })).channel).toBe('maintenance');
+    for (const [u, want] of [[0, 25_000], [0.5, 30_000], [0.25, 27_500], [0.9999999, 35_000]] as const) {
+      expect(setup({ random: () => u }).loop.nextDelayMs()).toBe(want);
+    }
+  });
+
+  it('timer encadeado: primeiro ciclo no start; nenhum ciclo novo com o anterior em curso; o próximo vem MI ± MJ depois do FIM do anterior', async () => {
+    let release!: () => void;
+    let calls = 0;
+    const s = setup({ random: () => 0, schedules: async () => { calls++; if (calls === 1) await new Promise<void>((r) => { release = r; }); } });
+    s.loop.start();
+    s.loop.start(); // idempotente
+    expect(s.clock.pendingDue()).toHaveLength(1);
+    first(s.clock);
+    await settle();
+    expect(calls).toBe(1);
+    expect(s.clock.pendingDue()).toEqual([]); // ciclo em curso: nada agendado
+    s.clock.advanceTime(120_000);
+    expect(s.clock.runDueTimers()).toBe(0); // sem sobreposição, por mais que o ciclo demore
+    const endAt = s.clock.time.now();
+    release();
+    await settle();
+    expect(s.loop.completedCycles).toBe(1);
+    expect(s.clock.pendingDue()).toEqual([endAt + 25_000]);
+    s.clock.advanceTime(24_999);
+    expect(s.clock.runDueTimers()).toBe(0);
+    s.clock.advanceTime(1);
+    s.clock.runDueTimers();
+    await settle();
+    expect(calls).toBe(2);
+    await s.loop.stop();
+  });
+
+  it('TMT3: erro num passo não interrompe os demais nem o laço; worker.maintenance_error no máximo 1/min por passo, com os suprimidos', async () => {
+    let sched = 0;
+    const s = setup({
+      envelopeRun: async () => { throw Object.assign(new Error('falha de recuperação'), { code: '57014' }); },
+      schedules: async () => { sched++; throw new Error('falha das agendas'); },
+    });
+    s.loop.start();
+    first(s.clock);
+    await settle();
+    expect(sched).toBe(1); // a falha da recuperação não impediu as agendas
+    expect(errs(s.evs).map((e) => e.fields)).toEqual([
+      { step: 'recovery', error: 'falha de recuperação', sqlstate: '57014', suppressed: 0 },
+      { step: 'schedules', error: 'falha das agendas', sqlstate: null, suppressed: 0 },
+    ]);
+    expect(s.loop.completedCycles).toBe(1);
+    s.clock.advanceTime(30_000); s.clock.runDueTimers(); await settle(); // segundo ciclo, dentro do minuto
+    expect(sched).toBe(2);
+    expect(errs(s.evs)).toHaveLength(2);
+    s.clock.advanceTime(30_000); s.clock.runDueTimers(); await settle(); // terceiro, 60 s depois do primeiro
+    expect(errs(s.evs).slice(2).map((e) => [e.fields.step, e.fields.suppressed])).toEqual([['recovery', 1], ['schedules', 1]]);
+    expect(s.loop.completedCycles).toBe(3);
+    await s.loop.stop();
+  });
+
+  it('recuperação com resultado de erro de banco também é registrada; portão fechado → recuperação não começa (as agendas seguem fora do protocolo até o G3)', async () => {
+    let gate = false;
+    let sched = 0;
+    const s = setup({ gate: () => gate, schedules: async () => { sched++; },
+      envelopeRun: async () => ({ status: 'commit_not_confirmed', sqlstate: '40P01' }) });
+    await s.loop.runOnce();
+    expect(s.channels).toEqual([]);
+    expect(sched).toBe(1);
+    gate = true;
+    await s.loop.runOnce();
+    expect(s.channels).toEqual(['maintenance']);
+    const e = errs(s.evs);
+    expect(e).toHaveLength(1);
+    expect(e[0].fields).toEqual({ step: 'recovery', error: 'commit_not_confirmed', sqlstate: '40P01', suppressed: 0 });
+  });
+
+  it('stop(): cancela o timer pendente, espera o ciclo em curso e não agenda outro', async () => {
+    let release!: () => void;
+    let calls = 0;
+    const s = setup({ schedules: async () => { calls++; await new Promise<void>((r) => { release = r; }); } });
+    s.loop.start();
+    first(s.clock);
+    await settle();
+    let stopped = false;
+    const p = s.loop.stop().then(() => { stopped = true; });
+    await settle();
+    expect(stopped).toBe(false); // espera o ciclo em curso
+    release();
+    await p;
+    expect(s.clock.pendingDue()).toEqual([]);
+    const s2 = setup();
+    s2.loop.start();
+    await s2.loop.stop(); // timer ainda pendente: cancelado
+    expect(s2.clock.pendingDue()).toEqual([]);
+    expect(calls).toBe(1);
+  });
+});

@@ -22,6 +22,7 @@ import { RecoveryState } from '../units/recovery.js';
 import { ChainedHeartbeat } from './heartbeat-timer.js';
 import type { HandlerLookup } from './job-cycle.js';
 import { JobLoop, type LoopDeps } from './loop.js';
+import { MaintenanceLoop, type MaintenanceDeps } from './maintenance-loop.js';
 
 /**
  * Composição do runtime do protocolo (PR 2c-2, F3): liga o laço de posse aos mecanismos do processo —
@@ -32,7 +33,8 @@ import { JobLoop, type LoopDeps } from './loop.js';
  *   janela de QT e até uma varredura com sucesso, iniciada depois da janela, sem órfão) e o laço; o primeiro claim só
  *   acontece depois da saída da pausa, que exige uma sonda (a) com a geração vigente.
  * - **Claim** só com `controller.claimAllowed()` (fora da pausa e com o portão aberto); **recuperação** só com o portão
- *   aberto; **sonda** só com o portão aberto (o controlador agenda a cada HB, dobrando até TTL).
+ *   aberto, no laço de manutenção próprio (PR 3; MI ± MJ, canal `maintenance`); **sonda** só com o portão aberto (o
+ *   controlador agenda a cada HB, dobrando até TTL).
  * - **Entradas na pausa:** grupos 2 e 4 da abertura e `COMMIT` desconhecido (envoltório → `controller.enter`); três
  *   falhas do grupo 3 seguidas na abertura do claim (`ClaimOpenStreak`).
  * - **L15 no início de cada pausa:** `synchronous_commit` e a réplica síncrona registrados (`worker.sync_config`, fase
@@ -55,12 +57,15 @@ export interface ProtocolRuntimeDeps {
   /** Resultado do autoteste do boot (a ausência de linha só confirma o término de um órfão depois dele). */
   autotestPassed(): boolean;
   readonly handlers: HandlerLookup;
-  /** Passo fora do protocolo da manutenção do PR 2 (as agendas). */
+  /** Passo fora do protocolo da manutenção (as agendas), até a unidade `schedules_enqueue` (PR 3, G3). */
   readonly maintenance?: () => Promise<unknown>;
   /** Início da janela de boot (padrão: o instante da composição). */
   readonly bootAt?: number;
   readonly pollMs?: number;
-  readonly maintenanceEveryMs?: number;
+  /** MI e MJ em ms (padrão 30 s e 5 s). */
+  readonly maintenanceIntervalMs?: number;
+  readonly maintenanceJitterMs?: number;
+  readonly maintenanceRandom?: () => number;
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly controllerFactory?: (deps: PauseControllerDeps) => PauseController;
@@ -78,6 +83,8 @@ export class ProtocolRuntime {
   readonly unitDeps: UnitDeps;
   readonly loopDeps: LoopDeps;
   readonly loop: JobLoop;
+  readonly maintenanceDeps: MaintenanceDeps;
+  readonly maintenance: MaintenanceLoop;
   private started = false;
   private stopping = false;
 
@@ -106,30 +113,38 @@ export class ProtocolRuntime {
       handlers: d.handlers,
       graceful: new GracefulSlot(this.unitDeps),
       deferred: new DeferredReleaseSlot(this.unitDeps),
-      recovery: new RecoveryState(),
       streak: new ClaimOpenStreak(this.controller),
       driver: new ChainedHeartbeat({ ...this.unitDeps, heartbeat: this.heartbeat }),
-      permit: { claimAllowed: () => this.controller.claimAllowed(), gateOpen: () => this.gate.isOpen() },
+      permit: { claimAllowed: () => this.controller.claimAllowed() },
       stopping: () => this.stopping,
-      maintenance: d.maintenance,
       pollMs: d.pollMs,
-      maintenanceEveryMs: d.maintenanceEveryMs,
     };
     this.loop = new JobLoop(this.loopDeps);
+    this.maintenanceDeps = {
+      ...this.unitDeps,
+      permit: { gateOpen: () => this.gate.isOpen() },
+      recovery: new RecoveryState(),
+      schedules: d.maintenance,
+      intervalMs: d.maintenanceIntervalMs,
+      jitterMs: d.maintenanceJitterMs,
+      random: d.maintenanceRandom,
+    };
+    this.maintenance = new MaintenanceLoop(this.maintenanceDeps);
   }
 
-  /** Boot em pausa (passos 4–6 da SA §9): pausa `boot` com a sonda, varredura e laço. */
+  /** Boot em pausa (passos 4–6 da SA §9): pausa `boot` com a sonda, varredura, laço de claims e laço de manutenção. */
   start(): void {
     if (this.started) return;
     this.started = true;
     this.controller.start(() => this.probe.runOnce().then(() => undefined));
     this.sweep.start();
     this.loop.start();
+    this.maintenance.start();
   }
 
-  /** Para o laço (espera o passo em curso), a sonda, a varredura e a liberação adiada pendente; fecha a conexão dedicada. */
+  /** Para os laços (espera os passos em curso), a sonda, a varredura e a liberação adiada pendente; fecha a dedicada. */
   async stop(): Promise<void> {
-    await this.loop.stop();
+    await Promise.all([this.loop.stop(), this.maintenance.stop()]);
     this.controller.stop();
     this.sweep.stop();
     this.loopDeps.deferred.cancel();
@@ -143,12 +158,14 @@ export class ProtocolRuntime {
    * 2. handler em curso: esperado com o heartbeat ativo; revogação com uma execução;
    * 3. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada;
    * 4. sonda e varredura param; as contenções em curso são esperadas; a conexão dedicada é fechada.
+   * O laço de manutenção para junto com o de claims (nenhum ciclo novo; o ciclo em curso é esperado). A ordem fixa do
+   * SIGTERM do PR 3 (SA §9) é da etapa G4.
    * O teto de tempo e o código de saída são do processo (`WorkerProcess`). Não aborta `ctx.signal` nem tem o timer em
    * duas fases (PR 3, D-3).
    */
   async drain(): Promise<void> {
     this.stopping = true;
-    await this.loop.stop();
+    await Promise.all([this.loop.stop(), this.maintenance.stop()]);
     try {
       await this.loopDeps.deferred.runNow();
       await this.loopDeps.graceful.inflight;

@@ -75,6 +75,7 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
       handlers: handlerFor,
       registerJobs,
       maintenance: enqueueDueSchedules,
+      maintenanceSchedule: { intervalMs: p.process.maintenanceIntervalSeconds * 1000, jitterMs: p.process.maintenanceJitterSeconds * 1000 },
       exit,
       seams: o.seams,
     });
