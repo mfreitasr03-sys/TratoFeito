@@ -366,6 +366,8 @@ function checkS8(files: Files): string[] {
  * que faz a integração.
  */
 const UNITS_DIR = `${PROTOCOL_DIR}units/`;
+/** PR 2c-2 (F1): o runtime do protocolo segue a mesma regra das unidades até a etapa F4 ligar o boot no `worker.ts`. */
+const RUNTIME_DIR = `${PROTOCOL_DIR}runtime/`;
 const NA_GUARDED = new Set(['src/worker.ts', 'src/shared/jobs.ts']);
 function checkNA(files: Files): string[] {
   const v: string[] = [];
@@ -374,10 +376,35 @@ function checkNA(files: Files): string[] {
     for (const im of imports(parse(f, text))) {
       const r = resolveSpec(f, im.spec);
       if (!r) continue;
-      if (r.startsWith(UNITS_DIR) && !isProtocol(f)) v.push(`${f}: importa ${r}`);
+      if ((r.startsWith(UNITS_DIR) || r.startsWith(RUNTIME_DIR)) && !isProtocol(f)) v.push(`${f}: importa ${r}`);
       if (r === 'src/worker/params-env.ts') v.push(`${f}: importa ${r}`);
       if (NA_GUARDED.has(f) && (r.startsWith(PROTOCOL_DIR) || r.startsWith('src/worker/'))) v.push(`${f}: importa ${r}`);
     }
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------------------------- LQ (PR 2c-2)
+/**
+ * Fila anterior fora dos caminhos de produção (PR 2c-2, F1; critério de aceite 5 do F0): nenhum arquivo de `src/` fora
+ * do protocolo tem SQL que atualize `jobs` (as decisões de posse — claim, conclusão, falha, recuperação — são unidades do
+ * protocolo; `enqueue` é `INSERT` e a limpeza é `DELETE` de jobs encerrados); nenhum arquivo de `src/` declara, exporta
+ * ou importa os nomes da fila anterior (`runOne`, `recoverStale`, `startWorker`, `VISIBILITY_TIMEOUT_SECONDS`).
+ */
+const LEGACY_NAMES = new Set(['runOne', 'recoverStale', 'startWorker', 'VISIBILITY_TIMEOUT_SECONDS']);
+const UPDATE_JOBS = /\bUPDATE\s+(?:public\.)?jobs\b/i;
+function checkLQ(files: Files): string[] {
+  const v: string[] = [];
+  for (const [f, text] of Object.entries(files)) {
+    if (isTest(f) || isScript(f) || !f.startsWith('src/')) continue;
+    const sf = parse(f, text);
+    if (!isProtocol(f) && literals(sf).some((l) => UPDATE_JOBS.test(l))) v.push(`${f}: SQL que atualiza jobs fora do protocolo`);
+    for (const im of imports(sf)) for (const n of im.names) if (LEGACY_NAMES.has(n)) v.push(`${f}: importa ${n}`);
+    visit(sf, (n) => {
+      const name = (ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n) || ts.isClassDeclaration(n)) && n.name && ts.isIdentifier(n.name) ? n.name.text
+        : ts.isExportSpecifier(n) ? n.name.text : undefined;
+      if (name && LEGACY_NAMES.has(name)) v.push(`${f}: declara ${name}`);
+    });
   }
   return v;
 }
@@ -537,6 +564,27 @@ describe('NA — motor novo sem conexão ao worker real (PR 2c-1)', () => {
     expect(checkNA(withFile('src/modules/z.ts', "import { readPr2Params } from '../worker/params-env.js';"))).toHaveLength(1);
     expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
     expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { runClaim } from './units/claim.js';"))).toEqual([]);
+    // PR 2c-2 (F1): o runtime também
+    expect(checkNA(withFile('src/modules/z.ts', "import { JobLoop } from '../worker/protocol/runtime/loop.js';"))).toHaveLength(1);
+    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { JobLoop } from './worker/protocol/runtime/loop.js';`))).toHaveLength(2);
+    expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { JobLoop } from './runtime/loop.js';"))).toEqual([]);
+  });
+});
+
+describe('LQ — fila anterior fora dos caminhos de produção (PR 2c-2)', () => {
+  it('código real', () => { expect(checkLQ(files)).toEqual([]); });
+  it('negativos', () => {
+    const j = 'src/shared/jobs.ts';
+    expect(checkLQ(withFile(j, `${files[j]}\nexport async function claim() { await query("UPDATE jobs SET status = 'running' WHERE id = $1", []); }`))).toHaveLength(1);
+    expect(checkLQ(withFile('src/modules/z.ts', 'export const q = `UPDATE public.jobs SET locked_at = now()`;'))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nexport async function runOne() { return false; }`))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nconst recoverStale = 1; export { recoverStale };`))).toHaveLength(2);
+    expect(checkLQ(withFile('src/modules/z.ts', "import { startWorker } from '../shared/jobs.js';"))).toHaveLength(1);
+    expect(checkLQ(withFile(j, `${files[j]}\nexport const VISIBILITY_TIMEOUT_SECONDS = 900;`))).toHaveLength(1);
+    // positivos: SQL de jobs dentro do protocolo; INSERT e DELETE fora dele; o nome só em teste
+    expect(checkLQ(withFile(`${PROTOCOL_DIR}units/x.ts`, 'export const q = `UPDATE jobs SET status = 1`;'))).toEqual([]);
+    expect(checkLQ(withFile('src/modules/z.ts', 'export const q = `DELETE FROM jobs WHERE id = $1`;'))).toEqual([]);
+    expect(checkLQ(withFile('tests/z.test.ts', 'const runOne = 1;'))).toEqual([]);
   });
 });
 

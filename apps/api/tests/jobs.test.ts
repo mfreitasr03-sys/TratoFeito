@@ -1,11 +1,22 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { clearHandlers, enqueue, enqueueDueSchedules, recoverStale, registerHandler, registerSchedule, runOne } from '../src/shared/jobs.js';
+import { clearHandlers, enqueue, enqueueDueSchedules, registerHandler, registerSchedule } from '../src/shared/jobs.js';
 import { registerCoreHandlers } from '../src/shared/job-handlers.js';
+import { runtimeHarness, type RuntimeHarness } from './support/runtime-harness.js';
 
 const status = async (id: string) => (await pool.query('SELECT * FROM jobs WHERE id = $1', [id])).rows[0];
 
+// S0.2 PR 2c-2 (B-2, autorizado): a fila anterior saiu; o ponto de entrada passa a ser o runtime do protocolo.
+// runOne() → rt.runOneCycle() (claim → batimento inicial → handler → revogação); recoverStale() → rt.recoverNow()
+// (unidade `recovery`). As asserções são as mesmas do teste anterior.
+let rt: RuntimeHarness;
+const extra: RuntimeHarness[] = [];
+const runOne = () => rt.runOneCycle();
+const recoverStale = () => rt.recoverNow();
+
 describe('fila de jobs', () => {
+  beforeAll(() => { rt = runtimeHarness(); });
+  afterAll(async () => { await rt.close(); for (const r of extra.splice(0)) await r.close(); });
   beforeEach(async () => { clearHandlers(); await pool.query('DELETE FROM jobs; DELETE FROM job_schedules;'); });
 
   it('executa o handler com o payload e marca como concluído', async () => {
@@ -55,8 +66,10 @@ describe('fila de jobs', () => {
     const counts = new Map<number, number>();
     registerHandler('t.par', async (p) => { counts.set(p.n, (counts.get(p.n) ?? 0) + 1); await new Promise((r) => setTimeout(r, 5)); });
     for (let n = 0; n < 30; n++) await enqueue('t.par', { n });
-    const worker = async () => { while (await runOne(`w${Math.random()}`)); };
-    await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+    // cinco runtimes independentes (B-3), cada um com o seu <id>, pool tfp1:<id> e conexão dedicada
+    while (extra.length < 4) extra.push(runtimeHarness());
+    const worker = async (r: RuntimeHarness) => { while (await r.runOneCycle()); };
+    await Promise.all([worker(rt), worker(extra[0]), worker(extra[1]), worker(extra[2]), worker(extra[3])]);
     expect(counts.size).toBe(30);
     expect([...counts.values()].every((c) => c === 1)).toBe(true);
     expect((await pool.query("SELECT count(*)::int AS n FROM jobs WHERE status = 'succeeded'")).rows[0].n).toBe(30);

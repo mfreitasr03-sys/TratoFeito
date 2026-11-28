@@ -1,0 +1,117 @@
+import { runInProtocolContext } from '../context.js';
+import type { HeartbeatConnection } from '../dedicated-client.js';
+import type { ClaimedJob } from '../units/claim.js';
+import { pause, type UnitDeps } from '../units/common.js';
+import { runHeartbeat, type BeatTarget } from '../units/heartbeat.js';
+import type { GracefulSlot } from '../units/prestart-graceful.js';
+import { runRevoke, type RevokeResult } from '../units/revoke.js';
+
+/**
+ * Ciclo de posse de um job reivindicado (SYSTEM_ARCHITECTURE §5 e §9, "Heartbeat no caminho normal"; PR 2c-2, F1):
+ *
+ * 1. batimento inicial, repetido (pausa de HBL, `query_timeout` QT_HB) até confirmar ou até h + SF (h do claim);
+ *    0 linhas → nada executa; sem confirmação no prazo → devolução antes do início pela tarefa graceful (vaga única),
+ *    sem esperar por ela;
+ * 2. só então o `payload` é interpretado (o claim devolve `payload::text`, V368-03);
+ * 3. o handler roda fora do protocolo (`handler_outside`) com `ctx = { jobId, attempt, signal }`;
+ * 4. durante o handler, o heartbeat regular é do `HeartbeatDriver` (timer encadeado e auto-fence: PR 2c-2, F2); com 0
+ *    linhas, `signal` é abortado e nenhuma escrita de estado do job é feita a partir daí;
+ * 5. ao fim do handler: o driver para e o batimento em voo é aguardado; posse perdida → sem escrita final; senão,
+ *    revogação (conclusão ou falha), com o orçamento de 3 execuções da unidade.
+ *
+ * Nada aqui abre transação nem importa `pg`/`db/pool.js` (S2, S3): as unidades rodam pelo envoltório.
+ */
+
+/** Contexto entregue ao handler. `signal` nasce no PR 2; só o código do PR 4 o verifica (SA §9, janela PR 2 → PR 4). */
+export interface JobContext {
+  readonly jobId: string;
+  readonly attempt: number;
+  readonly signal: AbortSignal;
+}
+export type RuntimeHandler = (payload: any, ctx: JobContext) => Promise<void>; // eslint-disable-line @typescript-eslint/no-explicit-any
+export type HandlerLookup = (type: string) => RuntimeHandler | undefined;
+
+/** Sessão do heartbeat regular de um job. `stop()` para o timer e espera o batimento em voo (SA §9, passo 2). */
+export interface HeartbeatSession {
+  stop(): Promise<{ readonly lost: boolean }>;
+}
+/** Fonte do heartbeat regular. O timer encadeado com auto-fence é da etapa F2; sem driver, não há batimento regular. */
+export interface HeartbeatDriver {
+  start(target: BeatTarget & { readonly h: number }, onLost: () => void): HeartbeatSession;
+}
+
+export interface CycleDeps extends UnitDeps {
+  readonly heartbeat: HeartbeatConnection;
+  readonly handlers: HandlerLookup;
+  readonly graceful: GracefulSlot;
+  readonly driver?: HeartbeatDriver;
+}
+
+export type CycleResult =
+  /** O handler não começou: posse perdida no batimento inicial, ou batimento inicial não confirmado até h + SF. */
+  | { readonly kind: 'not_started'; readonly reason: 'lost' | 'graceful' | 'graceful_busy' }
+  | { readonly kind: 'completed'; readonly revoke: RevokeResult }
+  | { readonly kind: 'failed'; readonly error: string; readonly revoke: RevokeResult }
+  /** Posse perdida durante o handler: nenhuma escrita final. */
+  | { readonly kind: 'lost' };
+
+export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Promise<CycleResult> {
+  const target: BeatTarget = { jobId: job.id, token: job.lease_token };
+  const ev = { job_id: job.id, job_type: job.type, attempt: job.attempts };
+
+  // 1. batimento inicial
+  const deadline = h + d.params.selfFenceSeconds * 1000;
+  let hu = h;
+  let renewedAt: number;
+  for (;;) {
+    const r = await runHeartbeat(d, d.heartbeat, target, 'initial');
+    if (r.kind === 'renewed') { renewedAt = r.h; break; }
+    if (r.kind === 'lost') {
+      d.events('job.not_started', 'warn', { ...ev, reason: 'lost' });
+      return { kind: 'not_started', reason: 'lost' };
+    }
+    if (r.h) hu = r.h;
+    if (d.clock.time.now() + d.params.heartbeatLockTimeoutMs >= deadline) return startGraceful(d, job, hu, ev);
+    await pause(d.clock, d.params.heartbeatLockTimeoutMs);
+  }
+
+  // 2.–3. payload só agora; handler fora do protocolo
+  const ac = new AbortController();
+  let lost = false;
+  const session = d.driver?.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
+  let failure: unknown;
+  let failed = false;
+  try {
+    const handler = d.handlers(job.type);
+    if (!handler) throw new Error(`sem handler para o job "${job.type}"`);
+    const payload: unknown = JSON.parse(job.payload_text);
+    d.events('job.started', 'info', ev);
+    await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal }));
+  } catch (e) {
+    failed = true;
+    failure = e;
+  }
+
+  // 5. driver parado e batimento em voo aguardado antes de qualquer escrita final
+  if (session && (await session.stop()).lost) lost = true;
+  if (lost) {
+    d.events('job.lease_lost', 'warn', ev);
+    return { kind: 'lost' };
+  }
+  if (!failed) return { kind: 'completed', revoke: await runRevoke(d, 'complete', target) };
+  const error = failure instanceof Error ? failure.message : String(failure);
+  d.events('job.failed', 'error', { ...ev, error: error.slice(0, 200) });
+  return { kind: 'failed', error, revoke: await runRevoke(d, 'fail', { ...target, error }) };
+}
+
+function startGraceful(d: CycleDeps, job: ClaimedJob, hu: number, ev: Record<string, string | number>): CycleResult {
+  const task = d.graceful.start({ jobId: job.id, token: job.lease_token, jobType: job.type, hu });
+  if (task === 'busy') {
+    d.events('job.not_started', 'warn', { ...ev, reason: 'graceful_busy' });
+    return { kind: 'not_started', reason: 'graceful_busy' };
+  }
+  // o laço de claims nunca espera a tarefa graceful (TL7; V3612-09)
+  task.catch((e: unknown) => { d.events('job.graceful_error', 'error', { ...ev, error: (e as Error)?.name ?? 'erro' }); });
+  d.events('job.not_started', 'warn', { ...ev, reason: 'graceful' });
+  return { kind: 'not_started', reason: 'graceful' };
+}
