@@ -3,6 +3,33 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 
 ## [Não lançado]
+### Fechamento do PR 2c-2 (S0.2; pendências do F0, decisões e desvios formais; sem mudança em `src/`)
+- **Decisões do responsável:** TJW1/TJW2 **transferidos para o PR 4** (desvio formal; justificativa, risco residual e relação com o TO4 e a D-5 no ROADMAP, registro do PR 2c-2); **TR5** aceito com a cobertura existente (3 réplicas concorrentes em `s02-units`, 5 runtimes no `jobs.test.ts`, execução única entre processos no (m5)/(m12)), sem teste novo; TY3 (e3b2), (m8c) e (m9) implementados; mutações das linhas 170–172 da tabela da TEST_STRATEGY executadas. A TEST_STRATEGY (congelada) não muda.
+- **Registro das decisões do 2c-2:** B-1 (TY3 (m4) → PR 3), B-2 (`jobs.test.ts` só no ponto de entrada), B-3 (5 runtimes no mesmo processo), B-4 (agendas depois da identidade), B-5 (runtime em `worker/protocol/runtime/`), B-6 (`synchronous_commit` lido logo depois do pool, antes de qualquer escrita), A-2 (runbook no DEPLOYMENT), D-F0-1 (TMIG15 no banco MIG), D-F0-2 (`worker.orphan_unresolved` no teto de 20 s), F0-1 a F0-4 (TCOV com 10 tipos, TR3, mutações 170–172, (e5b)/(e6b)) e F0-5/F0-6 (= D-F0-1 e B-1).
+- **TY3 (e3b2)** (`s02-boot.test.ts`, variante permitida pela TS): `COMMIT` do claim desconhecido, liberação imediata esgotada (3 × `55P03`) e liberação adiada desligada pela condição (t0 + IT + ST + LT ≥ t0 + TTL, nunca agendada) → a recuperação do próprio worker devolve o job (`queued`, `attempts` sem consumo, `prestart_returns = 1`, `prestart_error` da recuperação, `last_error` preservado, `locked_by` nulo), inclusive com `attempts = max_attempts`; o handler nunca executa.
+- **TY3 (m8c)** (`s02-contention.test.ts`): três novas tentativas seguidas da contenção com o proxy bloqueando todas as conexões de verificação → uma tentativa por P_sw, e a contagem de órfãos (1), conexões abertas e sessões no servidor não cresce depois da primeira. Leitura registrada: "reinícios" = novas tentativas da contenção.
+- **TY3 (m9)** (`s02-boot.test.ts`, dois workers com a varredura `PgSleep`): o `COMMIT` de um handler fora do protocolo, preso por mais que A_t numa sessão do pool da aplicação (sem prefixo), não é encerrado pela varredura de nenhum dos dois e confirma; o pool do protocolo e os `Client` dedicados têm `tfp1:<id>`.
+- **DEPLOYMENT:** seção "Worker S0.2 em operação" (D-5; troca do motor, parar os workers antigos antes; ordem do boot e causas da saída 1; L15; CC e a nota de plataforma; runbook de `worker.foreign_role_session` (L14); encerramento do PR 2c, teto e D-F0-2; L16; resíduo do TY3 (m4); janela PR 2–PR 4); títulos e mitigação da réplica única atualizados ao estado do código.
+- **Mutações do fechamento (PostgreSQL 16; resultado e teste que falhou):**
+
+  | Linha TS / alvo | Mutação | Ambiente | Resultado |
+  |---|---|---|---|
+  | 170 | sem `FOR UPDATE` no `SELECT` da revogação — conclusão | K14 | detectada: TJ3 (parte 1) |
+  | 170 | idem — falha | K14 | detectada: TJ4 |
+  | 170 | idem — liberação no encerramento | K14 | detectada: TJ5 |
+  | 170 | sem `FOR UPDATE` no `SELECT` da liberação do claim | K14 | detectada: (e5b), 2 variantes |
+  | 171 | sem a 015 (índice) | MIG | detectada: TMIG15 (3 casos) |
+  | 171 | sem a 015 (índice) | K15 | detectada pela guarda de configuração da suíte TJ (índice ausente: `expected 0 to be 1`), antes do TJ6a/TJ6b; a ausência do índice sem proteção é a caracterização do TJ6a/TJ6b em K14 |
+  | 172 | índice parcial | MIG / K15 | detectada: TMIG15 / TJ6a-TJ6b |
+  | 172 | índice com `INCLUDE` | MIG / K15 | detectada: TMIG15 / TJ6a-TJ6b |
+  | 172 | índice com expressão | MIG | detectada: TMIG15 |
+  | 172 | índice com `NULLS NOT DISTINCT` (PostgreSQL 15+) | MIG | detectada: TMIG15 |
+  | (e3b2) | recuperação consome tentativa no claim sem início | K15 | detectada |
+  | (e3b2) | liberação adiada agendada apesar da condição | K15 | detectada |
+  | (m8c) | novas tentativas acumuladas (duas por P_sw) | K15 | detectada |
+  | (m8c) | conexão de verificação recusada sem `destroy` na falha de abertura | K15 | **não detectada: tratada como equivalente** (com a mutação, nenhuma conexão de verificação ficou aberta no proxy: o socket já é fechado no estouro do prazo de conexão; a acumulação de tentativas, o efeito observável, é a mutação anterior) |
+  | (m9) | varredura sem o filtro do prefixo `tfp1:` | K15 | detectada |
+
 ### Testes (S0.2 PR 2c-2, etapa F5: substituição depois de SIGKILL e caminhos do encerramento; sem mudança em `src/`)
 - **TY3 (m5) por processo** (`s02-substitute-m5.test.ts`): o worker real, com todas as conexões pelo proxy (CancelRequest descartado, lado do servidor mantido depois da morte do cliente), fica com o `COMMIT` do claim preso por um gatilho de restrição adiada com `pg_sleep` e é morto por SIGKILL; o substituto (ponto de entrada de teste `tests/support/worker-child-entry.ts`: o mesmo `startWorkerProcess`, só com o predicado `PgSleep` na varredura, como a TS permite) começa em pausa, vê o órfão e o termina depois de A_t (1,6 s) e antes do ST do primeiro (15 s); nenhuma escrita do substituto antes do término; depois de uma varredura limpa, a sonda vem antes do primeiro claim; cada job executado uma vez, pelo substituto, com uma tentativa e sem devolução; o claim preso não deixou nada em `jobs`; as sessões ociosas do primeiro não são terminadas.
 - **TY3 (m12) por processo** (`s02-substitute-m12.test.ts`): o mesmo cenário com o substituto iniciado com o órfão mais novo que QT (QT 5 s, A_t 10 s); durante a janela de boot o órfão continua vivo e nada é escrito; ele é terminado pela varredura seguinte (idade ≥ A_t, antes do ST de 50 s do primeiro) e só então há sonda e claims, com execução única.

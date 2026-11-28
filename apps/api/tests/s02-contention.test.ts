@@ -279,6 +279,42 @@ describe('M2B-contention — contenção do COMMIT pendente (de TY3 (l1)–(l5))
     expect(await waitGone(admin, h.contained[0].identity.pid)).toBe(true);
   });
 
+  it('(m8c) três novas tentativas seguidas com o proxy bloqueando todas as conexões de verificação → a contagem total (órfãos, conexões abertas e sessões no servidor) não cresce depois da primeira', async () => {
+    let block = false;
+    const proxy = await startPgProxy(testDbTarget(), { onCancel: () => 'drop', onConnection: () => (block ? new Promise(() => {}) : undefined) });
+    const h = protocolHarness({ proxy, workerId: caseWorkerId('sleep') }); open.push({ proxy, h });
+    const timers = new ManualClock();
+    const c = contentionFor(h, { timers });
+    expect(await h.envelope.run(probeLikeSpec(h, 11))).toMatchObject({ status: 'commit_unknown', orphan: true });
+    block = true;
+    expect(await c.start(h.contained[0])).toBe('unconfirmed');
+    const counts = async () => ({
+      orphans: h.orphans.size,
+      running: c.running.size,
+      openSessions: proxy.conns.filter((x) => x.kind === 'session' && !x.closed).length,
+      server: (await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1', [h.config.application_name])).rows[0].n as number,
+    });
+    const seen: Awaited<ReturnType<typeof counts>>[] = [];
+    for (let i = 0; i < 3; i++) {
+      timers.advanceTime(SWEEP_PERIOD_MS);
+      expect(timers.runDueTimers()).toBe(1); // uma nova tentativa por P_sw, nunca acumuladas
+      await Promise.all([...c.running]);
+      await new Promise((r) => setTimeout(r, 200)); // fechamento das conexões recusadas pela verificação
+      seen.push(await counts());
+    }
+    console.log('F-m8c', JSON.stringify(seen));
+    // não cresce depois da primeira (a sessão presa pode terminar sozinha no servidor: a contagem só pode cair)
+    for (const x of seen.slice(1)) {
+      expect(x).toMatchObject({ orphans: 1, running: 0 });
+      expect(x.openSessions).toBeLessThanOrEqual(seen[0].openSessions);
+      expect(x.server).toBeLessThanOrEqual(seen[0].server);
+    }
+    expect(seen[0]).toMatchObject({ orphans: 1, running: 0 });
+    expect(seen[0].server).toBeLessThanOrEqual(1); // no máximo a sessão do órfão (as verificações não chegam ao servidor)
+    expect(seen[0].openSessions).toBeLessThanOrEqual(2); // a do órfão (mantida pelo proxy) e nenhuma verificação acumulada
+    expect(h.orphans.blocked('probe')).toBe(true);
+  });
+
   it('sem autoteste aprovado, ausência de linha nunca confirma (o órfão fica no conjunto)', async () => {
     const proxy = await startPgProxy(testDbTarget(), { onCancel: () => 'drop' });
     const h = protocolHarness({ proxy, workerId: caseWorkerId('sleep') }); open.push({ proxy, h });

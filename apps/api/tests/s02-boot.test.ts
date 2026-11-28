@@ -20,6 +20,7 @@ import type { HandlerLookup } from '../src/worker/protocol/runtime/job-cycle.js'
 import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL } from '../src/worker/protocol/units/sql.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './support/pg-proxy.js';
 import { captureEvents, protocolUrl, smallParams } from './support/protocol-env.js';
+import { createTestSweep, PG_SLEEP_WAIT } from './support/protocol-test-factory.js';
 import { adminClient } from './support/s02-db.js';
 import { insertJob, jobRow } from './support/units-harness.js';
 
@@ -420,4 +421,85 @@ describe('Encerramento: claim com COMMIT desconhecido e liberação adiada pende
     expect(ran).toEqual([]);
     expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', prestart_returns: 1, lease_token: null });
   }, 40_000);
+});
+
+describe('Fechamento do PR 2c-2: TY3 (e3b2) e (m9)', () => {
+  it('(e3b2) COMMIT do claim desconhecido, liberação imediata esgotada e adiada desligada pela condição (t0 + IT + ST + LT ≥ t0 + TTL) → a recuperação devolve o job sem consumir tentativa, inclusive com attempts = max_attempts; o handler nunca executa', async () => {
+    const cu = claimUnknown();
+    const px = await proxy(cu.rules);
+    const ran: string[] = [];
+    const params = P(); // TTL 4 s; IT + ST + LT = 6,5 s: a adiada não é agendada
+    expect(params.idleInTxTimeoutMs + params.statementTimeoutMs + params.lockTimeoutMs).toBeGreaterThanOrEqual(params.leaseSeconds * 1000);
+    const b = boot({ proxy: px, params, seams: { maintenanceEveryMs: 500 }, handlers: (t) => (t === 's02.e3b2' ? async (_p, ctx) => { ran.push(ctx.jobId); } : undefined) });
+    const w = await b.run();
+    await openAndResume(w);
+    for (const [attempts, max] of [[1, 5], [4, 5]] as const) { // depois do claim: 2 de 5 e 5 de 5 (= max_attempts)
+      const releasesBefore = cu.st.releases;
+      cu.st.armed = true;
+      cu.st.failRelease = true;
+      const id = await insertJob(admin, { type: 's02.e3b2', attempts, max_attempts: max, last_error: 'semeado' });
+      let deferredSeen = false;
+      await expect.poll(async () => {
+        deferredSeen ||= w.runtime.loopDeps.deferred.occupied;
+        return (await jobRow(admin, id)).status === 'queued' && cu.st.releases - releasesBefore === 3;
+      }, { timeout: 30_000, interval: 50 }).toBe(true);
+      cu.st.failRelease = false;
+      expect(deferredSeen).toBe(false); // a adiada nunca foi agendada (condição)
+      expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts, prestart_returns: 1, prestart_error: 'claim sem início confirmado (lease vencido)',
+        last_error: 'semeado', finished_at: null, lease_token: null, locked_by: null });
+      // devolução pela recuperação deste worker (o evento vem depois da confirmação, que já é visível na linha)
+      await expect.poll(() => b.cap.named('job.prestart_return').some((e) => e.fields.job_id === id && e.fields.via === 'recovery'), { timeout: 5000, interval: 20 }).toBe(true);
+      await expect.poll(() => w.runtime.controller.isPaused, { timeout: 15_000, interval: 50 }).toBe(false); // a sonda encerra a pausa do COMMIT desconhecido
+    }
+    expect(ran).toEqual([]);
+  }, 90_000);
+
+  it('(m9) COMMIT de um handler fora do protocolo preso por mais que A_t (gatilho e predicado PgSleep) não é encerrado pela varredura de nenhum worker; pool da aplicação sem prefixo, pool do protocolo e dedicados com tfp1:', async () => {
+    await admin.query('CREATE TABLE IF NOT EXISTS public.tf_test_m9 (id serial PRIMARY KEY, v text)');
+    await admin.query(`CREATE OR REPLACE FUNCTION public.tf_test_m9_sleep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(7); RETURN NULL; END $$`);
+    await admin.query('DROP TRIGGER IF EXISTS tf_test_m9 ON public.tf_test_m9');
+    await admin.query('CREATE CONSTRAINT TRIGGER tf_test_m9 AFTER INSERT ON public.tf_test_m9 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.tf_test_m9_sleep()');
+    cleanups.push(async () => { await admin.query('DROP TABLE IF EXISTS public.tf_test_m9'); await admin.query('DROP FUNCTION IF EXISTS public.tf_test_m9_sleep()'); });
+    await admin.query('GRANT ALL ON public.tf_test_m9 TO PUBLIC; GRANT ALL ON SEQUENCE public.tf_test_m9_id_seq TO PUBLIC');
+    const seams: BootSeams = { sweepFactory: (d) => createTestSweep(d, { waitEvent: PG_SLEEP_WAIT }) };
+    // os dois workers têm o handler (qualquer um pode reivindicar o job); cada um usa o seu pool da aplicação
+    const pools: pg.Pool[] = [];
+    const handlerOf = (k: number): HandlerLookup => (t) => (t === 's02.m9' ? async () => {
+      const c = await pools[k].connect();
+      try { await c.query('BEGIN'); await c.query("INSERT INTO public.tf_test_m9 (v) VALUES ('handler')"); await c.query('COMMIT'); } finally { c.release(); }
+    } : undefined);
+    const b1 = boot({ seams, handlers: handlerOf(0) });
+    const b2 = boot({ seams, handlers: handlerOf(1) });
+    pools.push(b1.appPool, b2.appPool);
+    const [w1, w2] = [await b1.run(), await b2.run()];
+    await openAndResume(w1); await openAndResume(w2);
+    const id = await insertJob(admin, { type: 's02.m9' });
+    // o COMMIT do handler fica preso em pg_sleep, numa sessão do pool da aplicação
+    let stuck: { pid: number; app: string } | undefined;
+    const findStuck = async () => {
+      stuck = (await admin.query(`SELECT pid, application_name AS app FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'
+        AND wait_event = 'PgSleep' AND query = 'COMMIT'`)).rows.find((r) => r.app === '');
+      return stuck !== undefined;
+    };
+    await expect.poll(findStuck, { timeout: 15_000, interval: 50 }).toBe(true);
+    const since = Date.now();
+    const at = w1.params.queryTimeoutMs + 5 * w1.params.lockTimeoutMs; // A_t = QT + B_c
+    expect(at).toBeLessThan(7000);
+    let sweeps = 0;
+    while (Date.now() - since < at + 1500) { // varreduras dos dois workers além de A_t
+      for (const w of [w1, w2]) { try { await w.runtime.sweep.runOnce(); sweeps++; } catch { /* varredura agendada em curso */ } }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    expect(sweeps).toBeGreaterThanOrEqual(4);
+    expect((await admin.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [stuck!.pid])).rowCount).toBe(1); // não encerrada
+    await expect.poll(async () => (await jobRow(admin, id)).status, { timeout: 15_000, interval: 100 }).toBe('succeeded');
+    expect((await admin.query("SELECT count(*)::int AS n FROM public.tf_test_m9 WHERE v = 'handler'")).rows[0].n).toBe(1); // o COMMIT do handler confirmou
+    expect(stuck!.app.startsWith('tfp1:')).toBe(false);
+    for (const w of [w1, w2]) {
+      const apps = (await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1', [`tfp1:${w.workerId}`])).rows[0].n as number;
+      expect(apps).toBeGreaterThanOrEqual(2); // pool do protocolo e Client dedicado da varredura (e o do heartbeat em w1)
+    }
+    const appSessions = (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'tfp1:%' AND pid = $1", [stuck!.pid])).rows[0].n;
+    expect(appSessions).toBe(0);
+  }, 60_000);
 });
