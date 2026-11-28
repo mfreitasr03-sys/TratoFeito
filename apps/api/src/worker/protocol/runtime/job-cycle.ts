@@ -46,11 +46,16 @@ export interface CycleDeps extends UnitDeps {
   readonly handlers: HandlerLookup;
   readonly graceful: GracefulSlot;
   readonly driver: HeartbeatDriver;
+  /**
+   * Encerramento pedido (PR 2c-2, F4; adendo do PR 2c, §4): com o batimento inicial ainda não confirmado, o claim é
+   * devolvido sem executar pela liberação graceful de uma execução; a revogação final tem uma execução.
+   */
+  readonly stopping?: () => boolean;
 }
 
 export type CycleResult =
   /** O handler não começou: posse perdida no batimento inicial, ou batimento inicial não confirmado até h + SF. */
-  | { readonly kind: 'not_started'; readonly reason: 'lost' | 'graceful' | 'graceful_busy' }
+  | { readonly kind: 'not_started'; readonly reason: 'lost' | 'graceful' | 'graceful_busy' | 'shutdown' }
   | { readonly kind: 'completed'; readonly revoke: RevokeResult }
   | { readonly kind: 'failed'; readonly error: string; readonly revoke: RevokeResult }
   /** Posse perdida durante o handler: nenhuma escrita final. */
@@ -71,6 +76,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     if (beating) d.envelope.abortLocal('heartbeat');
   });
   try {
+    if (d.stopping?.()) return await shutdownReturn(d, job, h, ev);
     for (;;) {
       beating = true;
       const r = await runHeartbeat(d, d.heartbeat, target, 'initial').finally(() => { beating = false; });
@@ -80,6 +86,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
         return { kind: 'not_started', reason: 'lost' };
       }
       if (r.h) hu = r.h;
+      if (d.stopping?.()) return await shutdownReturn(d, job, hu, ev);
       if (expired || d.clock.time.now() + d.params.heartbeatLockTimeoutMs >= deadline) return startGraceful(d, job, hu, ev);
       await pause(d.clock, d.params.heartbeatLockTimeoutMs);
       if (expired) return startGraceful(d, job, hu, ev);
@@ -111,10 +118,23 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     d.events('job.lease_lost', 'warn', ev);
     return { kind: 'lost' };
   }
-  if (!failed) return { kind: 'completed', revoke: await runRevoke(d, 'complete', target) };
+  const budget = d.stopping?.() ? { executions: 1 } : {}; // no encerramento, uma execução (adendo do PR 2c, §4)
+  if (!failed) return { kind: 'completed', revoke: await runRevoke(d, 'complete', target, budget) };
   const error = failure instanceof Error ? failure.message : String(failure);
   d.events('job.failed', 'error', { ...ev, error: error.slice(0, 200) });
-  return { kind: 'failed', error, revoke: await runRevoke(d, 'fail', { ...target, error }) };
+  return { kind: 'failed', error, revoke: await runRevoke(d, 'fail', { ...target, error }, budget) };
+}
+
+/** Encerramento com o batimento inicial não confirmado: devolução graceful de uma execução, esperada pelo ciclo. */
+async function shutdownReturn(d: CycleDeps, job: ClaimedJob, hu: number, ev: Record<string, string | number>): Promise<CycleResult> {
+  const task = d.graceful.start({ jobId: job.id, token: job.lease_token, jobType: job.type, hu }, { executions: 1 });
+  if (task === 'busy') {
+    d.events('job.not_started', 'warn', { ...ev, reason: 'graceful_busy' });
+    return { kind: 'not_started', reason: 'graceful_busy' };
+  }
+  d.events('job.not_started', 'warn', { ...ev, reason: 'shutdown' });
+  await task.catch((e: unknown) => { d.events('job.graceful_error', 'error', { ...ev, error: (e as Error)?.name ?? 'erro' }); });
+  return { kind: 'not_started', reason: 'shutdown' };
 }
 
 function startGraceful(d: CycleDeps, job: ClaimedJob, hu: number, ev: Record<string, string | number>): CycleResult {

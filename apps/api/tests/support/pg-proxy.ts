@@ -44,7 +44,7 @@ export interface ServerCtx {
 
 export interface ProxyRules {
   /** Chamado ao abrir cada conexão TCP de sessão (não de cancelamento). Enquanto não resolver, nada é repassado. */
-  onConnection?(conn: ProxyConn): Promise<void> | void;
+  onConnection?(conn: ProxyConn, startup: PgMessage): Promise<void> | void;
   /** Cada mensagem do cliente, em ordem. */
   onClientMessage?(conn: ProxyConn, msg: PgMessage, text: string | undefined): ClientAction | Promise<ClientAction>;
   /** Cada mensagem do servidor, em ordem; devolve as mensagens a entregar (vazio = descarta) ou 'close'. */
@@ -213,7 +213,7 @@ export async function startPgProxy(target: { host: string; port: number }, rules
           if (code === SSL_REQUEST_CODE) throw new Error('pg-proxy: SSL não suportado nos testes');
           started = true;
           conns.push(conn);
-          gate = Promise.resolve(proxy.rules.onConnection?.(conn));
+          gate = Promise.resolve(proxy.rules.onConnection?.(conn, msg));
           c2sChain = gate.then(() => { if (closed) return; record(id, 'c2s', 'startup'); openUpstream(); upstream!.write(msg.bytes); });
           continue;
         }

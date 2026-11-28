@@ -79,6 +79,7 @@ export class ProtocolRuntime {
   readonly loopDeps: LoopDeps;
   readonly loop: JobLoop;
   private started = false;
+  private stopping = false;
 
   constructor(private readonly d: ProtocolRuntimeDeps) {
     const { params, events, clock } = d;
@@ -109,6 +110,7 @@ export class ProtocolRuntime {
       streak: new ClaimOpenStreak(this.controller),
       driver: new ChainedHeartbeat({ ...this.unitDeps, heartbeat: this.heartbeat }),
       permit: { claimAllowed: () => this.controller.claimAllowed(), gateOpen: () => this.gate.isOpen() },
+      stopping: () => this.stopping,
       maintenance: d.maintenance,
       pollMs: d.pollMs,
       maintenanceEveryMs: d.maintenanceEveryMs,
@@ -132,6 +134,36 @@ export class ProtocolRuntime {
     this.sweep.stop();
     this.loopDeps.deferred.cancel();
     this.heartbeat.close();
+  }
+
+  /**
+   * Encerramento mínimo do PR 2c (adendo do PR 2c, §4; SA §9, SIGTERM, passos 1, 3 e 8 na forma do PR 2c):
+   * 1. para de reivindicar; o passo em curso termina — claim confirmado sem batimento inicial confirmado → devolução
+   *    graceful de uma execução; `COMMIT` desconhecido do claim → liberação de uma execução, sem adiada;
+   * 2. handler em curso: esperado com o heartbeat ativo; revogação com uma execução;
+   * 3. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada;
+   * 4. sonda e varredura param; as contenções em curso são esperadas; a conexão dedicada é fechada.
+   * O teto de tempo e o código de saída são do processo (`WorkerProcess`). Não aborta `ctx.signal` nem tem o timer em
+   * duas fases (PR 3, D-3).
+   */
+  async drain(): Promise<void> {
+    this.stopping = true;
+    await this.loop.stop();
+    try {
+      await this.loopDeps.deferred.runNow();
+      await this.loopDeps.graceful.inflight;
+    } catch (e) {
+      this.d.events('worker.shutdown_unit_error', 'error', { error: (e as Error)?.name ?? 'erro' });
+    }
+    this.controller.stop();
+    this.sweep.stop();
+    await this.settleContainment();
+    this.heartbeat.close();
+  }
+
+  /** Espera as contenções em curso (cada uma termina em B_c; o teto do processo limita o total). */
+  async settleContainment(): Promise<void> {
+    while (this.containment.running.size > 0) await Promise.allSettled([...this.containment.running]);
   }
 
   /** L15 no início da pausa: só registro, em autocommit pelo pool do protocolo; uma falha de leitura também é só registro. */

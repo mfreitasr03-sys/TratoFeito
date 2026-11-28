@@ -62,6 +62,8 @@ export class JobLoop {
     if (r.kind === 'not_claimed') return { kind: 'not_claimed' };
     if (r.kind === 'release_needed') {
       const target = { jobId: r.jobId, token: r.token };
+      // no encerramento: uma execução, sem liberação adiada (SA §9, SIGTERM passo 1; a recuperação devolve depois)
+      if (this.d.stopping?.()) return { kind: 'released', release: await runClaimRelease(this.d, target, { executions: 1 }) };
       const release = await runClaimRelease(this.d, target);
       if (release.kind !== 'gave_up') return { kind: 'released', release };
       return { kind: 'released', release, deferred: this.d.deferred.schedule(target, r.t0) };

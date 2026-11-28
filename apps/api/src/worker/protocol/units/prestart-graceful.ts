@@ -99,13 +99,16 @@ export class GracefulSlot {
   constructor(private readonly d: UnitDeps) {}
 
   get occupied(): boolean { return this.task !== undefined; }
+  /** Tarefa em curso, se houver (o encerramento do PR 2c-2 a espera antes de fechar as conexões). */
+  get inflight(): Promise<GracefulResult> | undefined { return this.task; }
 
-  start(t: GracefulTarget): Promise<GracefulResult> | 'busy' {
+  /** `executions`: limite de execuções (no encerramento, uma; SA §9, SIGTERM passo 1). */
+  start(t: GracefulTarget, o: { executions?: number } = {}): Promise<GracefulResult> | 'busy' {
     if (this.task) {
       this.d.events('job.graceful_slot_busy', 'warn', { job_id: t.jobId });
       return 'busy';
     }
-    const task = runPrestartGraceful(this.d, t).finally(() => { if (this.task === task) this.task = undefined; });
+    const task = runPrestartGraceful(this.d, t, o).finally(() => { if (this.task === task) this.task = undefined; });
     this.task = task;
     return task;
   }

@@ -58,6 +58,11 @@ export class OrphanRegistry {
     return false;
   }
 
+  /** Identidades do conjunto, sem dados pessoais (canal, pid e `backend_start`), para `worker.orphan_unresolved`. */
+  identities(): { channel: ChannelId; pid: number; bs: string }[] {
+    return [...this.entries.values()].map((e) => ({ channel: e.channel, pid: e.identity.pid, bs: e.identity.bs }));
+  }
+
   onChange(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   private notify(): void { for (const f of [...this.listeners]) f(); }
 
@@ -73,7 +78,7 @@ export class OrphanRegistry {
     this.unresolvedReported = true;
     this.events('worker.orphan_unresolved', 'error', {
       non_empty_ms: this.time.now() - this.nonEmptySince,
-      orphans: [...this.entries.values()].map((e) => ({ channel: e.channel, pid: e.identity.pid, bs: e.identity.bs })),
+      orphans: this.identities(),
     });
     onUnresolved();
     return true;

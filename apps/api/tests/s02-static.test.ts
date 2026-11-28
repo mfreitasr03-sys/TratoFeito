@@ -358,17 +358,20 @@ function checkS8(files: Files): string[] {
   return v;
 }
 
-// ---------------------------------------------------------------------------------------------- NA (PR 2c-1)
+// ---------------------------------------------------------------------------------------------- NA (PR 2c-1 → 2c-2 F4)
 /**
- * Não ativação do motor novo no PR 2c-1 (adendo do PR 2c, seção 5): as unidades de posse (`src/worker/protocol/units`)
- * e a leitura dos parâmetros (`src/worker/params-env.ts`) só são importadas de dentro do protocolo e por testes;
- * `src/worker.ts` e `src/shared/jobs.ts` não importam nada do protocolo além do que já importavam. Removida no PR 2c-2,
- * que faz a integração.
+ * Ponto único de ativação do motor novo. No PR 2c-1 (adendo do PR 2c, seção 5) era a não ativação: nada fora do
+ * protocolo importava as unidades, o runtime nem `params-env.ts`. Na F4 do PR 2c-2, que liga o boot, a regra passa a ser:
+ * - as unidades e o runtime só são importados de dentro do protocolo, com uma exceção: `src/worker/entry.ts` importa
+ *   `runtime/boot.ts` (e só ele) do runtime;
+ * - `src/worker/params-env.ts` só é importado por `src/worker/entry.ts`;
+ * - `src/worker.ts` só importa `src/worker/entry.ts` de `src/worker/`, e nada do protocolo;
+ * - `src/shared/jobs.ts` não importa nada de `src/worker/`.
  */
 const UNITS_DIR = `${PROTOCOL_DIR}units/`;
-/** PR 2c-2 (F1): o runtime do protocolo segue a mesma regra das unidades até a etapa F4 ligar o boot no `worker.ts`. */
 const RUNTIME_DIR = `${PROTOCOL_DIR}runtime/`;
-const NA_GUARDED = new Set(['src/worker.ts', 'src/shared/jobs.ts']);
+const ENTRY = 'src/worker/entry.ts';
+const BOOT = `${RUNTIME_DIR}boot.ts`;
 function checkNA(files: Files): string[] {
   const v: string[] = [];
   for (const [f, text] of Object.entries(files)) {
@@ -376,9 +379,10 @@ function checkNA(files: Files): string[] {
     for (const im of imports(parse(f, text))) {
       const r = resolveSpec(f, im.spec);
       if (!r) continue;
-      if ((r.startsWith(UNITS_DIR) || r.startsWith(RUNTIME_DIR)) && !isProtocol(f)) v.push(`${f}: importa ${r}`);
-      if (r === 'src/worker/params-env.ts') v.push(`${f}: importa ${r}`);
-      if (NA_GUARDED.has(f) && (r.startsWith(PROTOCOL_DIR) || r.startsWith('src/worker/'))) v.push(`${f}: importa ${r}`);
+      if ((r.startsWith(UNITS_DIR) || r.startsWith(RUNTIME_DIR)) && !isProtocol(f) && !(f === ENTRY && r === BOOT)) v.push(`${f}: importa ${r}`);
+      if (r === 'src/worker/params-env.ts' && f !== ENTRY) v.push(`${f}: importa ${r}`);
+      if (f === 'src/worker.ts' && (r.startsWith(PROTOCOL_DIR) || (r.startsWith('src/worker/') && r !== ENTRY))) v.push(`${f}: importa ${r}`);
+      if (f === 'src/shared/jobs.ts' && r.startsWith('src/worker/')) v.push(`${f}: importa ${r}`);
     }
   }
   return v;
@@ -556,17 +560,21 @@ describe('S7 — sem pipeline no pool do protocolo nem nos Client dedicados', ()
   });
 });
 
-describe('NA — motor novo sem conexão ao worker real (PR 2c-1)', () => {
+describe('NA — ponto único de ativação do motor novo (PR 2c-1 → 2c-2 F4)', () => {
   it('código real', () => { expect(checkNA(files)).toEqual([]); });
   it('negativos', () => {
-    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { runClaim } from './worker/protocol/units/claim.js';`))).toHaveLength(2);
+    const w = 'src/worker.ts';
+    expect(checkNA(withFile(w, `${files[w]}\nimport { runClaim } from './worker/protocol/units/claim.js';`))).toHaveLength(2);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { bootWorker } from './worker/protocol/runtime/boot.js';`))).toHaveLength(2);
+    expect(checkNA(withFile(w, `${files[w]}\nimport { readPr2Params } from './worker/params-env.js';`))).toHaveLength(2);
     expect(checkNA(withFile('src/shared/jobs.ts', `${files['src/shared/jobs.ts']}\nimport { unitLimits } from '../worker/protocol/units/timeouts.js';`))).toHaveLength(2);
     expect(checkNA(withFile('src/modules/z.ts', "import { readPr2Params } from '../worker/params-env.js';"))).toHaveLength(1);
-    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { UnitEnvelope } from './worker/protocol/envelope.js';`))).toHaveLength(1);
-    expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { runClaim } from './units/claim.js';"))).toEqual([]);
-    // PR 2c-2 (F1): o runtime também
     expect(checkNA(withFile('src/modules/z.ts', "import { JobLoop } from '../worker/protocol/runtime/loop.js';"))).toHaveLength(1);
-    expect(checkNA(withFile('src/worker.ts', `${files['src/worker.ts']}\nimport { JobLoop } from './worker/protocol/runtime/loop.js';`))).toHaveLength(2);
+    expect(checkNA(withFile('src/modules/z.ts', "import { bootWorker } from '../worker/protocol/runtime/boot.js';"))).toHaveLength(1);
+    expect(checkNA(withFile(ENTRY, `${files[ENTRY]}\nimport { JobLoop } from './protocol/runtime/loop.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(ENTRY, `${files[ENTRY]}\nimport { runClaim } from './protocol/units/claim.js';`))).toHaveLength(1);
+    expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { runClaim } from './units/claim.js';"))).toEqual([]);
     expect(checkNA(withFile(`${PROTOCOL_DIR}probe2.ts`, "import { JobLoop } from './runtime/loop.js';"))).toEqual([]);
   });
 });
