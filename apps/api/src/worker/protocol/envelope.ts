@@ -157,6 +157,13 @@ export type UnitOutcome<T> =
   | { readonly status: 'commit_not_confirmed'; readonly value: T; readonly sqlstate?: string }
   | { readonly status: 'commit_unknown'; readonly orphan: boolean; readonly value: T };
 
+/**
+ * Condição do banco vista pelas unidades (PR 3, G6, decisão G6-A(i)): o desfecho da última unidade que tocou o banco.
+ * `unknown` até a primeira; `ok` com `committed` ou `rolled_back` (resposta conhecida do servidor, sem erro); `failed`
+ * com qualquer outro desfecho (erro, timeout ou resultado desconhecido). `channel_blocked` não toca o banco e não conta.
+ */
+export type DbStatus = 'unknown' | 'ok' | 'failed';
+
 /** `COMMIT` pendente entregue à contenção (passo 1 em diante). */
 export interface SuspectCommit {
   readonly channel: ChannelId;
@@ -229,6 +236,8 @@ export class UnitEnvelope {
   private readonly pendingCommits = new Map<Loan, { readonly channel: ChannelId; readonly identity: SessionIdentity }>();
   /** Canais com unidade em andamento, reservados de forma síncrona no início de `run` (PR2B2-05). */
   private readonly busy = new Set<ChannelId>();
+  /** Último desfecho de unidade que tocou o banco (G6): só leitura pelo health, fora do protocolo. */
+  private lastDb: DbStatus = 'unknown';
 
   constructor(private readonly deps: EnvelopeDeps) {
     this.openFailureLimiter = new RateLimiter(deps.clock.time);
@@ -270,11 +279,19 @@ export class UnitEnvelope {
     if (this.busy.has(spec.channel)) throw new ChannelBusyError(spec.channel);
     this.busy.add(spec.channel);
     try {
-      return await runInProtocolContext({ kind: 'unit', unitKind: spec.kind }, () => this.runInContext(spec));
+      const outcome = await runInProtocolContext({ kind: 'unit', unitKind: spec.kind }, () => this.runInContext(spec));
+      if (outcome.status !== 'channel_blocked') this.lastDb = outcome.status === 'committed' || outcome.status === 'rolled_back' ? 'ok' : 'failed';
+      return outcome;
+    } catch (e) {
+      this.lastDb = 'failed';
+      throw e;
     } finally {
       this.busy.delete(spec.channel);
     }
   }
+
+  /** Condição do banco pelo último desfecho de unidade (G6-A(i)); não abre conexão nem consulta. */
+  dbStatus(): DbStatus { return this.lastDb; }
 
   private async runInContext<T>(spec: UnitSpec<T>): Promise<UnitOutcome<T>> {
     if (this.deps.orphans.blocked(spec.channel)) return { status: 'channel_blocked' };

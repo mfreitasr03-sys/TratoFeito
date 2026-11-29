@@ -11,7 +11,7 @@ import { deriveParams, ProtocolConfigViolation, type DerivedParams, type Protoco
 import { buildProtocolConnectionConfig, createProtocolPool, type ProtocolConnectionConfig } from '../protocol-pool.js';
 import type { OrphanSweep, SweepDeps } from '../sweep.js';
 import { logSyncConfig, readSyncConfig, syncCommitAccepted, type SyncConfig } from '../sync-config.js';
-import { ProtocolRuntime, type CancelDelivery } from './compose.js';
+import { ProtocolRuntime, type CancelDelivery, type Readiness } from './compose.js';
 import type { HandlerLookup } from './job-cycle.js';
 
 /**
@@ -202,6 +202,11 @@ export class WorkerProcess {
   }
 
   get stopping(): boolean { return this.shutdownPromise !== undefined; }
+
+  /** Prontidão do processo (G6): `shutting_down` desde o início do encerramento; senão, a do runtime. */
+  readiness(): Readiness {
+    return this.stopping ? { ready: false, reason: 'shutting_down' } : this.runtime.readiness();
+  }
 
   /** L16 (SA:790): conjunto não vazio por mais que TTL + G → `worker.orphan_unresolved` e encerramento com 1. */
   private scheduleUnresolvedCheck(): void {

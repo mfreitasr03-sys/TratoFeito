@@ -83,6 +83,14 @@ export interface CancelDelivery {
 /** SG padrão (`SHUTDOWN_GRACE_SECONDS` = 40; DEPLOYMENT). */
 export const DEFAULT_SHUTDOWN_GRACE_MS = 40_000;
 
+/**
+ * Prontidão do worker (PR 3, G6; contrato em API_DOCUMENTATION, "Health do worker"). Motivos fixos, em ordem de
+ * prioridade: `shutting_down` (encerramento começou), `gate_closed` (portão de trabalho novo fechado), `db_unknown`
+ * (nenhuma unidade tocou o banco ainda) e `db_unavailable` (a última unidade falhou).
+ */
+export type ReadinessReason = 'starting' | 'shutting_down' | 'gate_closed' | 'db_unknown' | 'db_unavailable';
+export type Readiness = { readonly ready: true } | { readonly ready: false; readonly reason: ReadinessReason };
+
 export class ProtocolRuntime {
   readonly orphans: OrphanRegistry;
   readonly envelope: UnitEnvelope;
@@ -144,6 +152,16 @@ export class ProtocolRuntime {
       random: d.maintenanceRandom,
     };
     this.maintenance = new MaintenanceLoop(this.maintenanceDeps);
+  }
+
+  /** Prontidão (G6): não encerrando, portão aberto e último desfecho de unidade com sucesso (G6-A(i), G6-D). */
+  readiness(): Readiness {
+    if (this.stopping) return { ready: false, reason: 'shutting_down' };
+    if (!this.gate.isOpen()) return { ready: false, reason: 'gate_closed' };
+    const db = this.envelope.dbStatus();
+    if (db === 'unknown') return { ready: false, reason: 'db_unknown' };
+    if (db === 'failed') return { ready: false, reason: 'db_unavailable' };
+    return { ready: true };
   }
 
   /** Boot em pausa (passos 4–6 da SA §9): pausa `boot` com a sonda, varredura, laço de claims e laço de manutenção. */

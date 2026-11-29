@@ -25,6 +25,46 @@ Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `
 |---|---|---|---|
 | GET | `/health` | público | `{status:"ok"}` ou 503 se o banco não responde |
 
+### Health do worker (S0.2 PR 3, G6)
+
+Servidor HTTP próprio do processo do worker (`src/worker/health.ts`), separado da API. Fica **desligado** quando `WORKER_HEALTH_PORT` está vazio (padrão). Com a variável definida (inteiro de 1 a 65535, regra R-HP), o servidor escuta em `0.0.0.0:<porta>`. Ele abre depois da validação dos parâmetros e antes do boot do protocolo, ou seja, antes de qualquer claim. Se a porta não puder ser aberta, o worker registra `worker.health_error` (`phase: "listen"`, `port`, `code`, por exemplo `EADDRINUSE`) e sai com código 1, sem boot e sem claim. Não há autenticação: a porta deve ficar restrita à rede do orquestrador.
+
+| Método | Rota | Resposta |
+|---|---|---|
+| GET, HEAD | `/live` | 200 `{"status":"ok"}` enquanto o processo estiver vivo, inclusive durante o encerramento gracioso |
+| GET, HEAD | `/ready` | 200 `{"status":"ok"}` quando pronto; 503 `{"status":"unavailable","reason":"<motivo>"}` em qualquer outra condição |
+| qualquer outro | qualquer outra rota | 404 `{"status":"not_found"}` |
+
+Respostas em `application/json; charset=utf-8`, com `cache-control: no-store`. A query string é ignorada. Os corpos não trazem dados do banco, identidade do worker nem parâmetros.
+
+**`/ready` responde 200 somente quando valem as três condições:**
+1. o encerramento não começou;
+2. o portão de trabalho novo está aberto (SYSTEM_ARCHITECTURE §3.4);
+3. a última unidade do protocolo que tocou o banco terminou com sucesso.
+
+Para a condição do banco, o health **não abre conexão nem faz consulta** (G6-A(i)). Ele lê o desfecho da última unidade executada pelo envoltório (`dbStatus()`):
+- `committed` e `rolled_back` (o `ROLLBACK` pedido pelo corpo, com resposta conhecida do servidor) contam como sucesso;
+- qualquer outro desfecho (falha de aquisição, de abertura, do corpo ou do `COMMIT`, e `COMMIT` desconhecido) conta como banco indisponível;
+- uma unidade recusada por canal bloqueado não tocou o banco e não muda o estado.
+
+O estado inicial é desconhecido (503). Depois de uma falha, a próxima unidade com sucesso restabelece a prontidão. Durante a pausa da evidência, `/ready` continua 200 se as três condições valerem (G6-D).
+
+**Motivos fixos do 503**, na ordem em que são avaliados:
+
+| `reason` | Condição |
+|---|---|
+| `starting` | o boot do protocolo ainda não terminou (servidor aberto, `bootWorker` em curso) |
+| `shutting_down` | o encerramento começou (SIGTERM/SIGINT ou L16); vale até a saída do processo |
+| `gate_closed` | portão de trabalho novo fechado: janela de boot, órfão no conjunto, ou última varredura com falha, com órfão `SyncRep` ou ainda não feita depois da janela |
+| `db_unknown` | nenhuma unidade tocou o banco desde o boot |
+| `db_unavailable` | a última unidade que tocou o banco falhou (erro, timeout ou resultado desconhecido) |
+
+**Tempo até o primeiro 200:** o portão só abre com uma varredura **iniciada depois** da janela de boot. A primeira varredura começa no boot, dentro da janela, e a seguinte vem um período de varredura depois (`SWEEP_PERIOD_MS` = 35 s). Por isso `/ready` responde 503 `gate_closed` por cerca de 35 s depois do boot; no teste de processo foram 37 s. A sonda de prontidão do orquestrador deve tolerar esse intervalo.
+
+**Encerramento:** o servidor não segura o processo (`unref`) e é fechado na saída. A porta fica livre depois da saída, tanto na saída graciosa (código 0) quanto na saída pelo timer de prazo total (G5, código 1). Do sinal até a saída, `/live` responde 200 e `/ready` responde 503 `shutting_down`.
+
+Eventos: `worker.health_listening` (`host`, `port`) ao abrir; `worker.health_error` com `phase: "listen"` (saída 1) ou `phase: "serve"` (erro do servidor já aberto, só registrado).
+
 ## Autenticação (`/auth`) — limite: 30 req/15 min por IP em register/login/refresh
 
 | Método | Rota | Acesso | Corpo → Resposta |

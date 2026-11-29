@@ -7,6 +7,7 @@ import { systemClock } from '../shared/clock.js';
 import { registerCoreHandlers, registerCoreSchedules } from '../shared/job-handlers.js';
 import { handlerFor } from '../shared/jobs.js';
 import { logger } from '../shared/logger.js';
+import { startHealthServer, type HealthServer } from './health.js';
 import { readWorkerParams } from './params-env.js';
 import type { EventLevel, ProtocolEvents } from './protocol/events.js';
 import { bootWorker, type BootSeams } from './protocol/runtime/boot.js';
@@ -15,8 +16,8 @@ import { bootWorker, type BootSeams } from './protocol/runtime/boot.js';
  * Ponto de entrada do processo do worker (S0.2 PR 2c-2, F4), fora do protocolo: lê o ambiente, registra o
  * `pool.on('error')` do `db/pool.ts` (SA §3.4, V365-15 e V366-09; o do pool do protocolo é do `createProtocolPool`),
  * confere o prefixo reservado no servidor (TID1, primeira operação de banco), valida as regras vigentes (PR 3: as do PR 2
- * mais R-MI, R-MJ, R-SG e R-HP; TP3) e chama o
- * boot do protocolo (`bootWorker`). SIGTERM e SIGINT levam ao encerramento do PR 2c; qualquer falha antes do laço sai
+ * mais R-MI, R-MJ, R-SG e R-HP; TP3), abre o health HTTP quando
+ * `WORKER_HEALTH_PORT` está definido (G6) e chama o boot do protocolo (`bootWorker`). SIGTERM e SIGINT levam ao encerramento do PR 2c; qualquer falha antes do laço sai
  * com código 1, sem escrita.
  *
  * `seams` e `events` existem só para o processo filho de teste; `src/worker.ts` não passa nenhum dos dois.
@@ -42,7 +43,8 @@ async function registerJobs(): Promise<void> {
 
 export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<void> {
   const events = o.events ?? loggerEvents();
-  const exit = (code: number) => process.exit(code);
+  let health: HealthServer | undefined;
+  const exit = (code: number) => { health?.close(); process.exit(code); };
   const failBoot = async (reason: string, err?: unknown) => {
     // escrita síncrona: o processo sai logo em seguida
     process.stderr.write(`worker: boot interrompido (${reason}); saída com código 1\n`);
@@ -78,6 +80,16 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
     events('worker.config_violation', 'error', { violations: p.violations.map((v) => `${v.rule}: ${v.detail}`) });
     process.stderr.write(`worker: violação das regras do PR 3: ${p.violations.map((v) => v.rule).join(', ')}\n`);
     return failBoot('parâmetros');
+  }
+  // Health (PR 3, G6): só com `WORKER_HEALTH_PORT`; aberto antes do boot do protocolo (e, portanto, de qualquer claim).
+  // Porta indisponível → `worker.health_error` e saída 1 (G6-C(i)). Até o boot terminar, `/ready` responde `starting`.
+  if (p.process.healthPort !== null) {
+    try {
+      health = await startHealthServer(p.process.healthPort, () => (w ? w.readiness() : { ready: false, reason: 'starting' }), events);
+    } catch (e) {
+      events('worker.health_error', 'error', { phase: 'listen', port: p.process.healthPort, code: (e as NodeJS.ErrnoException)?.code ?? null });
+      return failBoot('health');
+    }
   }
   try {
     w = await bootWorker({
