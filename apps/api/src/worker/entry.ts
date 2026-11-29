@@ -15,7 +15,7 @@ import { bootWorker, type BootSeams } from './protocol/runtime/boot.js';
 /**
  * Ponto de entrada do processo do worker (S0.2 PR 2c-2, F4), fora do protocolo: lê o ambiente, registra o
  * `pool.on('error')` do `db/pool.ts` (SA §3.4, V365-15 e V366-09; o do pool do protocolo é do `createProtocolPool`),
- * confere o prefixo reservado no servidor (TID1, primeira operação de banco), valida as regras vigentes (PR 3: as do PR 2
+ * confere o prefixo reservado no servidor (TID1, primeira operação de banco), valida as regras vigentes (PR 4: as do PR 3, mais R-BT e C2; PR 3: as do PR 2
  * mais R-MI, R-MJ, R-SG e R-HP; TP3), abre o health HTTP quando
  * `WORKER_HEALTH_PORT` está definido (G6) e chama o boot do protocolo (`bootWorker`). SIGTERM e SIGINT levam ao encerramento em ordem fixa (SA §9; PR 3); qualquer falha antes do laço sai
  * com código 1, sem escrita.
@@ -78,7 +78,7 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
   const p = readWorkerParams(process.env);
   if (!p.ok) {
     events('worker.config_violation', 'error', { violations: p.violations.map((v) => `${v.rule}: ${v.detail}`) });
-    process.stderr.write(`worker: violação das regras do PR 3: ${p.violations.map((v) => v.rule).join(', ')}\n`);
+    process.stderr.write(`worker: violação das regras do PR 4: ${p.violations.map((v) => v.rule).join(', ')}\n`);
     return failBoot('parâmetros');
   }
   // Health (PR 3, G6): só com `WORKER_HEALTH_PORT`; aberto antes do boot do protocolo (e, portanto, de qualquer claim).

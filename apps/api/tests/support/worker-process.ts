@@ -20,6 +20,9 @@ export const CHILD_PARAMS: Readonly<Record<string, string>> = Object.freeze({
   WORKER_IDLE_IN_TX_TIMEOUT_MS: '5000',
   // PR 3 (D3-7): R-MI exige MI ≤ TTL/2 = 15 com TTL 30 (o default 30 violaria); MJ ≤ MI/2
   JOB_MAINTENANCE_INTERVAL_SECONDS: '10', JOB_MAINTENANCE_JITTER_SECONDS: '2',
+  // PR 4 (H1, D4-3): R-BT exige BT ≥ ST/1000 e C2 exige BT + ST/1000 < TTL + G (35 com TTL 30 e G 5); o default 45 violaria
+  // a C2. 15 vale para todos os ST usados nos testes de processo (0,4 s a 15 s com TTL 30 e G 5; até 20 s com TTL 60 e G 10)
+  BATCH_TX_MAX_SECONDS: '15',
 });
 
 export function dbUrl(db: string, via?: { port: number }, query = ''): string {

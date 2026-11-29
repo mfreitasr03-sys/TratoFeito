@@ -29,6 +29,7 @@ describe('migrations reversíveis', () => {
   it('reverte a mais recente, várias, reaplica; migrations anteriores à convenção recusam tudo ou nada', async () => {
     // da mais recente para a mais antiga; ao criar uma migration reversível, acrescente UMA linha aqui
     const CHAIN: [string, string[]][] = [
+      ['017', []], // só o índice market_runs_job_idx (coberto pelo TMIG17, s02-migrations.test.ts)
       ['016', ['worker_commit_probe', 'job_prestart_evidence']], // colunas de jobs cobertas pelo TMIG16 (s02-migrations.test.ts)
       ['015', []], // só o índice jobs_ownership_key_uq (coberto pelo TMIG15)
       ['014', []], // só colunas e índice (cobertos no teste da 014 abaixo)
@@ -79,7 +80,7 @@ describe('migrations reversíveis', () => {
       const r = (await c.query("SELECT source_as_of::text AS d, feed_upload_id FROM market_ingestion_runs WHERE id = $1", [runId])).rows[0];
       expect(r).toEqual({ d: '2026-11-18', feed_upload_id: null });
       // down remove exatamente as seis colunas e nenhuma outra
-      run('--down', '--steps=3'); // as mais recentes agora são 016, 015 e 014: desfaz as três; o passo seguinte desfaz a 013, objeto deste teste
+      run('--down', '--steps=4'); // as mais recentes agora são 017, 016, 015 e 014 (017 no PR 4, D4-3): desfaz as quatro; o passo seguinte desfaz a 013, objeto deste teste
       const before = await cols();
       run('--down');
       const after = await cols();
@@ -100,8 +101,9 @@ describe('migrations reversíveis', () => {
     const NEW_JOBS = "- 'lease_token' - 'lease_expires_at' - 'claimed_at'", NEW_RUNS = "- 'job_id' - 'job_lease_token'";
     const snapJobs = async () => (await c.query(`SELECT to_jsonb(j) ${NEW_JOBS} AS r FROM jobs j WHERE j.type LIKE 't.legacy%' ORDER BY j.type`)).rows.map((x) => x.r);
     const snapRuns = async () => (await c.query(`SELECT to_jsonb(r) ${NEW_RUNS} AS r FROM market_ingestion_runs r WHERE r.source_id = (SELECT id FROM market_sources WHERE code = 'lease-test') ORDER BY r.error_code`)).rows.map((x) => x.r);
-    // este teste trata da 014: trabalha sempre no estado "após a 014" (016 e 015, posteriores, desfeitas; elas têm o TMIG15/16)
-    const upTo014 = () => { run(); run('--down', '--steps=2'); };
+    // este teste trata da 014: trabalha sempre no estado "após a 014" (017, 016 e 015, posteriores, desfeitas; elas têm o TMIG15/16/17;
+    // 017 acrescentada no PR 4, D4-3)
+    const upTo014 = () => { run(); run('--down', '--steps=3'); };
     try {
       upTo014();
       // definição: cinco colunas, todas anuláveis e sem default

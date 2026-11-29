@@ -5,7 +5,9 @@
  * QT = 5 s e A_t = 10 s (LT 1000, ST 4000) e começa logo depois da morte, com o órfão ainda mais novo que QT. Durante
  * toda a janela de boot o portão fica fechado (o órfão não é terminado: idade < A_t) e nada é escrito; ao fim da janela
  * o órfão é tratado pela regra normal — terminado pela varredura seguinte, depois de A_t e antes do ST do primeiro
- * (50 s) — e só então há sonda e claims. Parâmetros do primeiro: TTL 60, G 10, LT 1000, ST 50000 (válidos pelo PR 2).
+ * (50 s) — e só então há sonda e claims. Parâmetros do primeiro: TTL 60, G 60, LT 1000, ST 50000, BT 50 (válidos pelo PR 4;
+ * até o PR 3, G 10: com ST 50 s, R-BT exige BT ≥ 50 e C2 exige BT + 50 < TTL + G, impossível com TTL + G = 70; G 60 dá 120.
+ * O primeiro worker morre com o claim sem confirmar, então TTL e G dele não entram no cenário; PR 4, H1, D4-3).
  */
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,8 +28,9 @@ describe('TY3 (m12) — reinício rápido com órfão de menos de QT', () => {
   it('janela de boot com portão fechado e nada escrito; término depois de A_t pela regra normal; só então sonda, claims e execução única', async () => {
     await withDb(DB, (c) => c.query("INSERT INTO jobs (type, payload) VALUES ('jobs.cleanup', '{}')"));
     const sc = await runSubstitution(DB,
-      { JOB_LEASE_SECONDS: '60', JOB_RECOVERY_GRACE_SECONDS: '10', WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: String(FIRST_ST_MS),
-        SHUTDOWN_GRACE_SECONDS: '60' }, // PR 3 (D3-7): R-SG exige SG ≥ ST/1000 + 5 = 55; o primeiro worker morre por SIGKILL
+      { JOB_LEASE_SECONDS: '60', JOB_RECOVERY_GRACE_SECONDS: '60', WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: String(FIRST_ST_MS),
+        SHUTDOWN_GRACE_SECONDS: '60', // PR 3 (D3-7): R-SG exige SG ≥ ST/1000 + 5 = 55; o primeiro worker morre por SIGKILL
+        BATCH_TX_MAX_SECONDS: '50' }, // PR 4 (H1, D4-3): R-BT (BT ≥ 50) e C2 (50 + 50 < 60 + 60)
       { WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: '4000' });
     try {
       expect(sc.subSpawnedAt - sc.stuck.startedAt).toBeLessThan(SUB_QT_MS); // o substituto começa com o órfão mais novo que QT

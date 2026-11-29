@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  checkPr2Rules, DEFAULT_PR3_PROCESS_PARAMS, PR2_ENV, PR3_ENV, readPr2Params, readWorkerParams, type Pr2Rule, type Pr3Rule,
+  checkPr2Rules, DEFAULT_PR3_PROCESS_PARAMS, PR2_ENV, PR3_ENV, readPr2Params, readPr3Params, readWorkerParams, PR4_ENV, DEFAULT_WORKER_PROCESS_PARAMS, type Pr2Rule, type Pr3Rule, type Pr4Rule,
 } from '../src/worker/params-env.js';
 import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
 import * as SQL from '../src/worker/protocol/units/sql.js';
@@ -102,14 +102,16 @@ describe('TP2 — matriz V1–V13 do DEPLOYMENT, coluna "Esperado no PR 2" (conj
   for (const [name, o, want] of V) it(name, () => { expect(rules(env(o))).toEqual([...want].sort()); });
 });
 
+// PR 4 (H1, D4-3): as regras do PR 3 ficaram em `readPr3Params` (o boot usa `readWorkerParams`, com R-BT e C2); estes testes
+// continuam conferindo a coluna "No PR 3" pela função que a implementa.
 const rules3 = (env: Record<string, string>): Pr3Rule[] => {
-  const r = readWorkerParams(env);
+  const r = readPr3Params(env);
   return r.ok ? [] : [...new Set(r.violations.map((v) => v.rule))].sort();
 };
 
 describe('TP1 (PR 3) — R-MI, R-MJ, R-SG e R-HP nos limites; defaults do PR 3', () => {
   it('defaults: válidos, MI 30, MJ 5, SG 40, health desligado; protocolo igual ao do PR 2', () => {
-    expect(readWorkerParams({})).toEqual({ ok: true, params: D, process: DEFAULT_PR3_PROCESS_PARAMS });
+    expect(readPr3Params({})).toEqual({ ok: true, params: D, process: DEFAULT_PR3_PROCESS_PARAMS });
     expect(DEFAULT_PR3_PROCESS_PARAMS).toEqual({ maintenanceIntervalSeconds: 30, maintenanceJitterSeconds: 5, shutdownGraceSeconds: 40, healthPort: null });
   });
   const e = (o: Partial<Record<keyof typeof PR3_ENV, number | string>>, pr2: Record<string, string> = {}) =>
@@ -146,7 +148,7 @@ describe('TP1 (PR 3) — R-MI, R-MJ, R-SG e R-HP nos limites; defaults do PR 3',
   });
 
   it('parâmetros do processo válidos são devolvidos com os valores lidos', () => {
-    const r = readWorkerParams(e({ maintenanceIntervalSeconds: 10, maintenanceJitterSeconds: 2, shutdownGraceSeconds: 50, healthPort: 8081 }));
+    const r = readPr3Params(e({ maintenanceIntervalSeconds: 10, maintenanceJitterSeconds: 2, shutdownGraceSeconds: 50, healthPort: 8081 }));
     expect(r).toEqual({ ok: true, params: D, process: { maintenanceIntervalSeconds: 10, maintenanceJitterSeconds: 2, shutdownGraceSeconds: 50, healthPort: 8081 } });
   });
 });
@@ -176,6 +178,69 @@ describe('TP2-PR3 — matriz V1–V13 do DEPLOYMENT, coluna "No PR 3" (conjunto 
     ['V13 SF 110, ST 40000', { SF: 110, ST: 40000 }, ['R-SG']],
   ];
   for (const [name, o, want] of V) it(name, () => { expect(rules3(env(o))).toEqual([...want].sort()); });
+});
+
+const rules4 = (env: Record<string, string>): Pr4Rule[] => {
+  const r = readWorkerParams(env);
+  return r.ok ? [] : [...new Set(r.violations.map((v) => v.rule))].sort();
+};
+
+describe('TP1 (PR 4) — R-BT e C2 nos limites; defaults do PR 4', () => {
+  const bt = (n: number | string, other: Record<string, string> = {}) => ({ ...other, [PR4_ENV.batchTxMaxSeconds]: String(n) });
+  it('defaults: válidos, BT 45; protocolo e processo do PR 3 iguais', () => {
+    expect(readWorkerParams({})).toEqual({ ok: true, params: D, process: DEFAULT_WORKER_PROCESS_PARAMS });
+    expect(DEFAULT_WORKER_PROCESS_PARAMS).toEqual({ ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 45 });
+    expect(PR4_ENV).toEqual({ batchTxMaxSeconds: 'BATCH_TX_MAX_SECONDS' });
+  });
+  const cases: [string, Record<string, string>, Pr4Rule[]][] = [
+    ['R-BT = ST/1000 (inferior, 30)', bt(30), []],
+    ['R-BT 29', bt(29), ['R-BT']],
+    ['R-BT acompanha o ST lido (ST 10000 → BT 10 válido, 9 não)', bt(9, { [PR2_ENV.statementTimeoutMs]: '10000' }), ['R-BT']],
+    ['C2 BT + ST/1000 = TTL + G − 1 (149 < 150, superior válido)', bt(119), []],
+    ['C2 BT + ST/1000 = TTL + G (150, inválido: desigualdade estrita)', bt(120), ['C2']],
+    ['C2 acompanha TTL e G lidos (TTL 300, HB 60, SF 250, G 60): BT 329 válido', bt(329, { [PR2_ENV.leaseSeconds]: '300', [PR2_ENV.heartbeatSeconds]: '60', [PR2_ENV.selfFenceSeconds]: '250', [PR2_ENV.recoveryGraceSeconds]: '60' }), []],
+    ['C2 acompanha TTL e G lidos (TTL 300, HB 60, SF 250, G 60): BT 330 inválido', bt(330, { [PR2_ENV.leaseSeconds]: '300', [PR2_ENV.heartbeatSeconds]: '60', [PR2_ENV.selfFenceSeconds]: '250', [PR2_ENV.recoveryGraceSeconds]: '60' }), ['C2']],
+    ['regras do PR 3 continuam (SG 30)', { [PR3_ENV.shutdownGraceSeconds]: '30' }, ['R-SG']],
+  ];
+  for (const [name, env, want] of cases) it(name, () => { expect(rules4(env)).toEqual([...want].sort()); });
+
+  it('valor não inteiro → só R-BT; C2 não avaliada; vazio = default; ST inválido não avalia R-BT nem C2', () => {
+    expect(rules4(bt('45s'))).toEqual(['R-BT']);
+    expect(rules4(bt('1.5'))).toEqual(['R-BT']);
+    expect(rules4(bt(' '))).toEqual([]);
+    expect(rules4({ [PR2_ENV.statementTimeoutMs]: 'abc' })).toEqual(['R-LT']);
+  });
+
+  it('BT válido é devolvido com o valor lido', () => {
+    expect(readWorkerParams(bt(60))).toEqual({ ok: true, params: D, process: { ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 60 } });
+  });
+});
+
+describe('TP2-PR4 — matriz V1–V13 do DEPLOYMENT, coluna "No PR 4+" (conjunto exato)', () => {
+  const env = (o: Record<string, number>) => {
+    const map: Record<string, string> = {
+      TTL: PR2_ENV.leaseSeconds, HB: PR2_ENV.heartbeatSeconds, SF: PR2_ENV.selfFenceSeconds, G: PR2_ENV.recoveryGraceSeconds,
+      LT: PR2_ENV.lockTimeoutMs, ST: PR2_ENV.statementTimeoutMs, IT: PR2_ENV.idleInTxTimeoutMs,
+      BT: PR4_ENV.batchTxMaxSeconds, SG: PR3_ENV.shutdownGraceSeconds,
+    };
+    return Object.fromEntries(Object.entries(o).map(([k, v]) => [map[k], String(v)]));
+  };
+  const V: [string, Record<string, number>, Pr4Rule[]][] = [
+    ['V1 todos os defaults', {}, []],
+    ['V2 TTL 300, HB 60, SF 250, G 60', { TTL: 300, HB: 60, SF: 250, G: 60 }, []],
+    ['V3 TTL 120, HB 50', { TTL: 120, HB: 50 }, ['R-HB', 'R-SF', 'R-G']],
+    ['V4 TTL 120, SF 115', { TTL: 120, SF: 115 }, ['R-SF']],
+    ['V5 HB 30, SF 60', { HB: 30, SF: 60 }, ['R-SF']],
+    ['V6 HB 30, G 10', { HB: 30, G: 10 }, ['R-G']],
+    ['V7 LT 30000, ST 30000', { LT: 30000, ST: 30000 }, ['R-LT']],
+    ['V8 ST 60000, BT 45', { ST: 60000, BT: 45 }, ['C3', 'R-SG', 'R-BT']],
+    ['V9 BT 200, TTL 120, G 30', { BT: 200, TTL: 120, G: 30 }, ['C2']],
+    ['V10 ST 90000, IT 90000, BT 120, TTL 120, G 30', { ST: 90000, IT: 90000, BT: 120, TTL: 120, G: 30 }, ['C1', 'C2', 'C3', 'R-SG']],
+    ['V11 SG 30', { SG: 30 }, ['R-SG']],
+    ['V12 IT 1000', { IT: 1000 }, ['R-IT']],
+    ['V13 SF 110, ST 40000', { SF: 110, ST: 40000 }, ['R-SG']],
+  ];
+  for (const [name, o, want] of V) it(name, () => { expect(rules4(env(o))).toEqual([...want].sort()); });
 });
 
 describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decisões de lease; claim com um carimbo; payload::text)', () => {
