@@ -51,6 +51,23 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
     exit(1);
   };
   pool.on('error', (err: Error & { code?: string }) => { events('worker.app_pool_error', 'warn', { sqlstate: err.code ?? null }); });
+  // P3-1 (PR 3, G4): sinais registrados antes do boot e com `on` (não `once`). Durante o boot, o sinal fica pendente e o
+  // encerramento começa assim que o boot termina (se o boot falhar, a saída já é 1); um sinal repetido não interrompe a
+  // drenagem (o encerramento é idempotente) e só é registrado.
+  let w: Awaited<ReturnType<typeof bootWorker>> | undefined;
+  let pending: string | undefined;
+  const onSignal = (signal: string) => {
+    if (w) {
+      if (w.stopping) events('worker.signal_repeated', 'warn', { signal });
+      void w.shutdown(0, signal);
+      return;
+    }
+    if (pending) { events('worker.signal_repeated', 'warn', { signal }); return; }
+    pending = signal;
+    events('worker.signal_during_boot', 'warn', { signal });
+  };
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
+  process.on('SIGINT', () => onSignal('SIGINT'));
   try {
     await assertNoReservedPrefix(pool); // TID1: antes de qualquer outra operação de banco e de qualquer agenda
   } catch (e) {
@@ -62,7 +79,6 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
     process.stderr.write(`worker: violação das regras do PR 3: ${p.violations.map((v) => v.rule).join(', ')}\n`);
     return failBoot('parâmetros');
   }
-  let w: Awaited<ReturnType<typeof bootWorker>>;
   try {
     w = await bootWorker({
       params: p.params,
@@ -75,13 +91,12 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
       handlers: handlerFor,
       registerJobs,
       maintenanceSchedule: { intervalMs: p.process.maintenanceIntervalSeconds * 1000, jitterMs: p.process.maintenanceJitterSeconds * 1000 },
+      shutdownGraceSeconds: p.process.shutdownGraceSeconds,
       exit,
       seams: o.seams,
     });
   } catch (e) {
     return failBoot('boot do protocolo', e);
   }
-  const stop = (signal: string) => { void w.shutdown(0, signal); };
-  process.once('SIGTERM', () => stop('SIGTERM'));
-  process.once('SIGINT', () => stop('SIGINT'));
+  if (pending) void w.shutdown(0, pending);
 }

@@ -17,7 +17,7 @@ export type GracefulResult =
   /** 0 linhas: o token já não é o do claim (a recuperação agiu ou outro worker reivindicou). */
   | { readonly kind: 'not_ours'; readonly executions: number }
   /** Prazo, 3 `ERROR` seguidos ou releitura que mostra o job fora do claim: nenhuma escrita a mais. */
-  | { readonly kind: 'stopped'; readonly reason: 'deadline' | 'errors' | 'reread' | 'reread_failed'; readonly executions: number };
+  | { readonly kind: 'stopped'; readonly reason: 'deadline' | 'executions' | 'errors' | 'reread' | 'reread_failed'; readonly executions: number };
 
 export const GRACEFUL_CAUSE = 'batimento inicial não confirmado; devolvido sem executar';
 /** Repetem até o prazo e não contam como `ERROR` (§3.4). */
@@ -81,7 +81,8 @@ export async function runPrestartGraceful(d: UnitDeps, t: GracefulTarget, o: { e
       if (re.kind !== 'committed') return { kind: 'stopped', reason: 'reread_failed', executions: n };
       if (!re.value || re.value.status !== 'running' || re.value.lease_token !== t.token) return { kind: 'stopped', reason: 'reread', executions: n };
     }
-    if (o.executions !== undefined && n >= o.executions) return { kind: 'stopped', reason: 'deadline', executions: n };
+    // P3-3 (PR 3, G4): o limite de execuções (no encerramento, uma) tem motivo próprio; `deadline` é só o prazo
+    if (o.executions !== undefined && n >= o.executions) return { kind: 'stopped', reason: 'executions', executions: n };
     const wait = pauses[n - 1] ?? d.params.lockTimeoutMs;
     if (d.clock.time.now() + wait >= deadline) return { kind: 'stopped', reason: 'deadline', executions: n };
     await pause(d.clock, wait);

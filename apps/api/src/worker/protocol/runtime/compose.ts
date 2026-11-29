@@ -64,10 +64,15 @@ export interface ProtocolRuntimeDeps {
   readonly maintenanceIntervalMs?: number;
   readonly maintenanceJitterMs?: number;
   readonly maintenanceRandom?: () => number;
+  /** SG em ms: espera do handler no SIGTERM (padrão 40 s; R-SG). */
+  readonly shutdownGraceMs?: number;
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly controllerFactory?: (deps: PauseControllerDeps) => PauseController;
 }
+
+/** SG padrão (`SHUTDOWN_GRACE_SECONDS` = 40; DEPLOYMENT). */
+export const DEFAULT_SHUTDOWN_GRACE_MS = 40_000;
 
 export class ProtocolRuntime {
   readonly orphans: OrphanRegistry;
@@ -85,6 +90,8 @@ export class ProtocolRuntime {
   readonly maintenance: MaintenanceLoop;
   private started = false;
   private stopping = false;
+  /** Abortado no passo 2 do SIGTERM: o ciclo do job aborta `ctx.signal` e espera o handler por até SG. */
+  private readonly shutdownAc = new AbortController();
 
   constructor(private readonly d: ProtocolRuntimeDeps) {
     const { params, events, clock } = d;
@@ -115,6 +122,7 @@ export class ProtocolRuntime {
       driver: new ChainedHeartbeat({ ...this.unitDeps, heartbeat: this.heartbeat }),
       permit: { claimAllowed: () => this.controller.claimAllowed() },
       stopping: () => this.stopping,
+      shutdown: { signal: this.shutdownAc.signal, graceMs: d.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS },
       pollMs: d.pollMs,
     };
     this.loop = new JobLoop(this.loopDeps);
@@ -149,19 +157,21 @@ export class ProtocolRuntime {
   }
 
   /**
-   * Encerramento mínimo do PR 2c (adendo do PR 2c, §4; SA §9, SIGTERM, passos 1, 3 e 8 na forma do PR 2c):
-   * 1. para de reivindicar; o passo em curso termina — claim confirmado sem batimento inicial confirmado → devolução
-   *    graceful de uma execução; `COMMIT` desconhecido do claim → liberação de uma execução, sem adiada;
-   * 2. handler em curso: esperado com o heartbeat ativo; revogação com uma execução;
-   * 3. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada;
-   * 4. sonda e varredura param; as contenções em curso são esperadas; a conexão dedicada é fechada.
-   * O laço de manutenção para junto com o de claims (nenhum ciclo novo; o ciclo em curso é esperado). A ordem fixa do
-   * SIGTERM do PR 3 (SA §9) é da etapa G4.
-   * O teto de tempo e o código de saída são do processo (`WorkerProcess`). Não aborta `ctx.signal` nem tem o timer em
-   * duas fases (PR 3, D-3).
+   * Encerramento (SA §9, SIGTERM, ordem fixa; PR 3, G4; o passo 5, TX-F, é do PR 4):
+   * 1. para de reivindicar (o laço de claims e o de manutenção não iniciam passo novo); claim em voo: confirmado sem
+   *    batimento inicial confirmado → devolução graceful de uma execução; `COMMIT` desconhecido → liberação de uma
+   *    execução, sem adiada;
+   * 2. aborta `ctx.signal` do handler em curso;
+   * 3.–4. o heartbeat do job continua enquanto o handler é esperado, por até SG;
+   * 6.–7. o ciclo do job para o heartbeat, espera o batimento em voo e faz uma única escrita final: conclusão (handler
+   *    retornou) ou liberação graceful com `attempts − 1` (handler interrompido) — `runJobCycle`;
+   * 8. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada; sonda e varredura param; as
+   *    contenções em curso são esperadas; a conexão dedicada é fechada. O código de saída é do `WorkerProcess`.
+   * O teto de tempo do processo continua o do PR 2c (D-F0-2) até o timer em duas fases (G5).
    */
   async drain(): Promise<void> {
-    this.stopping = true;
+    this.stopping = true; // passo 1
+    this.shutdownAc.abort(); // passo 2 (o ciclo do job em curso reage pelo `shutdown.signal`)
     await Promise.all([this.loop.stop(), this.maintenance.stop()]);
     try {
       await this.loopDeps.deferred.runNow();

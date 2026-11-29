@@ -83,6 +83,8 @@ export interface ComposedOptions {
   pollMs?: number;
   maintenanceEveryMs?: number;
   workerId?: string;
+  /** SG em ms (PR 3, G4). */
+  shutdownGraceMs?: number;
 }
 
 /**
@@ -107,6 +109,7 @@ export function composedRuntime(o: ComposedOptions = {}) {
     pollMs: o.pollMs ?? 100,
     // PR 3 (G2): `maintenanceEveryMs` dos testes = MI sem jitter
     maintenanceIntervalMs: o.maintenanceEveryMs, maintenanceJitterMs: o.maintenanceEveryMs === undefined ? undefined : 0,
+    shutdownGraceMs: o.shutdownGraceMs,
     envelopeFactory: (d) => createTestEnvelope(d),
   });
   const close = async () => { await rt.stop(); await pool.end().catch(() => {}); };

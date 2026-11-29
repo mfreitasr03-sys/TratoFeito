@@ -531,7 +531,7 @@ describe('P2-1 (auditoria do PR 2c-1): falha de abertura nas unidades com orçam
       mode = m;
       expect(await runClaimRelease(h.deps, { jobId: id, token: j.lease_token })).toEqual({ kind: 'gave_up', executions: 3 });
       expect(await runRevoke(h.deps, 'complete', { jobId: id, token: j.lease_token })).toEqual({ kind: 'gave_up', executions: 3 });
-      expect(await runPrestartGraceful(h.deps, { jobId: id, token: j.lease_token, hu: Date.now() }, { executions: 3 })).toEqual({ kind: 'stopped', reason: 'deadline', executions: 3 });
+      expect(await runPrestartGraceful(h.deps, { jobId: id, token: j.lease_token, hu: Date.now() }, { executions: 3 })).toEqual({ kind: 'stopped', reason: 'executions', executions: 3 }); // P3-3 (G4): motivo próprio
       mode = 'none';
       expect(await jobRow(admin, id)).toEqual(before);
     }, 30_000);

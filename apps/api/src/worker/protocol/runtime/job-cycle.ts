@@ -20,6 +20,14 @@ import { runRevoke, type RevokeResult } from '../units/revoke.js';
  * 5. ao fim do handler: o driver para e o batimento em voo é aguardado; posse perdida → sem escrita final; senão,
  *    revogação (conclusão ou falha), com o orçamento de 3 execuções da unidade.
  *
+ * **SIGTERM (PR 3, G4; SA §9, ordem fixa; regra de encerramento da §5.4):** com o encerramento pedido durante o
+ * handler, `ctx.signal` é abortado (passo 2), o heartbeat regular continua (passo 3) e o handler é esperado por até SG
+ * (passo 4; o passo 5, TX-F, é do PR 4). Depois, o driver para e o batimento em voo é aguardado (passo 6) e vem uma
+ * única escrita final (passo 7): **handler retornou → conclusão** (mesmo com o SIGTERM; nunca liberação); **handler
+ * interrompido** (lançou depois do pedido, ou não retornou em SG) → **liberação graceful com `attempts − 1`**. Um
+ * handler que não retornou continua em segundo plano e o resultado dele é ignorado. Pedido depois do batimento inicial
+ * confirmado e antes de o handler começar → liberação graceful, sem executar o handler.
+ *
  * Nada aqui abre transação nem importa `pg`/`db/pool.js` (S2, S3): as unidades rodam pelo envoltório.
  */
 
@@ -51,6 +59,13 @@ export interface CycleDeps extends UnitDeps {
    * devolvido sem executar pela liberação graceful de uma execução; a revogação final tem uma execução.
    */
   readonly stopping?: () => boolean;
+  /** Pedido de encerramento (PR 3, G4): `signal` abortado no SIGTERM; `graceMs` = SG em ms. */
+  readonly shutdown?: ShutdownRequest;
+}
+
+export interface ShutdownRequest {
+  readonly signal: AbortSignal;
+  readonly graceMs: number;
 }
 
 export type CycleResult =
@@ -58,6 +73,8 @@ export type CycleResult =
   | { readonly kind: 'not_started'; readonly reason: 'lost' | 'graceful' | 'graceful_busy' | 'shutdown' }
   | { readonly kind: 'completed'; readonly revoke: RevokeResult }
   | { readonly kind: 'failed'; readonly error: string; readonly revoke: RevokeResult }
+  /** Encerramento com o handler interrompido (lançou depois do pedido, não retornou em SG, ou nem começou). */
+  | { readonly kind: 'released'; readonly reason: 'aborted' | 'grace_expired' | 'not_started'; readonly revoke: RevokeResult }
   /** Posse perdida durante o handler: nenhuma escrita final. */
   | { readonly kind: 'lost' };
 
@@ -95,31 +112,53 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     d.clock.timers.clearTimer(sf);
   }
 
+  // pedido de encerramento entre o batimento inicial confirmado e o início do handler: liberação sem executar
+  if (d.shutdown?.signal.aborted) {
+    d.events('job.shutdown_released', 'warn', { ...ev, reason: 'not_started' });
+    return { kind: 'released', reason: 'not_started', revoke: await runRevoke(d, 'graceful', target, { executions: 1 }) };
+  }
+
   // 2.–3. payload só agora; handler fora do protocolo
   const ac = new AbortController();
   let lost = false;
   const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
-  let failure: unknown;
-  let failed = false;
-  try {
+  type Settled = { readonly k: 'returned' } | { readonly k: 'threw'; readonly e: unknown } | { readonly k: 'grace_expired' };
+  let shutdownDuring = false;
+  let graceTimer: ReturnType<CycleDeps['clock']['timers']['setTimer']> | undefined;
+  let graceResolve: ((s: Settled) => void) | undefined;
+  const grace = new Promise<Settled>((r) => { graceResolve = r; });
+  const onShutdown = () => {
+    shutdownDuring = true;
+    ac.abort(new Error('shutdown')); // passo 2
+    graceTimer = d.clock.timers.setTimer(d.shutdown!.graceMs, () => graceResolve!({ k: 'grace_expired' })); // passo 4
+  };
+  d.shutdown?.signal.addEventListener('abort', onShutdown, { once: true });
+  const handlerRun: Promise<Settled> = (async () => {
     const handler = d.handlers(job.type);
     if (!handler) throw new Error(`sem handler para o job "${job.type}"`);
     const payload: unknown = JSON.parse(job.payload_text);
     d.events('job.started', 'info', ev);
     await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal }));
-  } catch (e) {
-    failed = true;
-    failure = e;
-  }
+  })().then((): Settled => ({ k: 'returned' }), (e: unknown): Settled => ({ k: 'threw', e }));
+  const settled = await Promise.race([handlerRun, grace]);
+  d.shutdown?.signal.removeEventListener('abort', onShutdown);
+  if (graceTimer !== undefined) d.clock.timers.clearTimer(graceTimer);
 
-  // 5. driver parado e batimento em voo aguardado antes de qualquer escrita final
+  // 5./6. driver parado e batimento em voo aguardado antes de qualquer escrita final
   if ((await session.stop()).lost) lost = true;
   if (lost) {
     d.events('job.lease_lost', 'warn', ev);
     return { kind: 'lost' };
   }
-  const budget = d.stopping?.() ? { executions: 1 } : {}; // no encerramento, uma execução (adendo do PR 2c, §4)
-  if (!failed) return { kind: 'completed', revoke: await runRevoke(d, 'complete', target, budget) };
+  // 7. regra de encerramento: handler retornou → conclusão; interrompido no encerramento → liberação com attempts − 1
+  if (shutdownDuring && settled.k !== 'returned') {
+    const reason = settled.k === 'grace_expired' ? 'grace_expired' : 'aborted';
+    d.events('job.shutdown_released', 'warn', { ...ev, reason });
+    return { kind: 'released', reason, revoke: await runRevoke(d, 'graceful', target, { executions: 1 }) };
+  }
+  const budget = d.stopping?.() ? { executions: 1 } : {}; // no encerramento, uma execução (SA §9, passo 7)
+  if (settled.k === 'returned') return { kind: 'completed', revoke: await runRevoke(d, 'complete', target, budget) };
+  const failure = (settled as { e: unknown }).e;
   const error = failure instanceof Error ? failure.message : String(failure);
   d.events('job.failed', 'error', { ...ev, error: error.slice(0, 200) });
   return { kind: 'failed', error, revoke: await runRevoke(d, 'fail', { ...target, error }, budget) };
