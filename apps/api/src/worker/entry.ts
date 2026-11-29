@@ -17,7 +17,7 @@ import { bootWorker, type BootSeams } from './protocol/runtime/boot.js';
  * `pool.on('error')` do `db/pool.ts` (SA §3.4, V365-15 e V366-09; o do pool do protocolo é do `createProtocolPool`),
  * confere o prefixo reservado no servidor (TID1, primeira operação de banco), valida as regras vigentes (PR 3: as do PR 2
  * mais R-MI, R-MJ, R-SG e R-HP; TP3), abre o health HTTP quando
- * `WORKER_HEALTH_PORT` está definido (G6) e chama o boot do protocolo (`bootWorker`). SIGTERM e SIGINT levam ao encerramento do PR 2c; qualquer falha antes do laço sai
+ * `WORKER_HEALTH_PORT` está definido (G6) e chama o boot do protocolo (`bootWorker`). SIGTERM e SIGINT levam ao encerramento em ordem fixa (SA §9; PR 3); qualquer falha antes do laço sai
  * com código 1, sem escrita.
  *
  * `seams` e `events` existem só para o processo filho de teste; `src/worker.ts` não passa nenhum dos dois.

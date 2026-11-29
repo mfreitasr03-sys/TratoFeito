@@ -358,3 +358,52 @@ describe('PR 3 (G3) — intervalo contado do início do ciclo: s_{k+1} = s_k + m
     await t.s.loop.stop();
   });
 });
+
+describe('PR 3 (G7, P2-1) — encerramento no meio de um ciclo', () => {
+  it('stop() durante um passo: o passo em execução termina; nenhum passo seguinte começa; start() volta a rodar o ciclo inteiro', async () => {
+    const started: string[] = [];
+    const finished: string[] = [];
+    let release!: () => void;
+    let hold = true;
+    const s = setup({ envelopeRun: async (spec) => {
+      const k = (spec as unknown as { kind: string }).kind;
+      started.push(k);
+      if (k === 'recovery' && hold) await new Promise<void>((r) => { release = r; });
+      finished.push(k);
+      return { status: 'committed', value: k === 'recovery' ? { ra: [], rb: [], evidence: 0 } : k === 'orphan_release' ? { locked: 0, leaseLost: 0, stale: 0 } : 0 };
+    } });
+    s.loop.start();
+    first(s.clock);
+    await settle();
+    expect(started).toEqual(['recovery']); // ciclo em curso, preso no 1º passo
+    let stopped = false;
+    const stopping = s.loop.stop().then(() => { stopped = true; });
+    await settle();
+    expect(stopped).toBe(false); // o stop espera o passo em execução
+    release();
+    await stopping;
+    expect(finished).toEqual(['recovery']); // o passo em andamento terminou normalmente
+    expect(started).toEqual(['recovery']); // e nenhum passo seguinte começou
+    expect(s.clock.pendingDue()).toEqual([]); // nenhum ciclo novo agendado
+    expect(errs(s.evs)).toEqual([]);
+    // start() limpa o pedido: o ciclo seguinte roda os quatro passos
+    hold = false;
+    started.length = 0;
+    s.loop.start();
+    first(s.clock);
+    await settle();
+    expect(started).toEqual(['recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup']);
+    await s.loop.stop();
+  });
+
+  it('runOnce() direto, sem start(), roda os quatro passos (o pedido de parada só vale depois de stop())', async () => {
+    const kinds: string[] = [];
+    const s = setup({ envelopeRun: async (spec) => {
+      const k = (spec as unknown as { kind: string }).kind;
+      kinds.push(k);
+      return { status: 'committed', value: k === 'recovery' ? { ra: [], rb: [], evidence: 0 } : k === 'orphan_release' ? { locked: 0, leaseLost: 0, stale: 0 } : 0 };
+    } });
+    await s.loop.runOnce();
+    expect(kinds).toEqual(['recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup']);
+  });
+});

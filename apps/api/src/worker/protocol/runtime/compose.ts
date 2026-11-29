@@ -185,7 +185,8 @@ export class ProtocolRuntime {
 
   /**
    * Encerramento (SA §9, SIGTERM, ordem fixa; PR 3, G4; o passo 5, TX-F, é do PR 4):
-   * 1. para de reivindicar (o laço de claims e o de manutenção não iniciam passo novo); claim em voo: confirmado sem
+   * 1. para de reivindicar (o laço de claims e o de manutenção não iniciam passo novo; o passo da manutenção já em
+ *    execução termina e os seguintes do ciclo não começam, G7/P2-1); claim em voo: confirmado sem
    *    batimento inicial confirmado → devolução graceful de uma execução; `COMMIT` desconhecido → liberação de uma
    *    execução, sem adiada;
    * 2. aborta `ctx.signal` do handler em curso;
@@ -194,7 +195,7 @@ export class ProtocolRuntime {
    *    retornou) ou liberação graceful com `attempts − 1` (handler interrompido) — `runJobCycle`;
    * 8. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada; sonda e varredura param; as
    *    contenções em curso são esperadas; a conexão dedicada é fechada. O código de saída é do `WorkerProcess`.
-   * O teto de tempo do processo continua o do PR 2c (D-F0-2) até o timer em duas fases (G5).
+   * O prazo total do processo é o timer em duas fases do `WorkerProcess` (G5; substitui o teto de 20 s do PR 2c).
    */
   async drain(): Promise<void> {
     this.stopping = true; // passo 1

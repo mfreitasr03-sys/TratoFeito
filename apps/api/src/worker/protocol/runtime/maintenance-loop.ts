@@ -67,6 +67,11 @@ export function maintenanceSteps(d: Omit<MaintenanceDeps, 'steps'>): readonly Ma
 
 export class MaintenanceLoop {
   private running = false;
+  /**
+   * `stop()` pedido (no encerramento, pelo passo 1 do `drain`): o ciclo em curso não começa passo novo (G7, P2-1). O passo
+   * em execução termina normalmente; `start()` limpa o pedido. Um `runOnce()` direto, sem `start()`, não é afetado.
+   */
+  private stopRequested = false;
   private timer: ReturnType<MaintenanceDeps['clock']['timers']['setTimer']> | undefined;
   private inflight: Promise<void> | undefined;
   private readonly errors: RateLimiter;
@@ -89,9 +94,13 @@ export class MaintenanceLoop {
     return Math.max(0, Math.round(mi + (2 * u - 1) * mj));
   }
 
-  /** Um ciclo: os passos em série, cada um isolado e só com o portão aberto. */
+  /**
+   * Um ciclo: os passos em série, cada um isolado e só com o portão aberto. Depois de `stop()` (encerramento), nenhum passo
+   * novo começa; o que já estava em execução termina (G7, P2-1).
+   */
   async runOnce(): Promise<void> {
     for (const st of this.steps) {
+      if (this.stopRequested) break;
       if (!this.d.permit.gateOpen()) continue;
       await this.step(st.name, async () => {
         const f = await st.run();
@@ -104,14 +113,16 @@ export class MaintenanceLoop {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.stopRequested = false;
     // ciclo de um start anterior ainda em curso (stop() seguido de start()): o fim dele agenda o próximo; agendar aqui
     // criaria uma segunda cadeia, com ciclos simultâneos
     if (this.inflight === undefined) this.schedule(0);
   }
 
-  /** Nenhum ciclo novo; espera o ciclo em curso terminar. */
+  /** Nenhum ciclo novo e nenhum passo novo no ciclo em curso; espera o passo em execução (e o ciclo) terminar. */
   async stop(): Promise<void> {
     this.running = false;
+    this.stopRequested = true;
     if (this.timer !== undefined) { this.d.clock.timers.clearTimer(this.timer); this.timer = undefined; }
     await this.inflight;
   }

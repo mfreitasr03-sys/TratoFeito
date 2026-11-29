@@ -182,7 +182,7 @@ export async function bootWorker(d: BootDeps): Promise<WorkerProcess> {
   }
 }
 
-/** Fecha um pool sem deixar o erro escapar (o teto do encerramento limita a espera). */
+/** Fecha um pool sem deixar o erro escapar (o timer de prazo total limita a espera). */
 async function endPool(p: pg.Pool): Promise<void> {
   await p.end().catch(() => undefined);
 }
@@ -219,7 +219,7 @@ export class WorkerProcess {
   }
 
   /**
-   * Encerramento do PR 2c, idempotente: devolve o código de saída e chama `exit` com ele. `requested = 1` (L16) sai
+   * Encerramento (SA §9; PR 3), idempotente: devolve o código de saída e chama `exit` com ele. `requested = 1` (L16) sai
    * com 1 mesmo sem órfão; o conjunto não vazio depois das contenções também sai com 1.
    */
   shutdown(requested: 0 | 1, reason: string): Promise<number> {
