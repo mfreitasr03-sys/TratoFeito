@@ -37,6 +37,10 @@ describe('TY3 (m5) — substituto depois de SIGKILL com COMMIT preso', () => {
       expect(await sc.firstSessions()).toBeGreaterThan(0); // as outras sessões do primeiro (ociosas) não foram terminadas
       // retomada: sonda (a) e claims só depois de uma varredura limpa
       await sc.sub.waitFor((l) => l.event === 'worker.claim_resume', 60_000);
+      // PR 3 (G7): as agendas vencidas são enfileiradas pelo schedules_enqueue (unidade da manutenção, com o portão) só
+      // depois da retomada; sem esperar por ele, a espera abaixo podia terminar antes e a leitura seguinte encontrar um job
+      // recém-enfileirado. Espera-se primeiro que nenhuma agenda habilitada continue sem enfileiramento.
+      await expect.poll(async () => (await withDb(DB, (c) => c.query('SELECT count(*)::int AS n FROM job_schedules WHERE enabled AND last_enqueued_at IS NULL'))).rows[0].n, { timeout: 60_000, interval: 250 }).toBe(0);
       await expect.poll(async () => (await withDb(DB, (c) => c.query("SELECT count(*)::int AS n FROM jobs WHERE status <> 'succeeded'"))).rows[0].n, { timeout: 30_000, interval: 250 }).toBe(0);
       const subApp = `tfp1:${subBoot.worker_id as string}`;
       const subWrites = (await timedWrites(DB)).filter((w) => w.app === subApp);
