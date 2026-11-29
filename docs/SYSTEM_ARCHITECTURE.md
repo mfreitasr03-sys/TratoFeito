@@ -437,10 +437,10 @@ Nenhum comando do corpo vai na mesma mensagem da abertura. A linha de abertura n
 
 | Unidade | `lock_timeout` | `statement_timeout` | `idle_in_transaction_session_timeout` | CC (`client_connection_check_interval`) | PR |
 |---|---|---|---|---|---|
-| TX0 (limpeza prévia da fonte, §3.1) | LT | **ST** | **IT** | a definir no PR 4 | 4 |
-| TX1, TX2, TX3 | LT | ST | IT | a definir no PR 4 | 4 |
-| TX-F | LT | ST | IT | a definir no PR 4 | 4 |
-| Métricas da run (transação própria, §3.3) | LT | **ST** | **IT** | a definir no PR 4 | 4 |
+| TX0 (limpeza prévia da fonte, §3.1) | LT | **ST** | **IT** | CC (definido no PR 4, D4-6) | 4 |
+| TX1, TX2, TX3 | LT | ST | IT | CC (definido no PR 4, D4-6) | 4 |
+| TX-F | LT | ST | IT | CC (definido no PR 4, D4-6) | 4 |
+| Métricas da run (transação própria, §3.3) | LT | **ST** | **IT** | CC (definido no PR 4, D4-6) | 4 |
 | Revogações: conclusão e falha / liberação graceful | LT | ST | IT | CC | 2 / 3 |
 | Claim | — (`SKIP LOCKED`, nunca espera) | ST | **IT** | CC | 2 |
 | Liberação do claim com `COMMIT` desconhecido (§5; v3.6.6), imediata e adiada (v3.6.8) | LT | ST | IT | CC | 2 |
@@ -452,7 +452,7 @@ Nenhum comando do corpo vai na mesma mensagem da abertura. A linha de abertura n
 | Heartbeat (conexão dedicada) | HBL | HBQ | **HBQ** | CC | 2 |
 | Sonda da pausa de reivindicação (`worker_commit_probe`; v3.6.11; linha acrescentada na v3.6.12, V3611-09) | LT | ST | IT | CC | 2 |
 | Limpeza de `worker_commit_probe` (`probe_cleanup`; manutenção; v3.6.19, V3618-03) | LT | ST | IT | CC (definido no PR 3, D3-2) | 3 |
-| Auditoria `market.ingest_blocked` (`ingest_blocked_audit`; `ingestion.service.ts:201`; v3.6.19, V3618-03) | LT | ST | IT | a definir no PR 4 | 4 |
+| Auditoria `market.ingest_blocked` (`ingest_blocked_audit`; `ingestion.service.ts:201`; v3.6.19, V3618-03) | LT | ST | IT | CC (definido no PR 4, D4-6) | 4 |
 
 Em negrito, o que a v3.6.5 acrescentou ou explicitou em relação à v3.6.4; a linha da liberação do claim é da v3.6.6. **CC (`client_connection_check_interval`, V365-13):** a tabela não tem coluna de CC porque as unidades em que ele é aplicado são definidas no PR 2; a escolha é **critério de aceite do PR 2** (ROADMAP): antes do merge, o PR 2 acrescenta a coluna CC a esta tabela, e o TY1 confere o valor nessas unidades. **Coluna acrescentada no PR 2c-1 (decisão A-1 do responsável):** CC se aplica a todas as unidades do PR 2, inclusive a sonda, por `SET LOCAL client_connection_check_interval = <CC>` enviado sempre (também com CC = 0), na sequência imediata da abertura, depois do `idle_in_transaction_session_timeout` (+1 ida, V366-10). Não se aplica fora das unidades: API, handlers fora do protocolo, consulta de inicialização, varredura, verificação da contenção, colisão, verificação de `synchronous_commit` e a transação do autoteste. As linhas dos PRs 3 e 4 ficam para esses PRs. Fora desta tabela não há transação do protocolo: o `uploadFeed` é da API, e o `enqueue` e o `jobs.cleanup` não seguram lock em job `running` (§2). No caminho J, o `enqueue` do retry (`ingestion.service.ts:259`) roda dentro da TX3, condicionado ao CAS da run (§3.5), e o `audit` de `:201` é a unidade `ingest_blocked_audit` (PR 4; v3.6.19). O inventário fechado está em "Envoltório comum de unidade" (v3.6.18).
 
