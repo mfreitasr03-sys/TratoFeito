@@ -307,3 +307,24 @@ describe('TY4 — liberação graceful no SIGTERM', () => {
     } finally { log.uninstall(); }
   });
 });
+
+describe('F-15 (G5) — destroyConnections() no runtime composto', () => {
+  it('fecha a conexão dedicada do heartbeat ociosa (sem empréstimo em curso); as ociosas do pool ficam para o pool.end()', async () => {
+    let finish!: () => void;
+    const h: RuntimeHandler = () => new Promise<void>((r) => { finish = r; });
+    const { c } = await composed({ params: P({ heartbeatSeconds: 3, leaseSeconds: 10, selfFenceSeconds: 8 }), handlers: () => h });
+    const { id } = await running(c, 's02.g5_destroy');
+    const pids = async () => (await admin.query('SELECT pid FROM pg_stat_activity WHERE application_name = $1 ORDER BY pid', [c.app])).rows.map((r) => r.pid as number);
+    // logo depois de um batimento regular (HB = 3 s): nada em voo no canal do heartbeat
+    const at = String((await jobRow(admin, id)).locked_at);
+    await expect.poll(async () => String((await jobRow(admin, id)).locked_at) !== at, { timeout: 5000, interval: 20 }).toBe(true);
+    await sleep(200);
+    const before = await pids();
+    const opened = c.rt.heartbeat.opened;
+    expect(opened).toBeGreaterThanOrEqual(1);
+    const r = c.rt.destroyConnections();
+    expect(r).toEqual({ loans: 0, suspects: 0 });
+    await expect.poll(async () => before.length - (await pids()).length, { timeout: 3000, interval: 50 }).toBe(1); // a dedicada
+    finish();
+  });
+});

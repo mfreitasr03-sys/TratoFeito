@@ -59,6 +59,11 @@ export class OrphanRegistry {
     return false;
   }
 
+  /** Identidades completas do conjunto (com a chave do CancelRequest), para a fase de cancelamento do timer (PR 3, G5). */
+  suspects(): { channel: ChannelId; identity: OrphanIdentity }[] {
+    return [...this.entries.values()].map((e) => ({ channel: e.channel, identity: e.identity }));
+  }
+
   /** Identidades do conjunto, sem dados pessoais (canal, pid e `backend_start`), para `worker.orphan_unresolved`. */
   identities(): { channel: ChannelId; pid: number; bs: string }[] {
     return [...this.entries.values()].map((e) => ({ channel: e.channel, pid: e.identity.pid, bs: e.identity.bs }));

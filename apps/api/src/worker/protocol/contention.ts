@@ -54,6 +54,8 @@ export class Containment {
   private readonly sleep: (ms: number) => Promise<void>;
   /** Contenções em curso (o encerramento do PR 2c espera por elas). */
   readonly running = new Set<Promise<ContentionResult>>();
+  /** Conexões suspeitas ainda mantidas pelas contenções em curso (F-15: destruídas no timer). */
+  private readonly held = new Set<SuspectCommit>();
 
   constructor(private readonly deps: ContentionDeps) {
     this.sleep = deps.sleep ?? realSleep;
@@ -61,9 +63,17 @@ export class Containment {
 
   /** Abre a contenção como tarefa própria; quem chama não espera. */
   start(s: SuspectCommit): Promise<ContentionResult> {
-    const p = runInProtocolContext({ kind: 'machinery', activity: 'containment' }, () => this.run(s)).finally(() => this.running.delete(p));
+    this.held.add(s);
+    const p = runInProtocolContext({ kind: 'machinery', activity: 'containment' }, () => this.run(s)).finally(() => { this.running.delete(p); this.held.delete(s); });
     this.running.add(p);
     return p;
+  }
+
+  /** F-15 (PR 3, G5): destrói as conexões suspeitas ainda mantidas (o `destroy` do envoltório é idempotente). */
+  destroyHeld(): number {
+    const n = this.held.size;
+    for (const s of [...this.held]) s.destroy();
+    return n;
   }
 
   private async run(s: SuspectCommit): Promise<ContentionResult> {

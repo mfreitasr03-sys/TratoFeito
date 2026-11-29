@@ -12,7 +12,7 @@ import os from 'node:os';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { systemClock } from '../src/shared/clock.js';
-import { generateWorkerId } from '../src/worker/protocol/app-id.js';
+import { appNameOf, generateWorkerId } from '../src/worker/protocol/app-id.js';
 import { PROBE_SQL } from '../src/worker/protocol/probe.js';
 import type { DerivedParams } from '../src/worker/protocol/params.js';
 import { BootFailure, bootWorker, type BootDeps, type BootSeams, type WorkerProcess } from '../src/worker/protocol/runtime/boot.js';
@@ -45,7 +45,7 @@ interface Boot {
   run(): Promise<WorkerProcess>;
 }
 /** Dependências do boot: pool do protocolo e `db/pool.ts` com a role da `DATABASE_URL` de teste (a paridade exige a mesma). */
-function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams } = {}): Boot {
+function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handlers?: HandlerLookup; seams?: BootSeams; shutdownGraceSeconds?: number } = {}): Boot {
   const cap = captureEvents();
   const exits: number[] = [];
   const registered: number[] = [];
@@ -59,6 +59,7 @@ function boot(o: { params?: DerivedParams; proxy?: PgProxy; url?: string; handle
     registerJobs: async () => { registered.push(cap.log.length); },
     exit: (c) => { exits.push(c); },
     seams: { pollMs: 100, ...o.seams },
+    shutdownGraceSeconds: o.shutdownGraceSeconds,
   };
   let w: WorkerProcess | undefined;
   cleanups.push(async () => { if (w) await w.shutdown(0, 'cleanup'); else await appPool.end().catch(() => undefined); });
@@ -335,7 +336,7 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
     expect(await w.shutdown(0, 'SIGTERM')).toBe(1);
     expect(b.exits).toEqual([1]);
     expect(b.cap.named('worker.stopped')[0].fields).toMatchObject({ code: 1, orphans: 1 });
-    expect(b.cap.named('worker.shutdown_ceiling')).toEqual([]);
+    expect(b.cap.named('worker.shutdown_deadline')).toEqual([]);
   }, 40_000);
 
   it('SIGTERM durante uma contenção que confirma (resposta do COMMIT segurada, verificação livre): o encerramento a espera e sai com 0', async () => {
@@ -371,22 +372,27 @@ describe('Encerramento mínimo do PR 2c, L16 e teto (D-3, D-F0-2)', () => {
     expect(b.cap.named('worker.shutdown')[0].fields).toMatchObject({ reason: 'orphan_unresolved', requested: 1 });
   }, 40_000);
 
-  it('teto do encerramento (D-F0-2): com a contenção ainda em curso, worker.orphan_unresolved com as identidades e saída 1 no teto', async () => {
+  // PR 3 (G5, D3-7): o teto de 20 s (D-F0-2) foi substituído pelo timer de prazo total em duas fases; com T reduzido
+  // (menor que CA), a fase de cancelamento começa no pedido e a saída acontece em T, com o estado da entrega
+  it('timer de prazo total (G5; antes, teto D-F0-2): com a contenção ainda em curso, worker.orphan_unresolved com as identidades e o estado da entrega, saída 1 em T', async () => {
     const h = holdProbe();
     const px = await proxy(h.rules);
     cleanups.push(async () => h.release());
-    const b = boot({ proxy: px, seams: { ceilingMs: 150 }, params: P({ lockTimeoutMs: 2000, statementTimeoutMs: 3000 }) });
+    const b = boot({ proxy: px, seams: { deadlineMs: 150 }, params: P({ lockTimeoutMs: 2000, statementTimeoutMs: 3000 }) });
     const w = await b.run();
     await expect.poll(() => w.runtime.gate.inBootWindow(), { timeout: 10_000, interval: 50 }).toBe(false);
     await expect.poll(async () => { try { await w.runtime.sweep.runOnce(); } catch { /* em curso */ } return w.runtime.orphans.size; }, { timeout: 30_000, interval: 100 }).toBe(1);
     expect(w.runtime.containment.running.size).toBe(1); // CA = 2 s: a verificação ainda espera a conexão retida
-    void w.shutdown(0, 'SIGTERM');
+    const done = w.shutdown(0, 'SIGTERM');
     await expect.poll(() => b.exits.length, { timeout: 3000, interval: 20 }).toBeGreaterThanOrEqual(1);
     expect(b.exits[0]).toBe(1);
     const ev = b.cap.named('worker.orphan_unresolved');
-    expect(ev[0].fields).toMatchObject({ reason: 'shutdown_ceiling' });
-    expect(ev[0].fields.orphans).toEqual([expect.objectContaining({ channel: 'probe' })]);
-    expect(b.cap.named('worker.shutdown_ceiling')[0].fields).toMatchObject({ ceiling_ms: 150, orphans: 1 });
+    expect(ev[0].fields).toMatchObject({ reason: 'shutdown_deadline' });
+    expect(ev[0].fields.orphans).toEqual([expect.objectContaining({ channel: 'probe', delivery: expect.stringMatching(/^(confirmed|not_confirmed)$/) })]);
+    expect(b.cap.named('worker.shutdown_deadline')[0].fields).toMatchObject({ deadline_ms: 150, orphans: 1 });
+    await done; // o encerramento termina depois (aqui o exit é simulado)
+    expect(b.exits).toEqual([1]); // uma única saída: o fim tardio do encerramento não chama exit de novo
+    expect(b.cap.named('worker.stopped')).toEqual([]);
   }, 60_000);
 });
 
@@ -594,7 +600,7 @@ describe('TG2 (G4) — banco indisponível no encerramento: saída conforme o es
     expect(b.exits).toEqual([0]);
     expect(sent).not.toContain('COMMIT'); // nenhum COMMIT chegou a ser enviado depois da queda
     expect(b.cap.named('worker.stopped')[0].fields).toMatchObject({ code: 0, orphans: 0 });
-    expect(b.cap.named('worker.shutdown_ceiling')).toEqual([]);
+    expect(b.cap.named('worker.shutdown_deadline')).toEqual([]);
     expect(b.cap.named('job.shutdown_released').map((e) => e.fields.reason)).toEqual(['aborted']);
     expect(await jobRow(admin, id)).toEqual(before); // nenhuma escrita a mais
     await recoveredByOther(id, before.lease_token);
@@ -621,9 +627,47 @@ describe('TG2 (G4) — banco indisponível no encerramento: saída conforme o es
     expect(code).toBe(1);
     expect(b.exits).toEqual([1]);
     expect(b.cap.named('worker.stopped')[0].fields).toMatchObject({ code: 1, orphans: 1 });
-    expect(b.cap.named('worker.shutdown_ceiling')).toEqual([]); // não foi o timer
+    expect(b.cap.named('worker.shutdown_deadline')).toEqual([]); // não foi o timer
     expect(await jobRow(admin, id)).toEqual(before); // o UPDATE da liberação nunca confirmou
     await recoveredByOther(id, before.lease_token);
   }, 60_000);
+});
+
+// ------------------------------------------------------------------------------------------------ PR 3, G5: F-15
+describe('F-15 (G5) — encerramento real das conexões do protocolo no timer', () => {
+  // o encerramento fica preso de propósito (handler que ignora o signal, liberação retida), para que só o timer feche as
+  // conexões: o exit aqui é simulado, então qualquer sessão que o F-15 não feche continua visível no servidor
+  it('em T, com o encerramento preso: a liberação em voo é descartada (release(true)), a dedicada do heartbeat fechada e as ociosas encerradas por pool.end(); nenhuma sessão tfp1: fica no servidor', async () => {
+    let hold = false;
+    const px = await proxy({
+      onClientMessage: async (_c, _m, text) => { if (hold && text === REVOKE_GRACEFUL_SQL) await new Promise(() => undefined); return 'pass' as const; },
+      onCancel: () => 'drop',
+    });
+    // QT e IT bem acima de T: sem o F-15, a sessão da liberação ficaria aberta (ociosa na transação)
+    const params = P({ heartbeatSeconds: 3, leaseSeconds: 10, selfFenceSeconds: 8, statementTimeoutMs: 20_000, idleInTxTimeoutMs: 30_000 });
+    const stuck: HandlerLookup = () => () => new Promise(() => undefined); // ignora o signal (como o market.ingest até o PR 4)
+    const b = boot({ proxy: px, params, handlers: stuck, shutdownGraceSeconds: 1, seams: { deadlineMs: 4000, maintenanceEveryMs: 120_000 } });
+    const w = await b.run();
+    await expect.poll(() => w.runtime.gate.inBootWindow(), { timeout: 30_000, interval: 50 }).toBe(false);
+    await expect.poll(async () => { try { await w.runtime.sweep.runOnce(); } catch { /* em curso */ } return w.runtime.gate.isOpen(); }, { timeout: 30_000, interval: 100 }).toBe(true);
+    await expect.poll(() => w.runtime.controller.isPaused, { timeout: 30_000, interval: 50 }).toBe(false);
+    await insertJob(admin, { type: 's02.g5_f15' });
+    await expect.poll(() => b.cap.named('job.started').length, { timeout: 10_000, interval: 20 }).toBe(1);
+    const app = appNameOf(w.workerId);
+    const sessions = async () => (await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1', [app])).rows[0].n as number;
+    expect(await sessions()).toBeGreaterThanOrEqual(2); // pool do protocolo e dedicada do heartbeat
+    hold = true;
+    void w.shutdown(0, 'SIGTERM');
+    // SG = 1 s: a liberação começa e fica retida; em T = 4 s, o timer
+    await expect.poll(() => b.exits.length, { timeout: 10_000, interval: 20 }).toBe(1);
+    expect(b.exits).toEqual([1]);
+    expect(b.cap.named('job.shutdown_released').map((e) => e.fields.reason)).toEqual(['grace_expired']);
+    const dl = b.cap.named('worker.shutdown_deadline')[0].fields;
+    expect(dl).toMatchObject({ deadline_ms: 4000 });
+    expect((dl.destroyed as { loans: number }).loans).toBe(1); // a liberação em voo
+    // o servidor vê as conexões caírem: nenhuma sessão do protocolo deste processo continua (o processo não saiu)
+    await expect.poll(sessions, { timeout: 3000, interval: 100 }).toBe(0);
+    expect(b.cap.named('worker.stopped')).toEqual([]); // foi o timer que fechou, não o fim do encerramento
+  }, 90_000);
 });
 

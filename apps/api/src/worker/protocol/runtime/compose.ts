@@ -1,7 +1,8 @@
 import type pg from 'pg';
 import type { Clock } from '../../../shared/clock.js';
-import { OrphanRegistry } from '../channels.js';
+import { OrphanRegistry, type ChannelId, type OrphanIdentity } from '../channels.js';
 import { Containment } from '../contention.js';
+import { sendCancelRequest } from '../dedicated-client.js';
 import { runInProtocolContext } from '../context.js';
 import { HeartbeatConnection } from '../dedicated-client.js';
 import { createEnvelope, type EnvelopeDeps, type UnitEnvelope } from '../envelope.js';
@@ -69,6 +70,14 @@ export interface ProtocolRuntimeDeps {
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly controllerFactory?: (deps: PauseControllerDeps) => PauseController;
+}
+
+/** Estado da entrega de um CancelRequest da fase de cancelamento do timer (lido em T). */
+export interface CancelDelivery {
+  readonly channel: ChannelId;
+  readonly pid: number;
+  readonly bs: string;
+  readonly delivery: 'pending' | 'confirmed' | 'not_confirmed';
 }
 
 /** SG padrão (`SHUTDOWN_GRACE_SECONDS` = 40; DEPLOYMENT). */
@@ -183,6 +192,41 @@ export class ProtocolRuntime {
     this.sweep.stop();
     await this.settleContainment();
     this.heartbeat.close();
+  }
+
+  /**
+   * `COMMIT` pendentes para a fase de cancelamento do timer (SA §9, v3.6.13): os em voo no envoltório e os do conjunto
+   * de órfãos, sem repetir a mesma sessão.
+   */
+  pendingCommits(): { channel: ChannelId; identity: OrphanIdentity }[] {
+    const out = new Map<string, { channel: ChannelId; identity: OrphanIdentity }>();
+    for (const c of [...this.envelope.commitsInFlight(), ...this.orphans.suspects()]) out.set(`${c.identity.pid}|${c.identity.bs}`, c);
+    return [...out.values()];
+  }
+
+  /**
+   * Fase de cancelamento do timer (SA §9, v3.6.13, fase 1): envia o CancelRequest de cada `COMMIT` pendente e acompanha
+   * a confirmação de entrega (callback de escrita e fechamento da conexão de cancelamento pelo servidor) por até
+   * `timeoutMs`. Quem chama não espera: o estado de cada entrega é lido em T.
+   */
+  startCancelPhase(timeoutMs: number): CancelDelivery[] {
+    return this.pendingCommits().map((c) => {
+      const d: { channel: ChannelId; pid: number; bs: string; delivery: CancelDelivery['delivery'] } = { channel: c.channel, pid: c.identity.pid, bs: c.identity.bs, delivery: 'pending' };
+      void sendCancelRequest(this.d.config, c.identity.processID, c.identity.secretKey, timeoutMs).then((ok) => { d.delivery = ok ? 'confirmed' : 'not_confirmed'; });
+      return d;
+    });
+  }
+
+  /**
+   * F-15 (PR 3, G5): encerramento real das conexões do protocolo, sem esperar nada: as emprestadas às unidades em curso
+   * (envoltório), as suspeitas mantidas pelas contenções e a dedicada do heartbeat. Não toca o pool da aplicação
+   * (`db/pool.ts`), que fecha com o fim do processo.
+   */
+  destroyConnections(): { loans: number; suspects: number } {
+    const loans = this.envelope.destroyInflight();
+    const suspects = this.containment.destroyHeld();
+    this.heartbeat.close();
+    return { loans, suspects };
   }
 
   /** Espera as contenções em curso (cada uma termina em B_c; o teto do processo limita o total). */
