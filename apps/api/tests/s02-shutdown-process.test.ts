@@ -5,7 +5,8 @@
  *   sinal durante o boot fica pendente e o encerramento começa quando o boot termina, sem claim.
  * - TG1 por processo: handler em curso (preso numa linha travada, sem verificar o signal, como o `market.ingest` até o
  *   PR 4) → espera SG e liberação graceful com `attempts − 1`; saída 0.
- * - TG2: banco indisponível no encerramento → saída 1 (sem escrita a mais) e outra réplica recupera o job.
+ * - TG2, condição do timer: banco indisponível e encerramento que não termina → saída 1 pelo teto (G5: timer em duas
+ *   fases), sem escrita a mais; outra réplica recupera. As condições 0 e 1-por-órfão estão em s02-boot.test.ts.
  */
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -88,7 +89,7 @@ describe('SIGTERM por processo (G4)', () => {
     expect(await jobOf(id)).toMatchObject({ status: 'queued', attempts: 0 });
   }, 120_000);
 
-  it('TG2: banco indisponível no encerramento → nenhuma escrita a mais; outra réplica recupera o job (código de saída: decisão pendente)', async () => {
+  it('TG2 (timer): banco indisponível e encerramento que não termina → saída 1 pelo timer; nenhuma escrita a mais; outra réplica recupera', async () => {
     let down = false;
     const px = await startPgProxy(testDbTarget(), {
       onClientMessage: async () => { if (down) await new Promise(() => undefined); return 'pass' as const; }, // tudo retido
@@ -105,9 +106,12 @@ describe('SIGTERM por processo (G4)', () => {
     w.child.kill('SIGTERM');
     const code = (await w.exited).code;
     process.stdout.write(`TG2: saída ${code}; eventos: ${JSON.stringify(w.lines.filter((l) => /shutdown|stopped|orphan|released|revoke|ceiling/.test(String(l.event))).map((l) => [l.event, l.reason ?? l.code ?? '']))}\n`);
-    // código de saída: a TS pede 1; a SA §9 (passo 8) só dá 1 com órfão não confirmado ou pelo timer. Sem COMMIT pendente
-    // no momento da queda, a liberação desiste sem órfão e o processo sai com 0. Pendente de decisão (relatório do G4).
-    expect([0, 1]).toContain(code);
+    // decisão do G4 (semântica da SA §9, passo 8): a saída depende do estado efetivo. Aqui o handler preso segura uma
+    // conexão do pool da aplicação e o encerramento não termina: **1 pelo timer** (teto de 20 s até o G5). Os casos
+    // "0 sem COMMIT pendente" e "1 por órfão não confirmado" estão em s02-boot.test.ts (TG2 no próprio processo).
+    expect(code).toBe(1);
+    expect(ev(w, 'worker.shutdown_ceiling')).toHaveLength(1);
+    expect(ev(w, 'worker.stopped')).toEqual([]); // não chegou ao fim normal do encerramento
     expect(await jobOf(id)).toEqual(before); // nenhuma escrita a mais
     await lockers.splice(0)[0].end(); // solta o handler preso para a réplica seguinte
     const w2 = spawnWorker({ DATABASE_URL: dbUrl(DB) });

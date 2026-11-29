@@ -17,10 +17,11 @@ import { PROBE_SQL } from '../src/worker/protocol/probe.js';
 import type { DerivedParams } from '../src/worker/protocol/params.js';
 import { BootFailure, bootWorker, type BootDeps, type BootSeams, type WorkerProcess } from '../src/worker/protocol/runtime/boot.js';
 import type { HandlerLookup } from '../src/worker/protocol/runtime/job-cycle.js';
-import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, REVOKE_COMPLETE_SQL, REVOKE_SELECT_SQL, SCHEDULES_ENQUEUE_SQL } from '../src/worker/protocol/units/sql.js';
+import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, HEARTBEAT_REGULAR_SQL, REVOKE_COMPLETE_SQL, REVOKE_GRACEFUL_SQL, REVOKE_SELECT_SQL, SCHEDULES_ENQUEUE_SQL } from '../src/worker/protocol/units/sql.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './support/pg-proxy.js';
 import { captureEvents, protocolUrl, smallParams } from './support/protocol-env.js';
 import { createTestSweep, PG_SLEEP_WAIT } from './support/protocol-test-factory.js';
+import { runtimeHarness } from './support/runtime-harness.js';
 import { adminClient } from './support/s02-db.js';
 import { insertJob, jobRow } from './support/units-harness.js';
 
@@ -541,3 +542,88 @@ describe('Fechamento do PR 2c-2: TY3 (e3b2) e (m9)', () => {
     expect(appSessions).toBe(0);
   }, 60_000);
 });
+
+// ------------------------------------------------------------------------------------------------ PR 3, G4: TG2
+/**
+ * TG2 — banco indisponível no encerramento (decisão do G4: semântica da SA §9, passo 8). O código de saída depende do
+ * estado efetivo do encerramento, não da indisponibilidade em si:
+ * - **0:** nenhum `COMMIT` ficou pendente (a liberação desiste antes do `COMMIT`; nada a conter);
+ * - **1 por órfão não confirmado:** o `COMMIT` da liberação foi enviado e a resposta não volta; a contenção não confirma;
+ * - **1 pelo timer:** o encerramento não termina no prazo (por processo, em `s02-shutdown-process.test.ts`).
+ * Em todos: nenhuma escrita a mais no job e recuperação por outra réplica depois de TTL + G.
+ */
+describe('TG2 (G4) — banco indisponível no encerramento: saída conforme o estado efetivo; nenhuma escrita a mais; outra réplica recupera', () => {
+  const TP = () => P({ heartbeatSeconds: 3, leaseSeconds: 6, selfFenceSeconds: 5 });
+  const abortable: HandlerLookup = () => (_p, ctx) => new Promise((_r, rej) => { ctx.signal.addEventListener('abort', () => rej(new Error('abortado'))); });
+  async function runningJob(w: WorkerProcess, b: Boot): Promise<string> {
+    await expect.poll(() => w.runtime.gate.inBootWindow(), { timeout: 5000, interval: 50 }).toBe(false);
+    await expect.poll(async () => { try { await w.runtime.sweep.runOnce(); } catch { /* em curso */ } return w.runtime.gate.isOpen(); }, { timeout: 10_000, interval: 100 }).toBe(true);
+    await expect.poll(() => w.runtime.controller.isPaused, { timeout: 10_000, interval: 50 }).toBe(false);
+    const id = await insertJob(admin, { type: 's02.g4_tg2' });
+    await expect.poll(() => b.cap.named('job.started').length, { timeout: 10_000, interval: 20 }).toBe(1);
+    return id;
+  }
+  /** Outra réplica (pool direto, sem o proxy): a recuperação devolve o job depois de TTL + G. */
+  async function recoveredByOther(id: string, token: string): Promise<void> {
+    const r = runtimeHarness({ params: TP() });
+    cleanups.push(() => r.close());
+    await expect.poll(async () => { await r.recoverNow(); return (await jobRow(admin, id)).lease_token !== token; }, { timeout: 20_000, interval: 500 }).toBe(true);
+    expect((await jobRow(admin, id)).status).toBe('queued');
+  }
+
+  it('saída 0: o banco cai sem COMMIT pendente (logo depois de um batimento confirmado) → liberação desiste antes do COMMIT; sem órfão', async () => {
+    let down = false;
+    let beatOkAt = 0;
+    const px = await proxy({
+      onClientMessage: async () => { if (down) await new Promise(() => undefined); return 'pass' as const; },
+      onServerMessage: (_c, m, ctx) => { if (ctx.pendingQuery === 'COMMIT') beatOkAt = Date.now(); return [m.bytes]; },
+      onCancel: () => 'drop',
+    });
+    const b = boot({ proxy: px, params: TP(), handlers: abortable, seams: { maintenanceEveryMs: 120_000 } });
+    const w = await b.run();
+    const id = await runningJob(w, b);
+    const sent: string[] = [];
+    px.rules.onClientMessage = async (_c, _m, text) => { if (down) { if (text) sent.push(text); await new Promise(() => undefined); } return 'pass' as const; };
+    // espera um COMMIT recém-confirmado e derruba o banco antes do batimento seguinte (HB = 3 s)
+    const mark = Date.now();
+    await expect.poll(() => beatOkAt > mark, { timeout: 5000, interval: 10 }).toBe(true);
+    down = true;
+    const before = await jobRow(admin, id); // estado no instante da queda (inclui o último batimento confirmado)
+    const code = await w.shutdown(0, 'SIGTERM');
+    expect(code).toBe(0);
+    expect(b.exits).toEqual([0]);
+    expect(sent).not.toContain('COMMIT'); // nenhum COMMIT chegou a ser enviado depois da queda
+    expect(b.cap.named('worker.stopped')[0].fields).toMatchObject({ code: 0, orphans: 0 });
+    expect(b.cap.named('worker.shutdown_ceiling')).toEqual([]);
+    expect(b.cap.named('job.shutdown_released').map((e) => e.fields.reason)).toEqual(['aborted']);
+    expect(await jobRow(admin, id)).toEqual(before); // nenhuma escrita a mais
+    await recoveredByOther(id, before.lease_token);
+  }, 60_000);
+
+  it('saída 1 por órfão: o COMMIT da liberação é enviado e a resposta não volta (banco cai nele) → contenção sem confirmação; nenhuma escrita a mais', async () => {
+    let down = false;
+    const relConns = new Set<number>();
+    const px = await proxy({
+      onClientMessage: async (conn, _m, text) => {
+        if (down) await new Promise(() => undefined);
+        if (text === REVOKE_GRACEFUL_SQL) relConns.add(conn.id);
+        if (text === 'COMMIT' && relConns.has(conn.id)) { down = true; await new Promise(() => undefined); } // o COMMIT nunca chega ao servidor
+        return 'pass' as const;
+      },
+      onCancel: () => 'drop',
+    });
+    const b = boot({ proxy: px, params: TP(), handlers: abortable, seams: { maintenanceEveryMs: 120_000 } });
+    const w = await b.run();
+    const id = await runningJob(w, b);
+    const before = await jobRow(admin, id);
+    const code = await w.shutdown(0, 'SIGTERM');
+    expect(down).toBe(true);
+    expect(code).toBe(1);
+    expect(b.exits).toEqual([1]);
+    expect(b.cap.named('worker.stopped')[0].fields).toMatchObject({ code: 1, orphans: 1 });
+    expect(b.cap.named('worker.shutdown_ceiling')).toEqual([]); // não foi o timer
+    expect(await jobRow(admin, id)).toEqual(before); // o UPDATE da liberação nunca confirmou
+    await recoveredByOther(id, before.lease_token);
+  }, 60_000);
+});
+
