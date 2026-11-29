@@ -30,11 +30,14 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # D3-6 / D4-5 (opção A): os s02-* rodam uma vez só, no passo de cobertura (R5) abaixo; aqui roda o restante da suíte.
+      # O TREG da CI = este passo + o test:s02-coverage (juntos, todos os arquivos de teste, sem repetição).
+      - run: npm test -w @tratofeito/api -- --exclude 'tests/s02-*'
       # S0.2 K14 (TEST_STRATEGY): TJ* e TY3 (e) sem o índice da 015, banco tratofeito_s02_k14_test, processo próprio,
       # depois da suíte principal (os passos de um job são sequenciais; a trava por cluster também impede sobreposição).
       - run: npm run test:k14 -w apps/api
-      # S0.2 R5: 100% de cobertura de funções nos módulos do protocolo (src/worker/protocol).
+      # S0.2 R5: 100% de cobertura de funções nos módulos do protocolo (src/worker/protocol). Também é a única execução dos
+      # testes s02-* nesta perna (D4-5).
       - run: npm run test:s02-coverage -w apps/api
       # S0.2 TY3 (m19)(ii): ALTER SYSTEM + reload exige superusuário e cluster exclusivo; roda sozinho neste passo.
       - name: TY3 (m19)(ii) em cluster exclusivo
