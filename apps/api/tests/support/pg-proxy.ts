@@ -52,7 +52,8 @@ export interface ProxyRules {
   /** FIN do cliente (fim cortês, `end()`): 'close' (padrão) fecha as duas pontas; 'hold' mantém tudo aberto. */
   onClientEnd?(conn: ProxyConn): 'close' | 'hold';
   /** `CancelRequest`: 'pass' repassa ao servidor; 'drop' fecha sem repassar. */
-  onCancel?(conn: ProxyConn): 'pass' | 'drop';
+  /** `hold` (PR 3, G5): aceita a conexão de cancelamento sem ler nem fechar (TY3 (m4b)). */
+  onCancel?(conn: ProxyConn): 'pass' | 'drop' | 'hold';
 }
 
 export interface ProxyConn {
@@ -206,6 +207,7 @@ export async function startPgProxy(target: { host: string; port: number }, rules
             const verdict = proxy.rules.onCancel ? proxy.rules.onCancel(conn) : 'pass';
             record(id, 'event', 'cancel_request', verdict);
             if (verdict === 'drop') { conn.close(); return; }
+            if (verdict === 'hold') return;
             openUpstream();
             upstream!.write(msg.bytes);
             continue;

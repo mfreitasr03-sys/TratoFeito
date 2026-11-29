@@ -3,35 +3,32 @@ import { RateLimiter } from '../rate-limit.js';
 import { runClaim, type ClaimOpenStreak } from '../units/claim.js';
 import { runClaimRelease, type DeferredReleaseSlot } from '../units/claim-release.js';
 import { pause } from '../units/common.js';
-import { runRecovery, type RecoveryState } from '../units/recovery.js';
 import { runJobCycle, type CycleDeps, type CycleResult } from './job-cycle.js';
 
 /**
- * Laço de posse do worker (SYSTEM_ARCHITECTURE §3.4 e §9; PR 2c-2, F1). Um por processo, serial no canal da unidade do
- * job: a recuperação roda no mesmo laço, entre os ciclos (no PR 2, canal `job_unit`; laço próprio só no PR 3).
+ * Laço de posse do worker (SYSTEM_ARCHITECTURE §3.4 e §9). Um por processo, serial no canal da unidade do job.
  *
- * - claim só com `permit.claimAllowed()` (fora da pausa e com o portão aberto); recuperação só com `permit.gateOpen()`;
- *   a ligação ao controlador da pausa e ao portão reais é da etapa F3;
+ * - claim só com `permit.claimAllowed()` (fora da pausa e com o portão aberto);
  * - `COMMIT` do claim com resultado desconhecido: o handler nunca executa; liberação imediata (3 execuções) e, esgotada,
  *   liberação adiada (vaga única) — a pausa já foi acionada pelo envoltório;
- * - a cada `maintenanceEveryMs` (30 s, como a fila anterior): recuperação e, depois, `maintenance` (as agendas,
- *   `enqueueDueSchedules`, em autocommit pelo `db/pool.ts` até o PR 3), chamada fora do contexto do protocolo.
+ * - desde o PR 3 a manutenção (recuperação e agendas) **não** roda aqui: tem laço próprio (`MaintenanceLoop`, canal
+ *   `maintenance`), e um job longo não a atrasa (TMT1).
  */
 export interface WorkPermit {
   claimAllowed(): boolean;
+}
+
+/** Portão de trabalho novo para os passos da manutenção (SA §3.4). */
+export interface GatePermit {
   gateOpen(): boolean;
 }
 
 export interface LoopDeps extends CycleDeps {
   readonly workerId: string;
   readonly permit: WorkPermit;
-  readonly recovery: RecoveryState;
   readonly deferred: DeferredReleaseSlot;
   readonly streak?: ClaimOpenStreak;
-  /** Passo fora do protocolo depois da recuperação (as agendas). */
-  readonly maintenance?: () => Promise<unknown>;
   readonly pollMs?: number;
-  readonly maintenanceEveryMs?: number;
 }
 
 export type ClaimStep =
@@ -42,12 +39,10 @@ export type ClaimStep =
   | { readonly kind: 'cycle'; readonly cycle: CycleResult };
 
 export const DEFAULT_POLL_MS = 2000;
-export const DEFAULT_MAINTENANCE_EVERY_MS = 30_000;
 
 export class JobLoop {
   private running = false;
   private loop: Promise<void> | undefined;
-  private lastMaintenance: number | undefined;
   private readonly errors: RateLimiter;
 
   constructor(private readonly d: LoopDeps) {
@@ -71,13 +66,6 @@ export class JobLoop {
     return { kind: 'cycle', cycle: await runJobCycle(this.d, r.job, r.h) };
   }
 
-  /** Recuperação (com o portão aberto) e o passo fora do protocolo. */
-  async maintain(): Promise<void> {
-    this.lastMaintenance = this.d.clock.time.now();
-    if (this.d.permit.gateOpen() && !this.d.recovery.isSuspended(this.d.clock.time.now())) await runRecovery(this.d, this.d.recovery);
-    if (this.d.maintenance) await runInProtocolContext({ kind: 'handler_outside' }, this.d.maintenance);
-  }
-
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -92,15 +80,10 @@ export class JobLoop {
   }
 
   private async run(): Promise<void> {
-    const every = this.d.maintenanceEveryMs ?? DEFAULT_MAINTENANCE_EVERY_MS;
     const poll = this.d.pollMs ?? DEFAULT_POLL_MS;
     while (this.running) {
       let worked = false;
       try {
-        const now = this.d.clock.time.now();
-        if (this.lastMaintenance === undefined || now - this.lastMaintenance >= every) await this.maintain();
-        // encerramento pedido durante a manutenção: nenhum claim novo (SA §9, SIGTERM passo 1)
-        if (!this.running) break;
         const s = await this.step();
         worked = s.kind === 'cycle' || s.kind === 'released';
       } catch (e) {

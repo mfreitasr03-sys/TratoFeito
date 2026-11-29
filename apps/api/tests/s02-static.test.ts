@@ -15,7 +15,7 @@ import { UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
 const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoDir = path.resolve(apiDir, '../..');
 const PROTOCOL_DIR = 'src/worker/protocol/';
-const CURRENT_PR = '2c';
+const CURRENT_PR = '3'; // PR 3 (G3): 13 tipos
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
@@ -154,18 +154,25 @@ function checkS2(files: Files): string[] {
 // ---------------------------------------------------------------------------------------------- S3
 const TX_WORDS = /\b(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|SAVEPOINT|SET\s+TRANSACTION|SET\s+SESSION\s+CHARACTERISTICS)\b/i;
 const S3_TX_ALLOWED = new Set([`${PROTOCOL_DIR}envelope.ts`, `${PROTOCOL_DIR}autotest.ts`]);
-const BODIES_MODULE = `${PROTOCOL_DIR}bodies.ts`; // módulo de corpos compartilhados: ainda não existe no PR 2b
+// PR 3 (G3, D3-4): o módulo de corpos existe, FORA do protocolo (SA §3.4: "não é módulo do protocolo"); a regra vale para
+// todo arquivo do diretório (no PR 2b, o caminho previsto era `protocol/bodies.ts`, que nunca existiu)
+const BODIES_DIR = 'src/worker/bodies/';
+const BODIES_MODULE = `${BODIES_DIR}run-orphans.ts`;
+const isBodies = (f: string) => f.startsWith(BODIES_DIR);
+const SET_STMT = /(^|;)\s*SET\s/i;
 const SET_APP = /(^|;)\s*SET\s+(SESSION\s+)?application_name\b|set_config\s*\(\s*'application_name'/i;
 function checkS3(files: Files): string[] {
   const v: string[] = [];
   for (const [f, text] of Object.entries(files)) {
     const sf = parse(f, text);
     const lits = literals(sf);
-    if ((isProtocol(f) || f === BODIES_MODULE) && !S3_TX_ALLOWED.has(f)) {
+    if ((isProtocol(f) || isBodies(f)) && !S3_TX_ALLOWED.has(f)) {
       for (const l of lits) if (TX_WORDS.test(l)) v.push(`${f}: literal de transação "${l.slice(0, 60)}"`);
     }
-    if (f === BODIES_MODULE) {
-      for (const im of imports(sf)) if (im.spec === 'pg' || resolveSpec(f, im.spec) === 'src/db/pool.ts') v.push(`${f}: módulo de corpos importa ${im.spec}`);
+    if (isBodies(f)) {
+      for (const im of imports(sf)) if (im.spec === 'pg' || im.spec.startsWith('pg/') || resolveSpec(f, im.spec) === 'src/db/pool.ts') v.push(`${f}: módulo de corpos importa ${im.spec}`);
+      for (const l of lits) if (SET_STMT.test(l)) v.push(`${f}: módulo de corpos envia SET "${l.slice(0, 60)}"`);
+      visit(sf, (n) => { if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'connect') v.push(`${f}: módulo de corpos chama .connect()`); });
     }
     if (f !== `${PROTOCOL_DIR}protocol-pool.ts`) for (const l of lits) if (SET_APP.test(l)) v.push(`${f}: SET application_name / set_config`);
     const strip = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e) || ts.isSatisfiesExpression(e)) ? strip(e.expression) : e;
@@ -460,6 +467,16 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
     expect(checkS3(withFile(f, 'export const q = `x; ${1} COMMIT`;'))).toHaveLength(1);
     expect(checkS3(withFile(f, '// COMMIT num comentário não conta\nexport const q = 1;'))).toEqual([]);
     expect(checkS3(withFile(BODIES_MODULE, "import pg from 'pg';\nvoid pg;"))).toHaveLength(1);
+    // PR 3 (G3): o módulo de corpos real passa, e cada violação dele reprova
+    const body = files[BODIES_MODULE];
+    expect(body).toBeDefined();
+    expect(checkS3(withFile(BODIES_MODULE, `${body}\nimport { pool } from '../../db/pool.js';\nvoid pool;`))).toHaveLength(1);
+    expect(checkS3(withFile(BODIES_MODULE, `${body}\nexport const b = 'BEGIN';`))).toHaveLength(1);
+    expect(checkS3(withFile(BODIES_MODULE, `${body}\nexport const c = 'COMMIT';`))).toHaveLength(1);
+    expect(checkS3(withFile(BODIES_MODULE, `${body}\nexport const s = 'SET LOCAL statement_timeout = 1';`))).toHaveLength(1);
+    expect(checkS3(withFile(BODIES_MODULE, `${body}\nexport const k = (p: { connect(): void }) => p.connect();`))).toHaveLength(1);
+    expect(checkS3(withFile('src/worker/bodies/outro.ts', "export const q = 'ROLLBACK';"))).toHaveLength(1);
+    expect(checkS3(withFile('src/modules/y.ts', "export const q = \"UPDATE t SET a=1\";"))).toEqual([]);
     expect(checkS3(withFile('src/modules/y.ts', "export const q = 'SET application_name = 1';"))).toHaveLength(1);
     expect(checkS3(withFile('tests/y.ts', "export const q = \"SELECT set_config('application_name', 'x', false)\";"))).toHaveLength(1);
     expect(checkS3(withFile('src/modules/y.ts', "export const q = 'ALTER ROLE r SET application_name = 1';"))).toEqual([]);
@@ -481,17 +498,19 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
   });
 });
 
-describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 2c', () => {
+describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 3', () => {
   it('código real', () => {
-    expect(inventoryKinds(arch, CURRENT_PR).sort()).toEqual(['claim', 'claim_release', 'heartbeat', 'heartbeat_initial', 'prestart_return_graceful',
-      'probe', 'recovery', 'revoke_complete', 'revoke_fail', 'revoke_graceful']);
+    expect(inventoryKinds(arch, CURRENT_PR).sort()).toEqual(['claim', 'claim_release', 'heartbeat', 'heartbeat_initial', 'orphan_release', 'prestart_return_graceful',
+      'probe', 'probe_cleanup', 'recovery', 'revoke_complete', 'revoke_fail', 'revoke_graceful', 'schedules_enqueue']);
     expect([...UNIT_KINDS].sort()).toEqual(inventoryKinds(arch, CURRENT_PR).sort());
   });
   it('negativos: o parser do inventário enxerga os tipos dos PRs seguintes', () => {
     expect(inventoryKinds(arch, '2b')).toEqual(['probe']);
     expect(inventoryKinds(arch, '3')).toEqual(expect.arrayContaining(['orphan_release', 'schedules_enqueue', 'probe_cleanup']));
     expect(inventoryKinds(arch, '4')).toContain('ingest_blocked_audit');
-    expect([...UNIT_KINDS, 'orphan_release'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+    expect(inventoryKinds(arch, '2c')).not.toContain('orphan_release');
+    expect([...UNIT_KINDS].filter((k) => k !== 'orphan_release').sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+    expect([...UNIT_KINDS, 'tx0'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
     expect(['probe', 'claim'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
   });
 });

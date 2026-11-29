@@ -26,7 +26,8 @@ describe('TY3 (m12) — reinício rápido com órfão de menos de QT', () => {
   it('janela de boot com portão fechado e nada escrito; término depois de A_t pela regra normal; só então sonda, claims e execução única', async () => {
     await withDb(DB, (c) => c.query("INSERT INTO jobs (type, payload) VALUES ('jobs.cleanup', '{}')"));
     const sc = await runSubstitution(DB,
-      { JOB_LEASE_SECONDS: '60', JOB_RECOVERY_GRACE_SECONDS: '10', WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: String(FIRST_ST_MS) },
+      { JOB_LEASE_SECONDS: '60', JOB_RECOVERY_GRACE_SECONDS: '10', WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: String(FIRST_ST_MS),
+        SHUTDOWN_GRACE_SECONDS: '60' }, // PR 3 (D3-7): R-SG exige SG ≥ ST/1000 + 5 = 55; o primeiro worker morre por SIGKILL
       { WORKER_LOCK_TIMEOUT_MS: '1000', WORKER_STATEMENT_TIMEOUT_MS: '4000' });
     try {
       expect(sc.subSpawnedAt - sc.stuck.startedAt).toBeLessThan(SUB_QT_MS); // o substituto começa com o órfão mais novo que QT
@@ -49,7 +50,12 @@ describe('TY3 (m12) — reinício rápido com órfão de menos de QT', () => {
       await expect.poll(async () => (await withDb(DB, (c) => c.query("SELECT count(*)::int AS n FROM jobs WHERE status <> 'succeeded'"))).rows[0].n, { timeout: 30_000, interval: 250 }).toBe(0);
       const subWrites = (await timedWrites(DB)).filter((w) => w.app === subApp);
       expect(subWrites.every((w) => w.at > goneAt)).toBe(true);
-      expect(subWrites[0].table_name).toBe('worker_commit_probe');
+      // a sonda vem antes do primeiro claim. PR 3 (G3, D3-7): a manutenção (job_schedules, INSERT em jobs) também começa
+      // com o portão aberto e pode escrever antes da sonda; a ordem exigida é a da sonda antes do claim (UPDATE em jobs)
+      const firstProbe = subWrites.findIndex((w) => w.table_name === 'worker_commit_probe');
+      const firstClaim = subWrites.findIndex((w) => w.table_name === 'jobs' && w.operation === 'UPDATE');
+      expect(firstProbe).toBeGreaterThanOrEqual(0);
+      expect(firstClaim).toBeGreaterThan(firstProbe);
       await expectSingleExecution(DB, sc);
       sc.sub.signal('SIGTERM');
       expect((await sc.sub.exited).code).toBe(0);

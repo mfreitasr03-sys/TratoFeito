@@ -13,6 +13,7 @@ import type { RuntimeHandler } from '../src/worker/protocol/runtime/job-cycle.js
 import { runClaim } from '../src/worker/protocol/units/claim.js';
 import { runClaimRelease } from '../src/worker/protocol/units/claim-release.js';
 import { runHeartbeat } from '../src/worker/protocol/units/heartbeat.js';
+import { RecoveryState, runRecovery } from '../src/worker/protocol/units/recovery.js';
 import { runRevoke } from '../src/worker/protocol/units/revoke.js';
 import { CLAIM_RELEASE_SELECT_SQL, CLAIM_SQL, HEARTBEAT_INITIAL_SQL, HEARTBEAT_REGULAR_SQL, RECOVERY_RA_SQL, REVOKE_COMPLETE_SQL, REVOKE_GRACEFUL_SQL } from '../src/worker/protocol/units/sql.js';
 import { build, startPgProxy, testDbTarget, type PgProxy, type ProxyRules } from './support/pg-proxy.js';
@@ -204,13 +205,19 @@ describe('TPA4 e TY3 (k) — durante a pausa, o trabalho começado continua e o 
       release();
       await expect.poll(async () => (await jobRow(admin, id)).status, { timeout: 5000 }).toBe('succeeded'); // revogação com 1 linha
       expect(l.count(REVOKE_COMPLETE_SQL, pausedAt)).toBe(1);
-      // recuperação: com o laço livre (ele é serial; a manutenção corre entre ciclos), uma por ciclo de 1 s, com o portão aberto
+      // recuperação: uma por ciclo de 1 s do laço de manutenção (próprio desde o PR 3; antes, entre ciclos do laço serial), com o portão aberto
+      // PR 3 (G3, D3-7): o ciclo tem agora quatro unidades (≈ 0,4 s cada através do proxy deste teste) e o intervalo MI
+      // conta do fim do ciclo; a asserção passa a ser "uma recuperação por ciclo", contada pelos ciclos do laço
       const freeAt = Date.now();
-      await sleep(3500);
+      const cyclesAt = c.rt.maintenance.completedCycles;
+      await sleep(6000);
       expect(c.rt.controller.isPaused).toBe(true);
       const ra = l.count(RECOVERY_RA_SQL, freeAt);
-      expect(ra).toBeGreaterThanOrEqual(3);
-      expect(ra).toBeLessThanOrEqual(5);
+      const cycles = c.rt.maintenance.completedCycles - cyclesAt;
+      expect(cycles).toBeGreaterThanOrEqual(2);
+      // ciclo em curso nas bordas: o do início pode ter enviado a recuperação antes da janela, o do fim já dentro dela
+      expect(ra).toBeGreaterThanOrEqual(cycles - 1);
+      expect(ra).toBeLessThanOrEqual(cycles + 1);
       expect(claims(l, pausedAt)).toEqual([]);
       expect((await jobRow(admin, second)).status).toBe('queued');
       // sonda sem o aviso → sai da pausa; o claim volta
@@ -219,6 +226,30 @@ describe('TPA4 e TY3 (k) — durante a pausa, o trabalho começado continua e o 
       await expect.poll(async () => (await jobRow(admin, second)).status, { timeout: 10_000 }).toBe('succeeded');
     } finally { release(); l.uninstall(); }
   }, 60_000);
+
+  it('TMT1 (PR 3): a manutenção continua com um job longo em execução — recuperação a cada MI no canal maintenance, em paralelo ao handler; cota 6 e pool max 10', async () => {
+    let release!: () => void;
+    const until = new Promise<void>((r) => { release = r; });
+    const { c } = await composed({ maintenanceEveryMs: 1000, handlers: (t) => (t === 's02.f3_long' ? async () => { await until; } : undefined) });
+    expect((c.pool as unknown as { options: { max: number } }).options.max).toBe(10);
+    c.rt.start();
+    await openAndResume(c);
+    const id = await insertJob(admin, { type: 's02.f3_long' });
+    await expect.poll(() => c.cap.named('job.started').length, { timeout: 10_000 }).toBe(1);
+    const l = installSendLog();
+    try {
+      const from = Date.now();
+      const cyclesBefore = c.rt.maintenance.completedCycles;
+      await sleep(3500);
+      expect((await jobRow(admin, id)).status).toBe('running'); // o handler continua em curso
+      const ra = l.count(RECOVERY_RA_SQL, from);
+      expect(ra).toBeGreaterThanOrEqual(3); // MI = 1 s: ≈ 3 ciclos com o job em curso (no PR 2: nenhum)
+      expect(ra).toBeLessThanOrEqual(5);
+      expect(c.rt.maintenance.completedCycles - cyclesBefore).toBeGreaterThanOrEqual(3);
+      release();
+      await expect.poll(async () => (await jobRow(admin, id)).status, { timeout: 5000 }).toBe('succeeded');
+    } finally { release(); l.uninstall(); }
+  }, 40_000);
 
   it('TY3 (k): COMMIT do claim com aviso → pausa; sonda a cada HB dobrando até TTL; aviso no COMMIT da sonda mantém a pausa (sem claim, sem prestart_returns de claims novos); sonda com LT, ST, IT e QT; heartbeat, revogação e recuperação continuam; sem o aviso, a primeira sonda confirmada retoma; worker_id da sonda é o da instância', async () => {
     let release!: () => void;
@@ -308,6 +339,8 @@ describe('TY3 (m8a)/(m8b) — cota e regra do canal no runtime composto', () => 
       return runClaimRelease(c.rt.unitDeps, { jobId: j.id, token: j.lease_token }, { executions: 1, channel: 'deferred_release' });
     } },
     { ch: 'probe', match: (t) => t === PROBE_SQL, run: (c) => c.rt.probe.runOnce() },
+    // PR 3 (G2): 6º canal, o laço de manutenção (recuperação)
+    { ch: 'maintenance', match: (t) => t === RECOVERY_RA_SQL, run: (c) => runRecovery(c.rt.unitDeps, new RecoveryState()) },
   ];
   let claimedSeq = 0;
   async function claimedJob(c: Composed) {
@@ -327,7 +360,7 @@ describe('TY3 (m8a)/(m8b) — cota e regra do canal no runtime composto', () => 
       const before = st.commitsSent;
       await k.run(c).catch(() => undefined); // segunda no mesmo canal
       // a unidade do canal bloqueado não envia COMMIT (o claim prévio dos canais que precisam de job usa job_unit, livre)
-      const extraClaims = k.ch === 'job_unit' || k.ch === 'probe' ? 0 : 1;
+      const extraClaims = k.ch === 'job_unit' || k.ch === 'probe' || k.ch === 'maintenance' ? 0 : 1;
       expect(st.commitsSent - before).toBe(extraClaims);
       expect(c.rt.orphans.size).toBe(1);
     }, 30_000);

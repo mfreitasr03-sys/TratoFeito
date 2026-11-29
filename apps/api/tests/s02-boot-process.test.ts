@@ -46,7 +46,7 @@ describe('TP3 — combinação inválida de parâmetros', () => {
     const w = start({ JOB_HEARTBEAT_SECONDS: '11' }); // HB > TTL/3, 2×HB + HBQ/1000 > SF, G < HB
     const r = await w.exited;
     expect(r.code).toBe(1);
-    expect(w.stderr()).toMatch(/violação das regras do PR 2: R-HB, R-SF, R-G\n/);
+    expect(w.stderr()).toMatch(/violação das regras do PR 3: R-HB, R-SF, R-G\n/);
     expect(events(w, 'worker.config_violation')[0].violations).toHaveLength(3);
     expect(events(w, 'worker.boot')).toEqual([]);
     expect(await writes(DB)).toEqual([]);

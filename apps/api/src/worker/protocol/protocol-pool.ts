@@ -15,7 +15,7 @@ import { ProtocolConfigViolation, type DerivedParams } from './params.js';
  * Este módulo é o único fora de `db/pool.ts` e de `dedicated-client.ts` que cria objetos do `pg` com valor (S1).
  * Nada aqui é ligado ao `worker.ts` no PR 2b.
  */
-export const PROTOCOL_POOL_MAX = 8; // PR 2: duas conexões por canal que usa pool (unidade do job, graceful, adiada, sonda)
+export const PROTOCOL_POOL_MAX = 10; // PR 3: duas conexões por canal que usa pool (unidade do job, graceful, adiada, sonda, manutenção)
 
 const ACCEPTED_KEYS: ReadonlySet<string> = new Set([
   'host', 'port', 'user', 'password', 'database', 'ssl', 'client_encoding',

@@ -5,9 +5,10 @@ import type { ProtocolEvents } from './events.js';
  * Canais, regra do canal, cota e conjunto de órfãos não confirmados (SYSTEM_ARCHITECTURE §3.4, "Falha segura e cota
  * de órfãos"). Cada atividade que envia `COMMIT` do protocolo é um canal; um canal com órfão não confirmado não envia
  * outro `COMMIT` até a contenção confirmar. Como cada canal tem no máximo um órfão, a cota é o número de canais:
- * 5 no PR 2. No PR 2b só o canal da sonda é exercitado; os outros quatro são ligados no PR 2c.
+ * 5 no PR 2 e 6 a partir do PR 3, com o canal `maintenance` (o laço de manutenção: recuperação, liberação de órfãs e
+ * schedules, em série; SA §3.4, canal 6).
  */
-export const CHANNELS = Object.freeze(['job_unit', 'heartbeat', 'graceful', 'deferred_release', 'probe'] as const);
+export const CHANNELS = Object.freeze(['job_unit', 'heartbeat', 'graceful', 'deferred_release', 'probe', 'maintenance'] as const);
 export type ChannelId = (typeof CHANNELS)[number];
 export const ORPHAN_QUOTA = CHANNELS.length;
 
@@ -56,6 +57,11 @@ export class OrphanRegistry {
   has(pid: number, bs: string): boolean {
     for (const e of this.entries.values()) if (e.identity.pid === pid && e.identity.bs === bs) return true;
     return false;
+  }
+
+  /** Identidades completas do conjunto (com a chave do CancelRequest), para a fase de cancelamento do timer (PR 3, G5). */
+  suspects(): { channel: ChannelId; identity: OrphanIdentity }[] {
+    return [...this.entries.values()].map((e) => ({ channel: e.channel, identity: e.identity }));
   }
 
   /** Identidades do conjunto, sem dados pessoais (canal, pid e `backend_start`), para `worker.orphan_unresolved`. */

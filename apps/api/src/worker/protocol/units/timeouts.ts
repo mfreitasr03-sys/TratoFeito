@@ -18,7 +18,9 @@ import type { UnitKind } from '../unit-kinds.js';
  * | prestart_return_graceful, revoke_graceful | LT | ST | IT | CC | ST+LT | LT | graceful |
  * | revoke_complete, revoke_fail | LT | ST | IT | CC | ST+LT | LT | job_unit |
  * | heartbeat_initial, heartbeat | HBL | HBQ | HBQ | CC | HBQ+HBL (QT_HB) | HBQ (criação da dedicada) | heartbeat |
- * | recovery | 2 s | 10 s | 10 s | CC | 12 s | LT | job_unit (no PR 2, no laço do job) |
+ * | recovery | 2 s | 10 s | 10 s | CC | 12 s | LT | maintenance (laço de manutenção, desde o PR 3; no PR 2, job_unit) |
+ * | orphan_release | — (`SKIP LOCKED`) | ST | IT | CC | ST+LT | LT | maintenance (PR 3) |
+ * | schedules_enqueue, probe_cleanup | LT | ST | IT | CC | ST+LT | LT | maintenance (PR 3) |
  */
 export interface UnitLimits {
   readonly timeouts: UnitTimeouts;
@@ -48,12 +50,15 @@ export function unitLimits(kind: UnitKind, p: DerivedParams, channelOverride?: C
         acquireTimeoutMs: p.heartbeatQueryTimeoutMs,
         channel: 'heartbeat',
       };
+    case 'orphan_release': return pool({ ...std, lockTimeoutMs: null }, 'maintenance');
+    case 'schedules_enqueue':
+    case 'probe_cleanup': return pool(std, 'maintenance');
     case 'recovery':
       return {
         timeouts: { lockTimeoutMs: RECOVERY_LOCK_TIMEOUT_MS, statementTimeoutMs: RECOVERY_STATEMENT_TIMEOUT_MS, idleInTxTimeoutMs: RECOVERY_IDLE_IN_TX_TIMEOUT_MS, connectionCheckMs: cc },
         queryTimeoutMs: RECOVERY_QUERY_TIMEOUT_MS,
         acquireTimeoutMs: p.acquireTimeoutMs,
-        channel: channelOverride ?? 'job_unit',
+        channel: channelOverride ?? 'maintenance',
       };
   }
 }

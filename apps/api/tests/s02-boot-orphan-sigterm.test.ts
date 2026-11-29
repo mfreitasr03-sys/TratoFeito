@@ -31,7 +31,7 @@ describe('SIGTERM com órfão não confirmado', () => {
       expect(Date.now() - t0).toBeLessThan(20_000);
       expect(events(w, 'worker.shutdown')[0]).toMatchObject({ reason: 'SIGTERM', requested: 0 });
       expect(events(w, 'worker.stopped')[0]).toMatchObject({ code: 1, orphans: 1 });
-      expect(events(w, 'worker.shutdown_ceiling')).toEqual([]);
+      expect(events(w, 'worker.shutdown_deadline')).toEqual([]); // PR 3 (G5): o timer substitui o teto
       expect(h.claimsAfterHold()).toBe(0);
     } finally { w?.kill(); await w?.exited; h.release(); await h.proxy.close(); }
   }, 150_000);

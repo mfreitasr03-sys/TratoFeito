@@ -1,7 +1,8 @@
 import type pg from 'pg';
 import type { Clock } from '../../../shared/clock.js';
-import { OrphanRegistry } from '../channels.js';
+import { OrphanRegistry, type ChannelId, type OrphanIdentity } from '../channels.js';
 import { Containment } from '../contention.js';
+import { sendCancelRequest } from '../dedicated-client.js';
 import { runInProtocolContext } from '../context.js';
 import { HeartbeatConnection } from '../dedicated-client.js';
 import { createEnvelope, type EnvelopeDeps, type UnitEnvelope } from '../envelope.js';
@@ -22,6 +23,7 @@ import { RecoveryState } from '../units/recovery.js';
 import { ChainedHeartbeat } from './heartbeat-timer.js';
 import type { HandlerLookup } from './job-cycle.js';
 import { JobLoop, type LoopDeps } from './loop.js';
+import { MaintenanceLoop, type MaintenanceDeps } from './maintenance-loop.js';
 
 /**
  * Composição do runtime do protocolo (PR 2c-2, F3): liga o laço de posse aos mecanismos do processo —
@@ -32,7 +34,8 @@ import { JobLoop, type LoopDeps } from './loop.js';
  *   janela de QT e até uma varredura com sucesso, iniciada depois da janela, sem órfão) e o laço; o primeiro claim só
  *   acontece depois da saída da pausa, que exige uma sonda (a) com a geração vigente.
  * - **Claim** só com `controller.claimAllowed()` (fora da pausa e com o portão aberto); **recuperação** só com o portão
- *   aberto; **sonda** só com o portão aberto (o controlador agenda a cada HB, dobrando até TTL).
+ *   aberto, no laço de manutenção próprio (PR 3; MI ± MJ, canal `maintenance`); **sonda** só com o portão aberto (o
+ *   controlador agenda a cada HB, dobrando até TTL).
  * - **Entradas na pausa:** grupos 2 e 4 da abertura e `COMMIT` desconhecido (envoltório → `controller.enter`); três
  *   falhas do grupo 3 seguidas na abertura do claim (`ClaimOpenStreak`).
  * - **L15 no início de cada pausa:** `synchronous_commit` e a réplica síncrona registrados (`worker.sync_config`, fase
@@ -55,16 +58,38 @@ export interface ProtocolRuntimeDeps {
   /** Resultado do autoteste do boot (a ausência de linha só confirma o término de um órfão depois dele). */
   autotestPassed(): boolean;
   readonly handlers: HandlerLookup;
-  /** Passo fora do protocolo da manutenção do PR 2 (as agendas). */
-  readonly maintenance?: () => Promise<unknown>;
   /** Início da janela de boot (padrão: o instante da composição). */
   readonly bootAt?: number;
   readonly pollMs?: number;
-  readonly maintenanceEveryMs?: number;
+  /** MI e MJ em ms (padrão 30 s e 5 s). */
+  readonly maintenanceIntervalMs?: number;
+  readonly maintenanceJitterMs?: number;
+  readonly maintenanceRandom?: () => number;
+  /** SG em ms: espera do handler no SIGTERM (padrão 40 s; R-SG). */
+  readonly shutdownGraceMs?: number;
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly controllerFactory?: (deps: PauseControllerDeps) => PauseController;
 }
+
+/** Estado da entrega de um CancelRequest da fase de cancelamento do timer (lido em T). */
+export interface CancelDelivery {
+  readonly channel: ChannelId;
+  readonly pid: number;
+  readonly bs: string;
+  readonly delivery: 'pending' | 'confirmed' | 'not_confirmed';
+}
+
+/** SG padrão (`SHUTDOWN_GRACE_SECONDS` = 40; DEPLOYMENT). */
+export const DEFAULT_SHUTDOWN_GRACE_MS = 40_000;
+
+/**
+ * Prontidão do worker (PR 3, G6; contrato em API_DOCUMENTATION, "Health do worker"). Motivos fixos, em ordem de
+ * prioridade: `shutting_down` (encerramento começou), `gate_closed` (portão de trabalho novo fechado), `db_unknown`
+ * (nenhuma unidade tocou o banco ainda) e `db_unavailable` (a última unidade falhou).
+ */
+export type ReadinessReason = 'starting' | 'shutting_down' | 'gate_closed' | 'db_unknown' | 'db_unavailable';
+export type Readiness = { readonly ready: true } | { readonly ready: false; readonly reason: ReadinessReason };
 
 export class ProtocolRuntime {
   readonly orphans: OrphanRegistry;
@@ -78,8 +103,12 @@ export class ProtocolRuntime {
   readonly unitDeps: UnitDeps;
   readonly loopDeps: LoopDeps;
   readonly loop: JobLoop;
+  readonly maintenanceDeps: MaintenanceDeps;
+  readonly maintenance: MaintenanceLoop;
   private started = false;
   private stopping = false;
+  /** Abortado no passo 2 do SIGTERM: o ciclo do job aborta `ctx.signal` e espera o handler por até SG. */
+  private readonly shutdownAc = new AbortController();
 
   constructor(private readonly d: ProtocolRuntimeDeps) {
     const { params, events, clock } = d;
@@ -106,30 +135,48 @@ export class ProtocolRuntime {
       handlers: d.handlers,
       graceful: new GracefulSlot(this.unitDeps),
       deferred: new DeferredReleaseSlot(this.unitDeps),
-      recovery: new RecoveryState(),
       streak: new ClaimOpenStreak(this.controller),
       driver: new ChainedHeartbeat({ ...this.unitDeps, heartbeat: this.heartbeat }),
-      permit: { claimAllowed: () => this.controller.claimAllowed(), gateOpen: () => this.gate.isOpen() },
+      permit: { claimAllowed: () => this.controller.claimAllowed() },
       stopping: () => this.stopping,
-      maintenance: d.maintenance,
+      shutdown: { signal: this.shutdownAc.signal, graceMs: d.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS },
       pollMs: d.pollMs,
-      maintenanceEveryMs: d.maintenanceEveryMs,
     };
     this.loop = new JobLoop(this.loopDeps);
+    this.maintenanceDeps = {
+      ...this.unitDeps,
+      permit: { gateOpen: () => this.gate.isOpen() },
+      recovery: new RecoveryState(),
+      intervalMs: d.maintenanceIntervalMs,
+      jitterMs: d.maintenanceJitterMs,
+      random: d.maintenanceRandom,
+    };
+    this.maintenance = new MaintenanceLoop(this.maintenanceDeps);
   }
 
-  /** Boot em pausa (passos 4–6 da SA §9): pausa `boot` com a sonda, varredura e laço. */
+  /** Prontidão (G6): não encerrando, portão aberto e último desfecho de unidade com sucesso (G6-A(i), G6-D). */
+  readiness(): Readiness {
+    if (this.stopping) return { ready: false, reason: 'shutting_down' };
+    if (!this.gate.isOpen()) return { ready: false, reason: 'gate_closed' };
+    const db = this.envelope.dbStatus();
+    if (db === 'unknown') return { ready: false, reason: 'db_unknown' };
+    if (db === 'failed') return { ready: false, reason: 'db_unavailable' };
+    return { ready: true };
+  }
+
+  /** Boot em pausa (passos 4–6 da SA §9): pausa `boot` com a sonda, varredura, laço de claims e laço de manutenção. */
   start(): void {
     if (this.started) return;
     this.started = true;
     this.controller.start(() => this.probe.runOnce().then(() => undefined));
     this.sweep.start();
     this.loop.start();
+    this.maintenance.start();
   }
 
-  /** Para o laço (espera o passo em curso), a sonda, a varredura e a liberação adiada pendente; fecha a conexão dedicada. */
+  /** Para os laços (espera os passos em curso), a sonda, a varredura e a liberação adiada pendente; fecha a dedicada. */
   async stop(): Promise<void> {
-    await this.loop.stop();
+    await Promise.all([this.loop.stop(), this.maintenance.stop()]);
     this.controller.stop();
     this.sweep.stop();
     this.loopDeps.deferred.cancel();
@@ -137,18 +184,23 @@ export class ProtocolRuntime {
   }
 
   /**
-   * Encerramento mínimo do PR 2c (adendo do PR 2c, §4; SA §9, SIGTERM, passos 1, 3 e 8 na forma do PR 2c):
-   * 1. para de reivindicar; o passo em curso termina — claim confirmado sem batimento inicial confirmado → devolução
-   *    graceful de uma execução; `COMMIT` desconhecido do claim → liberação de uma execução, sem adiada;
-   * 2. handler em curso: esperado com o heartbeat ativo; revogação com uma execução;
-   * 3. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada;
-   * 4. sonda e varredura param; as contenções em curso são esperadas; a conexão dedicada é fechada.
-   * O teto de tempo e o código de saída são do processo (`WorkerProcess`). Não aborta `ctx.signal` nem tem o timer em
-   * duas fases (PR 3, D-3).
+   * Encerramento (SA §9, SIGTERM, ordem fixa; PR 3, G4; o passo 5, TX-F, é do PR 4):
+   * 1. para de reivindicar (o laço de claims e o de manutenção não iniciam passo novo; o passo da manutenção já em
+ *    execução termina e os seguintes do ciclo não começam, G7/P2-1); claim em voo: confirmado sem
+   *    batimento inicial confirmado → devolução graceful de uma execução; `COMMIT` desconhecido → liberação de uma
+   *    execução, sem adiada;
+   * 2. aborta `ctx.signal` do handler em curso;
+   * 3.–4. o heartbeat do job continua enquanto o handler é esperado, por até SG;
+   * 6.–7. o ciclo do job para o heartbeat, espera o batimento em voo e faz uma única escrita final: conclusão (handler
+   *    retornou) ou liberação graceful com `attempts − 1` (handler interrompido) — `runJobCycle`;
+   * 8. liberação adiada pendente: uma execução agora; tarefa graceful em curso: esperada; sonda e varredura param; as
+   *    contenções em curso são esperadas; a conexão dedicada é fechada. O código de saída é do `WorkerProcess`.
+   * O prazo total do processo é o timer em duas fases do `WorkerProcess` (G5; substitui o teto de 20 s do PR 2c).
    */
   async drain(): Promise<void> {
-    this.stopping = true;
-    await this.loop.stop();
+    this.stopping = true; // passo 1
+    this.shutdownAc.abort(); // passo 2 (o ciclo do job em curso reage pelo `shutdown.signal`)
+    await Promise.all([this.loop.stop(), this.maintenance.stop()]);
     try {
       await this.loopDeps.deferred.runNow();
       await this.loopDeps.graceful.inflight;
@@ -159,6 +211,41 @@ export class ProtocolRuntime {
     this.sweep.stop();
     await this.settleContainment();
     this.heartbeat.close();
+  }
+
+  /**
+   * `COMMIT` pendentes para a fase de cancelamento do timer (SA §9, v3.6.13): os em voo no envoltório e os do conjunto
+   * de órfãos, sem repetir a mesma sessão.
+   */
+  pendingCommits(): { channel: ChannelId; identity: OrphanIdentity }[] {
+    const out = new Map<string, { channel: ChannelId; identity: OrphanIdentity }>();
+    for (const c of [...this.envelope.commitsInFlight(), ...this.orphans.suspects()]) out.set(`${c.identity.pid}|${c.identity.bs}`, c);
+    return [...out.values()];
+  }
+
+  /**
+   * Fase de cancelamento do timer (SA §9, v3.6.13, fase 1): envia o CancelRequest de cada `COMMIT` pendente e acompanha
+   * a confirmação de entrega (callback de escrita e fechamento da conexão de cancelamento pelo servidor) por até
+   * `timeoutMs`. Quem chama não espera: o estado de cada entrega é lido em T.
+   */
+  startCancelPhase(timeoutMs: number): CancelDelivery[] {
+    return this.pendingCommits().map((c) => {
+      const d: { channel: ChannelId; pid: number; bs: string; delivery: CancelDelivery['delivery'] } = { channel: c.channel, pid: c.identity.pid, bs: c.identity.bs, delivery: 'pending' };
+      void sendCancelRequest(this.d.config, c.identity.processID, c.identity.secretKey, timeoutMs).then((ok) => { d.delivery = ok ? 'confirmed' : 'not_confirmed'; });
+      return d;
+    });
+  }
+
+  /**
+   * F-15 (PR 3, G5): encerramento real das conexões do protocolo, sem esperar nada: as emprestadas às unidades em curso
+   * (envoltório), as suspeitas mantidas pelas contenções e a dedicada do heartbeat. Não toca o pool da aplicação
+   * (`db/pool.ts`), que fecha com o fim do processo.
+   */
+  destroyConnections(): { loans: number; suspects: number } {
+    const loans = this.envelope.destroyInflight();
+    const suspects = this.containment.destroyHeld();
+    this.heartbeat.close();
+    return { loans, suspects };
   }
 
   /** Espera as contenções em curso (cada uma termina em B_c; o teto do processo limita o total). */

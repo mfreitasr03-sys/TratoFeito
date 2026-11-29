@@ -99,7 +99,8 @@ function recovered(ra: RaRow[], rb: RbRow[]): RecoveredRow[] {
  * Recuperação (SYSTEM_ARCHITECTURE §5.2): transação própria, duas instruções e a evidência na mesma transação.
  * (R-a) nunca espera (`SKIP LOCKED`); (R-b) reconfirma o vencimento com `clock_timestamp()` posterior ao lock e aplica:
  * NS (execução não iniciada) → devolução antes do início, sem consumir tentativa; demais → `attempts` preservado,
- * backoff ou `dead`. No PR 2 roda no laço do worker (canal `job_unit`), com o portão aberto (decidido pelo laço).
+ * backoff ou `dead`. Desde o PR 3 roda no laço de manutenção (canal `maintenance`), com o portão aberto (decidido pelo
+ * laço).
  */
 export async function runRecovery(d: UnitDeps, state: RecoveryState): Promise<RecoveryResult> {
   const now = d.clock.time.now();

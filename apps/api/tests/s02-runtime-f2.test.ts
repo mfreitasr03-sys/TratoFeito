@@ -396,7 +396,7 @@ describe('TY3 (m13) — liberação adiada com vaga única e transbordo, coorden
     expect(await jobRow(admin, j1)).toMatchObject({ attempts: 1, prestart_returns: 1 });
     // a recuperação devolve o terceiro sem consumir tentativa (NS)
     await ageLease(admin, j3, r.params.recoveryGraceSeconds + 60);
-    await r.loop.maintain();
+    await r.maint.runOnce();
     expect(await jobRow(admin, j3)).toMatchObject({ status: 'queued', attempts: 1, prestart_returns: 1 });
     expect(done).toEqual([j2]); // os handlers dos jobs com COMMIT desconhecido nunca executaram
   }, 60_000);

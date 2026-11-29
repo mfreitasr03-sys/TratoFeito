@@ -4,7 +4,9 @@
  * reivindicar job, processo filho) é do PR 2c-2, que liga o boot.
  */
 import { describe, expect, it } from 'vitest';
-import { checkPr2Rules, PR2_ENV, readPr2Params, type Pr2Rule } from '../src/worker/params-env.js';
+import {
+  checkPr2Rules, DEFAULT_PR3_PROCESS_PARAMS, PR2_ENV, PR3_ENV, readPr2Params, readWorkerParams, type Pr2Rule, type Pr3Rule,
+} from '../src/worker/params-env.js';
 import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
 import * as SQL from '../src/worker/protocol/units/sql.js';
 import { unitLimits } from '../src/worker/protocol/units/timeouts.js';
@@ -100,6 +102,82 @@ describe('TP2 — matriz V1–V13 do DEPLOYMENT, coluna "Esperado no PR 2" (conj
   for (const [name, o, want] of V) it(name, () => { expect(rules(env(o))).toEqual([...want].sort()); });
 });
 
+const rules3 = (env: Record<string, string>): Pr3Rule[] => {
+  const r = readWorkerParams(env);
+  return r.ok ? [] : [...new Set(r.violations.map((v) => v.rule))].sort();
+};
+
+describe('TP1 (PR 3) — R-MI, R-MJ, R-SG e R-HP nos limites; defaults do PR 3', () => {
+  it('defaults: válidos, MI 30, MJ 5, SG 40, health desligado; protocolo igual ao do PR 2', () => {
+    expect(readWorkerParams({})).toEqual({ ok: true, params: D, process: DEFAULT_PR3_PROCESS_PARAMS });
+    expect(DEFAULT_PR3_PROCESS_PARAMS).toEqual({ maintenanceIntervalSeconds: 30, maintenanceJitterSeconds: 5, shutdownGraceSeconds: 40, healthPort: null });
+  });
+  const e = (o: Partial<Record<keyof typeof PR3_ENV, number | string>>, pr2: Record<string, string> = {}) =>
+    ({ ...pr2, ...Object.fromEntries(Object.entries(o).map(([k, v]) => [PR3_ENV[k as keyof typeof PR3_ENV], String(v)])) });
+  const cases: [string, Record<string, string>, Pr3Rule[]][] = [
+    ['R-MI 5 (inferior; MJ 2)', e({ maintenanceIntervalSeconds: 5, maintenanceJitterSeconds: 2 }), []],
+    ['R-MI 4', e({ maintenanceIntervalSeconds: 4, maintenanceJitterSeconds: 2 }), ['R-MI']],
+    ['R-MI = TTL/2 (superior)', e({ maintenanceIntervalSeconds: 60 }), []],
+    ['R-MI TTL/2 + 1', e({ maintenanceIntervalSeconds: 61 }), ['R-MI']],
+    ['R-MI acompanha o TTL lido (TTL 30 → MI 15 válido, 16 não)', e({ maintenanceIntervalSeconds: 16 }, { [PR2_ENV.leaseSeconds]: '30', [PR2_ENV.heartbeatSeconds]: '5', [PR2_ENV.selfFenceSeconds]: '20', [PR2_ENV.recoveryGraceSeconds]: '30', [PR2_ENV.heartbeatQueryTimeoutMs]: '3000', [PR2_ENV.heartbeatLockTimeoutMs]: '100', [PR2_ENV.statementTimeoutMs]: '10000', [PR2_ENV.idleInTxTimeoutMs]: '10000' }), ['R-MI']],
+    ['R-MJ 0 (inferior)', e({ maintenanceJitterSeconds: 0 }), []],
+    ['R-MJ −1', e({ maintenanceJitterSeconds: -1 }), ['R-MJ']],
+    ['R-MJ = MI/2 (superior)', e({ maintenanceJitterSeconds: 15 }), []],
+    ['R-MJ MI/2 + 1', e({ maintenanceJitterSeconds: 16 }), ['R-MJ']],
+    ['R-SG = ST/1000 + 5 (inferior)', e({ shutdownGraceSeconds: 35 }), []],
+    ['R-SG 34', e({ shutdownGraceSeconds: 34 }), ['R-SG']],
+    ['R-SG acompanha o ST lido (ST 10000 → SG 15 válido)', e({ shutdownGraceSeconds: 15 }, { [PR2_ENV.statementTimeoutMs]: '10000' }), []],
+    ['R-HP vazio (desligado)', e({ healthPort: '' }), []],
+    ['R-HP 1 (inferior)', e({ healthPort: 1 }), []],
+    ['R-HP 65535 (superior)', e({ healthPort: 65535 }), []],
+    ['R-HP 0', e({ healthPort: 0 }), ['R-HP']],
+    ['R-HP 65536', e({ healthPort: 65536 }), ['R-HP']],
+    ['regras do PR 2 continuam (HB 50 com TTL 120)', { [PR2_ENV.heartbeatSeconds]: '50' }, ['R-G', 'R-HB', 'R-SF']],
+  ];
+  for (const [name, env, want] of cases) it(name, () => { expect(rules3(env)).toEqual([...want].sort()); });
+
+  it('valor não inteiro → só a regra da própria variável; cruzadas dependentes não avaliadas; vazio = default', () => {
+    expect(rules3(e({ healthPort: '80a' }))).toEqual(['R-HP']);
+    expect(rules3(e({ shutdownGraceSeconds: '40s' }))).toEqual(['R-SG']);
+    expect(rules3(e({ maintenanceIntervalSeconds: '1.5' }))).toEqual(['R-MI']); // R-MJ depende de MI: não avaliada
+    expect(rules3(e({ maintenanceJitterSeconds: 'x' }))).toEqual(['R-MJ']);
+    expect(rules3(e({ maintenanceIntervalSeconds: ' ', shutdownGraceSeconds: '' }))).toEqual([]);
+    expect(rules3({ [PR2_ENV.statementTimeoutMs]: 'abc' })).toEqual(['R-LT']); // ST inválido: R-SG não avaliada
+  });
+
+  it('parâmetros do processo válidos são devolvidos com os valores lidos', () => {
+    const r = readWorkerParams(e({ maintenanceIntervalSeconds: 10, maintenanceJitterSeconds: 2, shutdownGraceSeconds: 50, healthPort: 8081 }));
+    expect(r).toEqual({ ok: true, params: D, process: { maintenanceIntervalSeconds: 10, maintenanceJitterSeconds: 2, shutdownGraceSeconds: 50, healthPort: 8081 } });
+  });
+});
+
+describe('TP2-PR3 — matriz V1–V13 do DEPLOYMENT, coluna "No PR 3" (conjunto exato)', () => {
+  const env = (o: Record<string, number>) => {
+    const map: Record<string, string> = {
+      TTL: PR2_ENV.leaseSeconds, HB: PR2_ENV.heartbeatSeconds, SF: PR2_ENV.selfFenceSeconds, G: PR2_ENV.recoveryGraceSeconds,
+      LT: PR2_ENV.lockTimeoutMs, ST: PR2_ENV.statementTimeoutMs, IT: PR2_ENV.idleInTxTimeoutMs,
+      BT: 'BATCH_TX_MAX_SECONDS', SG: PR3_ENV.shutdownGraceSeconds,
+    };
+    return Object.fromEntries(Object.entries(o).map(([k, v]) => [map[k], String(v)]));
+  };
+  const V: [string, Record<string, number>, Pr3Rule[]][] = [
+    ['V1 todos os defaults', {}, []],
+    ['V2 TTL 300, HB 60, SF 250, G 60', { TTL: 300, HB: 60, SF: 250, G: 60 }, []],
+    ['V3 TTL 120, HB 50', { TTL: 120, HB: 50 }, ['R-HB', 'R-SF', 'R-G']],
+    ['V4 TTL 120, SF 115', { TTL: 120, SF: 115 }, ['R-SF']],
+    ['V5 HB 30, SF 60', { HB: 30, SF: 60 }, ['R-SF']],
+    ['V6 HB 30, G 10', { HB: 30, G: 10 }, ['R-G']],
+    ['V7 LT 30000, ST 30000', { LT: 30000, ST: 30000 }, ['R-LT']],
+    ['V8 ST 60000, BT 45', { ST: 60000, BT: 45 }, ['C3', 'R-SG']],
+    ['V9 BT 200, TTL 120, G 30 (BT não é lido no PR 3)', { BT: 200, TTL: 120, G: 30 }, []],
+    ['V10 ST 90000, IT 90000, BT 120, TTL 120, G 30', { ST: 90000, IT: 90000, BT: 120, TTL: 120, G: 30 }, ['C1', 'C3', 'R-SG']],
+    ['V11 SG 30', { SG: 30 }, ['R-SG']],
+    ['V12 IT 1000', { IT: 1000 }, ['R-IT']],
+    ['V13 SF 110, ST 40000', { SF: 110, ST: 40000 }, ['R-SG']],
+  ];
+  for (const [name, o, want] of V) it(name, () => { expect(rules3(env(o))).toEqual([...want].sort()); });
+});
+
 describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decisões de lease; claim com um carimbo; payload::text)', () => {
   const all = Object.entries(SQL).filter(([, v]) => typeof v === 'string') as [string, string][];
   it('nenhum now() fora do run_at <= now() do claim (que não é decisão de lease)', () => {
@@ -136,15 +214,17 @@ describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decis
     expect(SQL.RECOVERY_RA_SQL).toMatch(/COALESCE\(\$2::uuid\[\], '\{\}'::uuid\[\]\)/);
     expect(SQL.RECOVERY_RA_ONE_SQL).toMatch(/AND id=\$3\s+ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED/);
   });
-  it('tabela de limites: um tipo por linha do inventário do PR 2, com CC em todos (A-1) e lock_timeout "—" só no claim', () => {
+  // PR 3 (G3, D3-7): o inventário passa a ter os tipos do PR 3; o "—" de lock_timeout vale também para orphan_release (SKIP LOCKED, §3.4)
+  it('tabela de limites: um tipo por linha do inventário até o PR 3, com CC em todos (A-1) e lock_timeout "—" só no claim e no orphan_release', () => {
     const p = deriveParams(DEFAULT_PROTOCOL_PARAMS);
     for (const k of UNIT_KINDS) {
       const l = unitLimits(k, p);
       expect(l.timeouts.connectionCheckMs).toBe(5000);
-      if (k === 'claim') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
+      if (k === 'claim' || k === 'orphan_release') expect(l.timeouts.lockTimeoutMs).toBeNull(); else expect(l.timeouts.lockTimeoutMs).not.toBeNull();
     }
     expect(unitLimits('heartbeat', p)).toMatchObject({ queryTimeoutMs: 12000, acquireTimeoutMs: 10000, channel: 'heartbeat', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
-    expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'job_unit', timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
+    expect(unitLimits('recovery', p)).toMatchObject({ queryTimeoutMs: 12000, channel: 'maintenance', // PR 3 (G2): laço de manutenção
+      timeouts: { lockTimeoutMs: 2000, statementTimeoutMs: 10000, idleInTxTimeoutMs: 10000 } });
     expect(unitLimits('claim', p)).toMatchObject({ queryTimeoutMs: 35000, acquireTimeoutMs: 5000, channel: 'job_unit' });
     expect(unitLimits('prestart_return_graceful', p).channel).toBe('graceful');
     expect(unitLimits('revoke_graceful', p).channel).toBe('graceful');
