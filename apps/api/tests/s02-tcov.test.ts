@@ -124,6 +124,6 @@ describe('TCOV — tipo probe com a role hostil', () => {
   it('R4: tipo desconhecido é recusado pelo envoltório', async () => {
     const h = protocolHarness({ workerId: appNameOf(generateWorkerId()).slice(5) });
     open.push(h);
-    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'tx0' as never })).rejects.toThrow(/unitKind desconhecido/);
+    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'tx2' as never })).rejects.toThrow(/unitKind desconhecido/); // PR 4 (H2): tx0 já é conhecido; tx2 é de etapa seguinte
   });
 });

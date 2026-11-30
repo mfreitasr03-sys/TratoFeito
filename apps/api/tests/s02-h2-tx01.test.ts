@@ -69,6 +69,9 @@ afterAll(async () => {
   // nenhuma run running fica para as suítes seguintes (a manutenção conta as órfãs de todas as fontes); fontes sem anúncios
   // são apagadas (market_listing_changes é append-only: fonte com anúncio fica, como nas suítes market-*)
   await admin.query("UPDATE market_ingestion_runs SET status = 'failed', error_code = 'error', finished_at = clock_timestamp() WHERE status = 'running' AND source_id = ANY($1::uuid[])", [touched]);
+  // runs do caminho J que ficam (fontes com anúncio: as mudanças de anúncio apontam para elas e são append-only) saem do
+  // conjunto "job_id IS NOT NULL" que as suítes seguintes (TJ) apagam; os dois campos juntos, sem combinação inconsistente
+  await admin.query('UPDATE market_ingestion_runs SET job_id = NULL, job_lease_token = NULL WHERE source_id = ANY($1::uuid[])', [touched]);
   await admin.query('DELETE FROM market_sources s WHERE s.id = ANY($1::uuid[]) AND NOT EXISTS (SELECT 1 FROM market_listings l WHERE l.source_id = s.id)', [touched]);
   await admin.query('DELETE FROM job_prestart_evidence; DELETE FROM jobs');
   await admin.end();
