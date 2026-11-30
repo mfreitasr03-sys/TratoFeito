@@ -25,12 +25,13 @@ import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules
 import { IngestUnitError, LeaseLostError, RunConflictError } from '../src/shared/ingest-port.js';
 import { clearHandlers, handlerFor } from '../src/shared/jobs.js';
 import { logger } from '../src/shared/logger.js';
-import { LOCK_SOURCE_SQL } from '../src/worker/bodies/run-claim.js';
-import { ORPHAN_RUNS_SELECT_SOURCE_SQL, releaseOrphanRunsForSource } from '../src/worker/bodies/run-orphans.js';
+import { LOCK_SOURCE_SQL, RUNNING_RUN_SQL } from '../src/worker/bodies/run-claim.js';
+import { ORPHAN_RUNS_RULE_A_SQL, ORPHAN_RUNS_SELECT_SOURCE_SQL, releaseOrphanRunsForSource } from '../src/worker/bodies/run-orphans.js';
 import { DEFAULT_PROTOCOL_PARAMS } from '../src/worker/protocol/params.js';
 import { createIngestPort, runTx0, runTx1 } from '../src/worker/protocol/units/ingest.js';
 import { makeFeedSource, send } from './feed-helpers.js';
 import { makePlatformAdmin, register, uniq, type Session } from './helpers.js';
+import { startPgProxy, testDbTarget, type PgProxy } from './support/pg-proxy.js';
 import { smallParams } from './support/protocol-env.js';
 import { runtimeHarness, type RuntimeHarness } from './support/runtime-harness.js';
 import { adminClient } from './support/s02-db.js';
@@ -42,7 +43,15 @@ const extra: pg.Client[] = [];
 const adapters: string[] = [];
 const P = (over: Parameters<typeof smallParams>[0] = {}) => smallParams({ leaseSeconds: 30, recoveryGraceSeconds: 5, heartbeatSeconds: 5,
   heartbeatLockTimeoutMs: 500, heartbeatQueryTimeoutMs: 1000, selfFenceSeconds: 15, ...over });
-const units = (params = P()) => { const h = unitsHarness({ params }); harnesses.push(h); return h; };
+const units = (params = P(), proxy?: PgProxy) => { const h = unitsHarness({ params, proxy }); harnesses.push(h); return h; };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Proxy que pausa uma vez, antes de repassar a instrução `text` (ociosidade na transação além de IT). */
+async function pausingProxy(text: string, ms: number): Promise<PgProxy> {
+  let hold = true;
+  const proxy = await startPgProxy(testDbTarget(), { onClientMessage: async (_c, _m, t) => { if (t === text && hold) { hold = false; await sleep(ms); } return 'pass' as const; } });
+  harnesses.push({ close: () => proxy.close() });
+  return proxy;
+}
 const runtime = (params = P()) => {
   const r = runtimeHarness({ params, handlers: handlerFor });
   harnesses.push(r);
@@ -163,6 +172,41 @@ describe('TY5 — TX0 e TX1: abertura, SET LOCAL LT, ST, IT e CC da tabela da §
       } finally { obs.uninstall(); }
     });
   }
+});
+
+describe('TY5 — ociosidade além de IT na TX0 e na TX1: 25P03 pelo listener da unidade, processo vivo, nada escrito, locks liberados', () => {
+  const params = P({ idleInTxTimeoutMs: 3000, statementTimeoutMs: 10_000 }); // QT = ST + LT > IT: quem encerra é o servidor, por IT
+
+  it('tx0: pausa entre o SELECT das runs e a regra (a) → desfecho não confirmado (a coleta seguiria para a TX1); a seguinte libera', async () => {
+    const src = (await sourceRow()).id;
+    const legacy = await runRow(src, { ageMin: 61 });
+    const h = units(params, await pausingProxy(ORPHAN_RUNS_RULE_A_SQL, 4500));
+    const t = await ownedJob();
+    const t0 = Date.now();
+    const r1 = await runTx0(h.deps, t, src);
+    expect(r1.kind).toBe('not_committed');
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3000 - 100);
+    expect(await run(legacy)).toMatchObject({ status: 'running' });
+    await expect.poll(() => h.orphans.isEmpty, { timeout: 10_000 }).toBe(true);
+    expect(await runTx0(h.deps, t, src)).toMatchObject({ kind: 'committed', stale: 1 });
+  }, 30_000);
+
+  it('tx1: pausa depois do lock da fonte → erro (sem run), lock de S liberado; a execução seguinte cria a run', async () => {
+    const src = (await sourceRow()).id;
+    const h = units(params, await pausingProxy(RUNNING_RUN_SQL, 4500));
+    const t = await ownedJob();
+    const t0 = Date.now();
+    await expect(runTx1(h.deps, t, { sourceId: src, uploadId: null })).rejects.toBeTruthy();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3000 - 100); // não foi erro antes de IT
+    expect(Date.now() - t0).toBeLessThan(h.params.queryTimeoutMs);
+    expect(await runsOf(src)).toEqual([]);
+    const probe = await adminClient('tf_test_lock'); extra.push(probe);
+    await probe.query('BEGIN');
+    expect((await probe.query('SELECT 1 FROM market_sources WHERE id = $1 FOR UPDATE NOWAIT', [src])).rowCount).toBe(1);
+    await probe.query('ROLLBACK');
+    await expect.poll(() => h.orphans.isEmpty, { timeout: 10_000 }).toBe(true);
+    expect((await runTx1(h.deps, t, { sourceId: src, uploadId: null })).kind).toBe('created');
+  }, 30_000);
 });
 
 /* ------------------------------------------------------------------------------------------------ TX0 */
