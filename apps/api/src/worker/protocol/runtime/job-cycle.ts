@@ -1,8 +1,10 @@
+import type { JobIngestPort } from '../../../shared/ingest-port.js';
 import { runInProtocolContext } from '../context.js';
 import type { HeartbeatConnection } from '../dedicated-client.js';
 import type { ClaimedJob } from '../units/claim.js';
 import { pause, type UnitDeps } from '../units/common.js';
 import { runHeartbeat, type BeatTarget } from '../units/heartbeat.js';
+import { createIngestPort } from '../units/ingest.js';
 import type { GracefulSlot } from '../units/prestart-graceful.js';
 import { runRevoke, type RevokeResult } from '../units/revoke.js';
 
@@ -14,7 +16,8 @@ import { runRevoke, type RevokeResult } from '../units/revoke.js';
  *    0 linhas → nada executa; sem confirmação no prazo → devolução antes do início pela tarefa graceful (vaga única),
  *    sem esperar por ela;
  * 2. só então o `payload` é interpretado (o claim devolve `payload::text`, V368-03);
- * 3. o handler roda fora do protocolo (`handler_outside`) com `ctx = { jobId, attempt, signal }`;
+ * 3. o handler roda fora do protocolo (`handler_outside`) com `ctx = { jobId, attempt, signal, ingest }`; `ingest` é o
+ *    porto das unidades de dados do caminho J (TX0 e TX1 desde o PR 4, H2; D4-8), ligado ao token desta posse;
  * 4. durante o handler, o heartbeat regular é do `HeartbeatDriver` (timer encadeado e auto-fence por SF); com 0 linhas
  *    ou com o auto-fence, `signal` é abortado e nenhuma escrita de estado do job é feita a partir daí;
  * 5. ao fim do handler: o driver para e o batimento em voo é aguardado; posse perdida → sem escrita final; senão,
@@ -36,6 +39,8 @@ export interface JobContext {
   readonly jobId: string;
   readonly attempt: number;
   readonly signal: AbortSignal;
+  /** Porto das unidades de dados do caminho J (PR 4, H2: TX0 e TX1). O token fica dentro do porto. */
+  readonly ingest: JobIngestPort;
 }
 export type RuntimeHandler = (payload: any, ctx: JobContext) => Promise<void>; // eslint-disable-line @typescript-eslint/no-explicit-any
 export type HandlerLookup = (type: string) => RuntimeHandler | undefined;
@@ -138,7 +143,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     if (!handler) throw new Error(`sem handler para o job "${job.type}"`);
     const payload: unknown = JSON.parse(job.payload_text);
     d.events('job.started', 'info', ev);
-    await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal }));
+    await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal, ingest: createIngestPort(d, target) }));
   })().then((): Settled => ({ k: 'returned' }), (e: unknown): Settled => ({ k: 'threw', e }));
   const settled = await Promise.race([handlerRun, grace]);
   d.shutdown?.signal.removeEventListener('abort', onShutdown);

@@ -10,12 +10,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
+import { PR4_DELIVERED_KINDS, UNIT_KINDS } from '../src/worker/protocol/unit-kinds.js';
 
 const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoDir = path.resolve(apiDir, '../..');
 const PROTOCOL_DIR = 'src/worker/protocol/';
 const CURRENT_PR = '3'; // PR 3 (G3): 13 tipos
+// PR 4 (H2, decisão "incremental"): o inventário do PR ≤ 3 mais a lista explícita dos tipos do PR 4 já entregues; cada
+// um deles precisa estar no inventário com PR 4. Ao fim do PR 4 (H6), os 20 tipos e CURRENT_PR = '4'.
+const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1'];
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
@@ -498,20 +501,28 @@ describe('S3 — literais de transação só no envoltório e no autoteste; SET 
   });
 });
 
-describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 3', () => {
+describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 3 mais os do PR 4 já entregues', () => {
+  const expected = () => [...inventoryKinds(arch, CURRENT_PR), ...PR4_DELIVERED_KINDS].sort();
   it('código real', () => {
     expect(inventoryKinds(arch, CURRENT_PR).sort()).toEqual(['claim', 'claim_release', 'heartbeat', 'heartbeat_initial', 'orphan_release', 'prestart_return_graceful',
       'probe', 'probe_cleanup', 'recovery', 'revoke_complete', 'revoke_fail', 'revoke_graceful', 'schedules_enqueue']);
-    expect([...UNIT_KINDS].sort()).toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+    // os entregues do PR 4 são exatamente os desta etapa, todos do inventário com PR 4 e nenhum com PR ≤ 3
+    expect([...PR4_DELIVERED_KINDS].sort()).toEqual(PR4_EXPECTED_DELIVERED.sort());
+    const pr4Only = inventoryKinds(arch, '4').filter((k) => !inventoryKinds(arch, CURRENT_PR).includes(k));
+    for (const k of PR4_DELIVERED_KINDS) expect(pr4Only, k).toContain(k);
+    expect([...UNIT_KINDS].sort()).toEqual(expected());
   });
-  it('negativos: o parser do inventário enxerga os tipos dos PRs seguintes', () => {
+  it('negativos: o parser do inventário enxerga os tipos dos PRs seguintes; tipo a mais, a menos ou não entregue reprova', () => {
     expect(inventoryKinds(arch, '2b')).toEqual(['probe']);
     expect(inventoryKinds(arch, '3')).toEqual(expect.arrayContaining(['orphan_release', 'schedules_enqueue', 'probe_cleanup']));
     expect(inventoryKinds(arch, '4')).toContain('ingest_blocked_audit');
+    expect(inventoryKinds(arch, '4')).toHaveLength(20);
     expect(inventoryKinds(arch, '2c')).not.toContain('orphan_release');
-    expect([...UNIT_KINDS].filter((k) => k !== 'orphan_release').sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
-    expect([...UNIT_KINDS, 'tx0'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
-    expect(['probe', 'claim'].sort()).not.toEqual(inventoryKinds(arch, CURRENT_PR).sort());
+    expect(inventoryKinds(arch, '3')).not.toContain('tx0');
+    expect([...UNIT_KINDS].filter((k) => k !== 'orphan_release').sort()).not.toEqual(expected());
+    expect([...UNIT_KINDS].filter((k) => k !== 'tx1').sort()).not.toEqual(expected());
+    expect([...UNIT_KINDS, 'tx2'].sort()).not.toEqual(expected());
+    expect(['probe', 'claim'].sort()).not.toEqual(expected());
   });
 });
 

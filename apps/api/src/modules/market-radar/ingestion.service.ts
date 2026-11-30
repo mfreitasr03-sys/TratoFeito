@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { one, query, withTransaction } from '../../db/pool.js';
 import type { Queryable } from '../../db/pool.js';
+import { FEED_WATERMARK_SQL, LOCK_SOURCE_SQL, RUNNING_RUN_SQL, isRegressive, tx1Body } from '../../worker/bodies/run-claim.js';
+import { releaseOrphanRunsForSource } from '../../worker/bodies/run-orphans.js';
+import { RunConflictError, SourceMissingError, type IngestClaimPort, type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result } from '../../shared/ingest-port.js';
 import { audit } from '../../shared/audit.js';
 import { conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
@@ -21,7 +24,6 @@ export interface SourceRow {
 export const isRunnable = (s: SourceRow) => s.enabled && s.terms_status === 'approved' && s.allowed_uses?.store === true;
 
 const MAX_PAGES = 2000;
-const STALE_RUN_MINUTES = 60;
 
 /* ------------------------- feeds de arquivo: serialização e vínculo upload → execução (S0.1) ------------------------- */
 
@@ -36,53 +38,66 @@ export class UploadNotClaimableError extends Error {
  * Serialização por fonte: upload e reivindicação de execução tomam ESTE mesmo bloqueio no início da transação.
  * `FOR NO KEY UPDATE` (e não `FOR UPDATE`) para não conflitar com o `FOR KEY SHARE` das chaves estrangeiras: gravar anúncios/execuções da
  * fonte não espera o upload. Ordem de bloqueio única: fonte → upload (nunca o inverso). Exige READ COMMITTED (padrão do PostgreSQL), em que
- * cada instrução após o bloqueio enxerga o que já foi confirmado.
+ * cada instrução após o bloqueio enxerga o que já foi confirmado. A instrução é a mesma do corpo da TX1 (`LOCK_SOURCE_SQL`).
  */
 export async function lockSource(db: Queryable, sourceId: string) {
-  const row = await one<{ id: string }>('SELECT id FROM market_sources WHERE id = $1 FOR NO KEY UPDATE', [sourceId], db);
+  const row = await one<{ id: string }>(LOCK_SOURCE_SQL, [sourceId], db);
   if (!row) throw notFound('Fonte não encontrada');
 }
 
-export const hasRunningRun = async (sourceId: string, db: Queryable) =>
-  Boolean(await one("SELECT 1 FROM market_ingestion_runs WHERE source_id = $1 AND status = 'running'", [sourceId], db));
+export const hasRunningRun = async (sourceId: string, db: Queryable) => Boolean(await one(RUNNING_RUN_SQL, [sourceId], db));
 
 /** Marca d'água de sucesso: maior referência declarada por execução INTEGRALMENTE bem-sucedida. Failed/partial/stale/running nunca contam. Texto AAAA-MM-DD. */
 export async function feedWatermark(sourceId: string, db: Queryable): Promise<string | null> {
-  const r = await one<{ w: string | null }>("SELECT max(source_as_of)::text AS w FROM market_ingestion_runs WHERE source_id = $1 AND status = 'succeeded'", [sourceId], db);
+  const r = await one<{ w: string | null }>(FEED_WATERMARK_SQL, [sourceId], db);
   return r?.w ?? null;
 }
 
-/** Regressivo = referência declarada MENOR que a marca d'água. Sem referência declarada ou sem marca: nunca regressivo. (AAAA-MM-DD compara como texto.) */
-export const isRegressive = (asOf: string | null, watermark: string | null) => asOf !== null && watermark !== null && asOf < watermark;
+export { isRegressive };
 
 export interface FeedClaim { run: { id: string; started_at: Date }; asOf: string | null; regressive: boolean; priorReference: string | null }
 
+/* --------------- TX0 e TX1 (S0.2 PR 4, H2; SYSTEM_ARCHITECTURE §1 e §3.1): caminhos J e D sobre os mesmos corpos --------------- */
+
 /**
- * Reivindica o upload e cria a execução NA MESMA transação, sob o bloqueio da fonte: não há janela entre verificar "sem execução ativa" e
- * inserir a nova execução `running`. O `as_of` vem EXCLUSIVAMENTE do registro do upload reivindicado. Upload que já não está `ready`
- * (substituído) → null, sem criar execução. Execução ativa → 409 (o índice parcial único continua como segunda defesa).
+ * G do caminho D (testes e scripts, sem worker): a graça da regra (a) da §8 aplicada às runs do caminho J vistas como dados. É o
+ * padrão do DEPLOYMENT (`JOB_RECOVERY_GRACE_SECONDS`); o teste do H2 confere a igualdade com o padrão do protocolo.
+ */
+export const DIRECT_PATH_ORPHAN_GRACE_SECONDS = 30;
+
+/** Erros dos corpos na forma HTTP de sempre (409/404), para que o caminho D e o J falhem como antes. */
+function asHttp(e: unknown): unknown {
+  if (e instanceof RunConflictError) return conflict(e.message);
+  if (e instanceof SourceMissingError) return notFound(e.message);
+  return e;
+}
+
+/**
+ * Caminho D (SA §1, D-4): sem `ctx`, só em testes e scripts. TX0 e TX1 pelo `withTransaction` de `db/pool.ts` (BEGIN simples, sem
+ * `SET LOCAL`), com os corpos compartilhados e o `PoolClient` como `TxHandle`; a run nasce com `job_id`/token nulos.
+ */
+const DIRECT_PATH: IngestClaimPort = Object.freeze({
+  tx0: async (sourceId: string): Promise<Tx0Outcome> =>
+    ({ kind: 'committed' as const, ...(await withTransaction((db) => releaseOrphanRunsForSource(db, sourceId, DIRECT_PATH_ORPHAN_GRACE_SECONDS))) }),
+  tx1: (req: Tx1Request): Promise<Tx1Result> =>
+    withTransaction((db) => tx1Body(db, { ...req, job: null, orphanGraceSeconds: DIRECT_PATH_ORPHAN_GRACE_SECONDS })),
+});
+
+async function claim(port: IngestClaimPort, req: Tx1Request): Promise<Tx1Result> {
+  try { return await port.tx1(req); } catch (e) { throw asHttp(e); }
+}
+
+/**
+ * Reivindica o upload e cria a execução NA MESMA transação (a TX1 do feed de arquivo), sob o bloqueio da fonte: não há janela entre
+ * verificar "sem execução ativa" e inserir a nova execução `running`. O `as_of` vem EXCLUSIVAMENTE do registro do upload reivindicado.
+ * Upload que já não está `ready` (substituído) → null, sem criar execução, com a limpeza da mesma transação confirmada. Execução
+ * ativa → 409 (o índice parcial único continua como segunda defesa). Caminho D.
  */
 export async function claimFeedRun(source: Pick<SourceRow, 'id'>, uploadId: string): Promise<FeedClaim | null> {
-  return withTransaction(async (db) => {
-    await lockSource(db, source.id);
-    // Execução órfã (worker que morreu) não trava a fonte para sempre: mesma regra de sempre.
-    await query(`UPDATE market_ingestion_runs SET status='failed', finished_at=now(), error_code='stale', error_message='coleta interrompida' WHERE source_id=$1 AND status='running' AND started_at < now() - ($2 || ' minutes')::interval`, [source.id, String(STALE_RUN_MINUTES)], db);
-    if (await hasRunningRun(source.id, db)) throw conflict('Já existe uma coleta em andamento para esta fonte.');
-    const up = await one<{ as_of: string | null }>("SELECT as_of::text AS as_of FROM market_feed_uploads WHERE id = $1 AND source_id = $2 AND status = 'ready' FOR UPDATE", [uploadId, source.id], db);
-    if (!up) return null;
-    const watermark = await feedWatermark(source.id, db);
-    const regressive = isRegressive(up.as_of, watermark);
-    const priorReference = up.as_of === null ? null : watermark;
-    let run: { id: string; started_at: Date };
-    try {
-      run = (await one<{ id: string; started_at: Date }>('INSERT INTO market_ingestion_runs (source_id, source_as_of, feed_upload_id) VALUES ($1, $2::date, $3) RETURNING id, started_at', [source.id, up.as_of, uploadId], db))!;
-    } catch (e) {
-      if ((e as any).code === '23505') throw conflict('Já existe uma coleta em andamento para esta fonte.');
-      throw e;
-    }
-    await query('UPDATE market_feed_uploads SET run_id = $2, regressive = $3, prior_reference = $4::date WHERE id = $1', [uploadId, run.id, regressive, priorReference], db);
-    return { run, asOf: up.as_of, regressive, priorReference };
-  });
+  const r = await claim(DIRECT_PATH, { sourceId: source.id, uploadId });
+  if (r.kind === 'upload_not_claimable') return null;
+  if (r.kind === 'already_confirmed') throw new Error('guarda F-03 no caminho D'); // impossível: a guarda é só do caminho J
+  return { run: r.run, asOf: r.asOf, regressive: r.regressive, priorReference: r.priorReference };
 }
 
 export async function loadAliases(): Promise<Aliases> {
@@ -179,6 +194,11 @@ async function processBatch(db: Queryable, source: SourceRow, runId: string, ite
 
 export interface RunResult { runId: string; status: 'succeeded' | 'partial' | 'failed'; complete: boolean; coverage?: SourceCoverage; counters: Counters; requeued?: boolean }
 
+/** Guarda F-03 (SA §5.4; D4-10): o job já tem run confirmada; nada foi coletado nem escrito. Não é falha de ingestão. */
+export interface AlreadyConfirmed { status: 'already_confirmed' }
+
+export interface RunOptions { maxPages?: number; actorId?: string; telemetry?: boolean; upload?: { id: string } }
+
 /**
  * Uma coleta completa de uma fonte. Garantias:
  *  - só roda com termos aprovados (isRunnable);
@@ -186,8 +206,21 @@ export interface RunResult { runId: string; status: 'succeeded' | 'partial' | 'f
  *  - anúncio só vira "não observado" depois de coletas COMPLETAS e bem-sucedidas sem vê-lo (nunca por falha, limite ou resposta vazia);
  *  - "não observado" ≠ vendido; remoção de anúncio nunca é tratada como venda;
  *  - fonte de AMOSTRA (`coverage: 'sample'`) nunca conta ausência: `complete` fica falso mesmo com a coleta concluída sem erro.
+ *
+ * Caminho D (SA §1): chamada direta sem `ctx`, só em testes e scripts. O worker usa `runSourceForJob` (caminho J).
  */
-export async function runSource(code: string, opts: { maxPages?: number; actorId?: string; telemetry?: boolean; upload?: { id: string } } = {}): Promise<RunResult> {
+export async function runSource(code: string, opts: RunOptions = {}): Promise<RunResult> {
+  const r = await runSourceWith(code, opts, DIRECT_PATH, null);
+  if (r.status === 'already_confirmed') throw new Error('guarda F-03 no caminho D'); // impossível: a guarda é só do caminho J
+  return r;
+}
+
+/** Caminho J (SA §1; PR 4, H2): TX0 e TX1 pelas unidades do protocolo, pelo porto do `ctx` (D4-8). */
+export function runSourceForJob(code: string, port: JobIngestPort, opts: RunOptions = {}): Promise<RunResult | AlreadyConfirmed> {
+  return runSourceWith(code, opts, port, port.jobId);
+}
+
+async function runSourceWith(code: string, opts: RunOptions, port: IngestClaimPort, jobId: string | null): Promise<RunResult | AlreadyConfirmed> {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const c: Counters = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 };
@@ -205,23 +238,25 @@ export async function runSource(code: string, opts: { maxPages?: number; actorId
   if (!adapter) throw new Error(`Nenhum adaptador registrado para a fonte "${code}".`);
   const coverage: SourceCoverage = adapter.coverage ?? 'full';
 
-  // Feed de arquivo (S0.1): a execução nasce JÁ vinculada ao upload reivindicado, na mesma transação e sob o bloqueio da fonte. O `as_of` vem
-  // só do registro desse upload (nunca de "o último pendente"). Demais fontes seguem o caminho de sempre.
+  // TX0 + TX1 (SA §3.1). Feed de arquivo (S0.1): só a TX1, com a limpeza da fonte DENTRO dela, e a execução nasce JÁ vinculada ao upload
+  // reivindicado; o `as_of` vem só do registro desse upload (nunca de "o último pendente"). Demais fontes: a TX0 (limpeza em transação
+  // própria, confirmada qualquer que seja a TX1) e a TX1 (lock da fonte, 409, fences do caminho J e guarda F-03).
   let run: { id: string; started_at: Date };
   let sourceAsOf: string | null = null;
   if (opts.upload) {
-    const claim = await claimFeedRun(source, opts.upload.id);
-    if (!claim) throw new UploadNotClaimableError(opts.upload.id);
-    run = claim.run; sourceAsOf = claim.asOf;
+    const r = await claim(port, { sourceId: source.id, uploadId: opts.upload.id });
+    if (r.kind === 'upload_not_claimable') throw new UploadNotClaimableError(opts.upload.id);
+    if (r.kind === 'already_confirmed') throw new Error('guarda F-03 em feed de arquivo'); // impossível: o corpo só a aplica sem upload
+    run = r.run; sourceAsOf = r.asOf;
   } else {
-    // Coleta que ficou "running" por um worker que morreu não pode travar a fonte para sempre.
-    await query(`UPDATE market_ingestion_runs SET status='failed', finished_at=now(), error_code='stale', error_message='coleta interrompida' WHERE source_id=$1 AND status='running' AND started_at < now() - ($2 || ' minutes')::interval`, [source.id, String(STALE_RUN_MINUTES)]);
-    try {
-      run = (await one<{ id: string; started_at: Date }>('INSERT INTO market_ingestion_runs (source_id) VALUES ($1) RETURNING id, started_at', [source.id]))!;
-    } catch (e) {
-      if ((e as any).code === '23505') throw conflict('Já existe uma coleta em andamento para esta fonte.');
-      throw e;
+    await port.tx0(source.id);
+    const r = await claim(port, { sourceId: source.id, uploadId: null });
+    if (r.kind === 'already_confirmed') {
+      logger.info({ event: 'market.ingest_already_confirmed', source: code, jobId }, 'coleta já confirmada por este job: nada a coletar (guarda F-03)');
+      return { status: 'already_confirmed' };
     }
+    if (r.kind === 'upload_not_claimable') throw new Error('upload na TX1 sem upload'); // impossível: o corpo só o devolve com upload
+    run = r.run;
   }
 
   // Telemetria (S0): observação pura. Desligável por `telemetry: false` (usado para provar equivalência); nunca altera a coleta.

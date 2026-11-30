@@ -1,8 +1,8 @@
 import { query } from '../../db/pool.js';
 import { registerHandler, registerSchedule } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
-import { isRunnable, runSource, type SourceRow } from './ingestion.service.js';
-import { ingestPartnerFeed } from './partner-feed.service.js';
+import { isRunnable, runSourceForJob, type SourceRow } from './ingestion.service.js';
+import { ingestPartnerFeedForJob } from './partner-feed.service.js';
 import { evaluateAllRules } from './alerts.service.js';
 import { snapshotAggregates } from './snapshot.js';
 import { getAdapterFor, isFileFeed } from './sources/registry.js';
@@ -10,11 +10,13 @@ import { TermsNotApprovedError } from './sources/types.js';
 import { captureFreshnessSnapshots } from './telemetry.service.js';
 
 export function registerMarketHandlers() {
-  registerHandler('market.ingest', async (payload: { source: string }) => {
+  // Caminho J (SA §1; PR 4, H2): TX0 e TX1 pelas unidades do protocolo, pelo porto do `ctx` (D4-8); o caminho D nunca é usado aqui.
+  registerHandler('market.ingest', async (payload: { source: string }, ctx) => {
+    if (!ctx?.ingest) throw new Error('market.ingest exige o contexto do job (caminho J)');
     try {
       const src = await query<{ code: string; kind: string }>('SELECT code, kind FROM market_sources WHERE code = $1', [payload.source]);
       // Parceiros de arquivo só coletam quando há arquivo novo; as demais fontes seguem o agendamento.
-      if (src[0] && isFileFeed(src[0])) await ingestPartnerFeed(payload.source); else await runSource(payload.source);
+      if (src[0] && isFileFeed(src[0])) await ingestPartnerFeedForJob(payload.source, ctx.ingest); else await runSourceForJob(payload.source, ctx.ingest);
     }
     // Fonte desabilitada/sem termos aprovados não é erro a repetir: a trava funcionou. Fica registrada em audit_events.
     catch (e) { if (e instanceof TermsNotApprovedError) { logger.warn({ source: payload.source }, e.message); return; } throw e; }

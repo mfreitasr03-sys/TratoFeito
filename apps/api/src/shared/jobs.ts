@@ -1,5 +1,6 @@
 import { one, query, pool } from '../db/pool.js';
 import type { Queryable } from '../db/pool.js';
+import type { JobIngestPort } from './ingest-port.js';
 
 /**
  * Fila de jobs: enfileiramento, registro de handlers e agendas. A posse dos jobs (claim com token e lease, heartbeat,
@@ -8,8 +9,11 @@ import type { Queryable } from '../db/pool.js';
  * `UPDATE … WHERE id` sem CAS e recuperação por `locked_at` + 15 min), foi retirada no PR 2c-2.
  *
  * `ctx.signal` é abortado quando o worker perde a posse do job; até o PR 4 nenhum handler o verifica (SA §9, janela).
+ * `ctx.ingest` (PR 4, H2; D4-8) é o porto das unidades de dados do caminho J, implementado pelo runtime do protocolo:
+ * o `market.ingest` o usa, e nenhum handler importa o protocolo.
  */
-export type JobHandler = (payload: any, ctx: { jobId: string; attempt: number; signal: AbortSignal }) => Promise<void>;
+export interface JobContext { jobId: string; attempt: number; signal: AbortSignal; ingest: JobIngestPort }
+export type JobHandler = (payload: any, ctx: JobContext) => Promise<void>;
 
 const handlers = new Map<string, JobHandler>();
 export const registerHandler = (type: string, h: JobHandler) => { handlers.set(type, h); };
