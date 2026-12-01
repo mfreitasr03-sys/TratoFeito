@@ -25,9 +25,9 @@ describe('S0.2 PR 2b — parâmetros derivados', () => {
 describe('S0.2 PR 2c-1 — lista fechada de unitKind', () => {
   // PR 3 (G3, D3-7): os três tipos da manutenção entram; o tipo "de PR seguinte" passa a ser um do PR 4
   // PR 4 (H2, incremental): tx0 e tx1 entram; o tipo "de etapa seguinte" passa a ser tx2
-  it('probe (2b), os nove tipos do 2c, os três do PR 3 e os do PR 4 já entregues (H2: tx0, tx1); tipo de etapa seguinte recusado', () => {
+  it('probe (2b), os nove tipos do 2c, os três do PR 3 e os do PR 4 já entregues (H2: tx0, tx1; H3: tx3); tipo de etapa seguinte recusado', () => {
     expect([...UNIT_KINDS]).toEqual(['probe', 'claim', 'claim_release', 'prestart_return_graceful', 'heartbeat_initial', 'heartbeat',
-      'revoke_complete', 'revoke_fail', 'revoke_graceful', 'recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1']);
+      'revoke_complete', 'revoke_fail', 'revoke_graceful', 'recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1', 'tx3']);
     expect(isUnitKind('probe')).toBe(true);
     expect(isUnitKind('claim')).toBe(true);
     expect(isUnitKind('orphan_release')).toBe(true); // PR 3

@@ -64,6 +64,8 @@ export interface CycleDeps extends UnitDeps {
    * devolvido sem executar pela liberação graceful de uma execução; a revogação final tem uma execução.
    */
   readonly stopping?: () => boolean;
+  /** Aleatório da pausa entre execuções da TX3 (D4-7, provisória; injetado nos testes). Padrão: `Math.random`. */
+  readonly tx3Random?: () => number;
   /** Pedido de encerramento (PR 3, G4): `signal` abortado no SIGTERM; `graceMs` = SG em ms. */
   readonly shutdown?: ShutdownRequest;
 }
@@ -80,8 +82,10 @@ export type CycleResult =
   | { readonly kind: 'failed'; readonly error: string; readonly revoke: RevokeResult }
   /** Encerramento com o handler interrompido (lançou depois do pedido, não retornou em SG, ou nem começou). */
   | { readonly kind: 'released'; readonly reason: 'aborted' | 'grace_expired' | 'not_started'; readonly revoke: RevokeResult }
-  /** Posse perdida durante o handler: nenhuma escrita final. */
-  | { readonly kind: 'lost' };
+  /** Posse perdida durante o handler (batimento ou TX3): nenhuma escrita final. */
+  | { readonly kind: 'lost' }
+  /** TX3 com resultado desconhecido e releitura impossível (SA §5.4, regra C): nenhuma escrita final; o lease vence. */
+  | { readonly kind: 'indeterminate' };
 
 export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Promise<CycleResult> {
   const target: BeatTarget = { jobId: job.id, token: job.lease_token };
@@ -127,6 +131,8 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   const ac = new AbortController();
   let lost = false;
   const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
+  // porto do caminho J desta posse: unidades de dados, estado da TX3 e unidade em voo (D4-8; D-H3-4)
+  const ingest = createIngestPort(d, target, { signal: ac.signal, random: d.tx3Random });
   type Settled = { readonly k: 'returned' } | { readonly k: 'threw'; readonly e: unknown } | { readonly k: 'grace_expired' };
   let shutdownDuring = false;
   let graceTimer: ReturnType<CycleDeps['clock']['timers']['setTimer']> | undefined;
@@ -143,17 +149,33 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     if (!handler) throw new Error(`sem handler para o job "${job.type}"`);
     const payload: unknown = JSON.parse(job.payload_text);
     d.events('job.started', 'info', ev);
-    await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal, ingest: createIngestPort(d, target) }));
+    await runInProtocolContext({ kind: 'handler_outside' }, () => handler(payload, { jobId: job.id, attempt: job.attempts, signal: ac.signal, ingest: ingest.port }));
   })().then((): Settled => ({ k: 'returned' }), (e: unknown): Settled => ({ k: 'threw', e }));
   const settled = await Promise.race([handlerRun, grace]);
   d.shutdown?.signal.removeEventListener('abort', onShutdown);
   if (graceTimer !== undefined) d.clock.timers.clearTimer(graceTimer);
 
+  // D-H3-4: porto fechado (nenhuma unidade nova) e unidade em voo aguardada antes da decisão final. Com SG vencido, a
+  // espera usa a parcela que seria da TX-F; o limite total continua o timer T (SA §9), que encerra sem novas escritas.
+  ingest.close();
+  await ingest.settled();
   // 5./6. driver parado e batimento em voo aguardado antes de qualquer escrita final
   if ((await session.stop()).lost) lost = true;
-  if (lost) {
-    d.events('job.lease_lost', 'warn', ev);
+  const tx3 = ingest.tx3State();
+  if (lost || tx3 === 'lost') {
+    d.events('job.lease_lost', 'warn', { ...ev, ...(tx3 === 'lost' ? { tx3 } : {}) });
     return { kind: 'lost' };
+  }
+  // regra C (SA §5.4): resultado desconhecido da TX3 sem releitura possível → nenhuma escrita (nem conclusão, nem liberação)
+  if (tx3 === 'indeterminate') {
+    d.events('job.tx3_indeterminate', 'error', ev);
+    return { kind: 'indeterminate' };
+  }
+  const budget = d.stopping?.() ? { executions: 1 } : {}; // no encerramento, uma execução (SA §9, passo 7)
+  // regra A (SA §5.4): TX3 confirmada → conclusão, mesmo com SIGTERM, exceção depois dela ou SG vencido; nunca liberação
+  if (tx3 === 'confirmed') {
+    if (settled.k !== 'returned' || shutdownDuring) d.events('job.tx3_confirmed_completion', 'warn', { ...ev, settled: settled.k, shutdown: shutdownDuring });
+    return { kind: 'completed', revoke: await runRevoke(d, 'complete', target, budget) };
   }
   // 7. regra de encerramento: handler retornou → conclusão; interrompido no encerramento → liberação com attempts − 1
   if (shutdownDuring && settled.k !== 'returned') {
@@ -161,7 +183,6 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
     d.events('job.shutdown_released', 'warn', { ...ev, reason });
     return { kind: 'released', reason, revoke: await runRevoke(d, 'graceful', target, { executions: 1 }) };
   }
-  const budget = d.stopping?.() ? { executions: 1 } : {}; // no encerramento, uma execução (SA §9, passo 7)
   if (settled.k === 'returned') return { kind: 'completed', revoke: await runRevoke(d, 'complete', target, budget) };
   const failure = (settled as { e: unknown }).e;
   const error = failure instanceof Error ? failure.message : String(failure);

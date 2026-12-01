@@ -18,7 +18,7 @@ const PROTOCOL_DIR = 'src/worker/protocol/';
 const CURRENT_PR = '3'; // PR 3 (G3): 13 tipos
 // PR 4 (H2, decisão "incremental"): o inventário do PR ≤ 3 mais a lista explícita dos tipos do PR 4 já entregues; cada
 // um deles precisa estar no inventário com PR 4. Ao fim do PR 4 (H6), os 20 tipos e CURRENT_PR = '4'.
-const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1'];
+const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1', 'tx3']; // H2: tx0, tx1; H3: tx3
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo

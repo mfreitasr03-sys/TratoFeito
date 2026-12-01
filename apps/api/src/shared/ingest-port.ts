@@ -51,13 +51,63 @@ export type Tx1Result =
   | { readonly kind: 'already_confirmed' }
   | { readonly kind: 'upload_not_claimable' };
 
+/** Contadores da run gravados pela TX3 (os mesmos de sempre). */
+export interface RunCounters {
+  readonly seen: number;
+  readonly created: number;
+  readonly updated: number;
+  readonly priceChanges: number;
+  readonly rejected: number;
+}
+
+/**
+ * Pedido da TX3 (SA §3.3 e §3.5): só desfechos de **negócio** (sucesso, `page_limit`, `rate_limited`, `all_rejected`,
+ * `empty_response`). Exceção, abort, `shutdown` e `lease_lost` nunca usam a TX3.
+ */
+export interface Tx3Request {
+  readonly runId: string;
+  readonly status: 'succeeded' | 'partial' | 'failed';
+  readonly complete: boolean;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly counters: RunCounters;
+  /** Feed de arquivo: `ingested` = sucesso (`ingested` + `ingested_at`); senão `failed` com a mensagem da run. */
+  readonly upload: { readonly id: string; readonly ingested: boolean } | null;
+  /** Coleta completa: ausências (`missed_runs`/disponibilidade) com o SQL de sempre. */
+  readonly absences: { readonly sourceId: string; readonly startedAt: Date; readonly threshold: number } | null;
+  /** `rate_limited`: job de retry, enfileirado só se o CAS da run afetar 1 linha (mesmo SQL e deduplicação do `enqueue()`). */
+  readonly retry: { readonly type: string; readonly payload: unknown; readonly runAt: Date; readonly dedupKey: string } | null;
+}
+
+/** TX3 confirmada: pelo `COMMIT` confirmado ou pelo caso (i) da releitura (SA §3.3). */
+export interface Tx3Result {
+  readonly kind: 'confirmed';
+  readonly via: 'committed' | 'reread';
+}
+
 /** Unidades da coleta oferecidas ao handler. No caminho J, implementado pelo runtime (`units/ingest.ts`). */
 export interface IngestClaimPort {
   /** TX0 (só fontes não arquivo). Nunca lança: o desfecho não confirmado é devolvido e a coleta segue. */
   tx0(sourceId: string): Promise<Tx0Outcome>;
   /** TX1. Exceções (409, posse perdida, `55P03`, `57014`, resultado desconhecido) chegam como erro, depois do ROLLBACK. */
   tx1(req: Tx1Request): Promise<Tx1Result>;
+  /**
+   * TX3. Retorno = confirmada. No caminho J, qualquer outro desfecho chega como `Tx3NotConfirmedError` (não confirmada,
+   * posse perdida ou indeterminada); no caminho D, o erro original, depois do ROLLBACK.
+   */
+  tx3(req: Tx3Request): Promise<Tx3Result>;
 }
+
+/**
+ * Estado da TX3 guardado pelo porto do caminho J (decisão D-H3-4): é ele, e não o sinal nem o modo como o handler
+ * terminou, que decide a escrita final do job (regras A, B e C da SA §5.4).
+ * - `none`: a TX3 não foi tentada;
+ * - `confirmed`: `COMMIT` confirmado ou releitura (i);
+ * - `not_confirmed`: resultado conhecido sem confirmação (erro do corpo, `57014`, orçamento esgotado, pausa interrompida);
+ * - `lost`: releitura (iii) ou fence do job com 0 linhas (posse perdida);
+ * - `indeterminate`: resultado desconhecido com releitura impossível (nada mais é escrito).
+ */
+export type Tx3State = 'none' | 'confirmed' | 'not_confirmed' | 'lost' | 'indeterminate';
 
 /** Porto do caminho J: o mesmo contrato, ligado à posse de um job (o token fica dentro do porto). */
 export interface JobIngestPort extends IngestClaimPort {
@@ -80,6 +130,29 @@ export class SourceMissingError extends Error {
 /** Fence do caminho J na TX1: o job já não tem aquele token com `status='running'`, ou o lease venceu (§3.1). */
 export class LeaseLostError extends Error {
   constructor(readonly fence: 'token' | 'deadline') { super(`posse do job perdida (fence ${fence})`); this.name = 'LeaseLostError'; }
+}
+
+/** A TX3 não confirmou no caminho J (estado do porto ≠ `confirmed`). */
+export class Tx3NotConfirmedError extends Error {
+  constructor(readonly state: Exclude<Tx3State, 'none' | 'confirmed'>, readonly detail?: string) {
+    super(`TX3 não confirmada (${state}${detail ? `: ${detail}` : ''})`);
+    this.name = 'Tx3NotConfirmedError';
+  }
+}
+
+/** O porto foi fechado pelo ciclo (decisão final do job em curso) ou a TX3 já confirmou: nenhuma unidade nova. */
+export class IngestPortClosedError extends Error {
+  constructor(readonly reason: 'closed' | 'tx3_confirmed') { super(`porto de ingestão fechado (${reason})`); this.name = 'IngestPortClosedError'; }
+}
+
+/** O fence da run na TX3 (instrução (1)) devolveu 0 linhas: no caminho J leva à releitura; no D, é erro. */
+export class RunFenceMissError extends Error {
+  constructor() { super('fence da run na TX3 com 0 linhas'); this.name = 'RunFenceMissError'; }
+}
+
+/** CAS do upload ou da run na TX3 sem exatamente 1 linha: ROLLBACK de tudo. */
+export class Tx3CasError extends Error {
+  constructor(readonly target: 'upload' | 'run', readonly rows: number) { super(`CAS da TX3 em ${target} com ${rows} linhas`); this.name = 'Tx3CasError'; }
 }
 
 /** A unidade não confirmou por um desfecho do envoltório sem erro do corpo (resultado desconhecido, aquisição, abertura). */

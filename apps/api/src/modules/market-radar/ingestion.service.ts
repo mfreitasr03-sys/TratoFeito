@@ -3,10 +3,10 @@ import { one, query, withTransaction } from '../../db/pool.js';
 import type { Queryable } from '../../db/pool.js';
 import { FEED_WATERMARK_SQL, LOCK_SOURCE_SQL, RUNNING_RUN_SQL, isRegressive, tx1Body } from '../../worker/bodies/run-claim.js';
 import { releaseOrphanRunsForSource } from '../../worker/bodies/run-orphans.js';
-import { RunConflictError, SourceMissingError, type IngestClaimPort, type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result } from '../../shared/ingest-port.js';
+import { tx3Body } from '../../worker/bodies/run-finalize.js';
+import { RunConflictError, SourceMissingError, type IngestClaimPort, type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx3Request, type Tx3Result } from '../../shared/ingest-port.js';
 import { audit } from '../../shared/audit.js';
 import { conflict, notFound } from '../../shared/errors.js';
-import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { normalizeCandidate, type Aliases, type NormalizedListing } from './normalize.js';
 import { getAdapterFor, isFileFeed } from './sources/registry.js';
@@ -81,6 +81,11 @@ const DIRECT_PATH: IngestClaimPort = Object.freeze({
     ({ kind: 'committed' as const, ...(await withTransaction((db) => releaseOrphanRunsForSource(db, sourceId, DIRECT_PATH_ORPHAN_GRACE_SECONDS))) }),
   tx1: (req: Tx1Request): Promise<Tx1Result> =>
     withTransaction((db) => tx1Body(db, { ...req, job: null, orphanGraceSeconds: DIRECT_PATH_ORPHAN_GRACE_SECONDS })),
+  // TX3 do caminho D: uma execução, sem releitura (a releitura NV9 é do protocolo); erro = ROLLBACK de tudo e o erro original
+  tx3: async (req: Tx3Request): Promise<Tx3Result> => {
+    await withTransaction((db) => tx3Body(db, { ...req, job: null }));
+    return { kind: 'confirmed', via: 'committed' };
+  },
 });
 
 async function claim(port: IngestClaimPort, req: Tx1Request): Promise<Tx1Result> {
@@ -270,6 +275,12 @@ async function runSourceWith(code: string, opts: RunOptions, port: IngestClaimPo
     catch (e) { logger.warn({ runId: run.id, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha inesperada (a coleta não foi afetada)'); }
   };
 
+  // TX3 (SA §3.3): todo desfecho de negócio termina aqui; exceção, abort e `shutdown` nunca (TX-F, H5). TX3 não confirmada
+  // lança sem o `fail()` genérico: a run fica `running` (liberada depois pela regra (a) da §8), o upload `ready` e as linhas
+  // brutas preservadas, como na TX-F que desiste sem escrever.
+  const finalize = (o: Pick<Tx3Request, 'status' | 'complete' | 'errorCode' | 'errorMessage' | 'absences' | 'retry'>) =>
+    port.tx3({ runId: run.id, counters: { ...c }, upload: opts.upload ? { id: opts.upload.id, ingested: o.status === 'succeeded' } : null, ...o });
+
   const aliases = await loadAliases();
   const maxPages = opts.maxPages ?? MAX_PAGES;
   let cursor: string | null = null; let pages = 0; let exhausted = false; let pagesDone = 0;
@@ -289,9 +300,9 @@ async function runSourceWith(code: string, opts: RunOptions, port: IngestClaimPo
     }
   } catch (e) {
     if (e instanceof RateLimitedError) {
-      await query(`UPDATE market_ingestion_runs SET status='partial', complete=false, finished_at=now(), error_code='rate_limited', error_message=$2, seen_count=$3, created_count=$4, updated_count=$5, price_changes=$6, rejected_count=$7 WHERE id=$1`,
-        [run.id, e.message.slice(0, 500), c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
-      await enqueue('market.ingest', { source: code }, { runAt: new Date(Date.now() + e.retryAfterSeconds * 1000), dedupKey: `market.ingest:${code}:retry` });
+      // TX3 (SA §3.5): run `partial`/`rate_limited`, upload `failed`, linhas apagadas e o retry só com o CAS da run
+      await finalize({ status: 'partial', complete: false, errorCode: 'rate_limited', errorMessage: e.message, absences: null,
+        retry: { type: 'market.ingest', payload: { source: code }, runAt: new Date(Date.now() + e.retryAfterSeconds * 1000), dedupKey: `market.ingest:${code}:retry` } });
       await record('stopped_early', false);
       return { runId: run.id, status: 'partial', complete: false, counters: c, requeued: true };
     }
@@ -302,31 +313,22 @@ async function runSourceWith(code: string, opts: RunOptions, port: IngestClaimPo
 
   // Proteções contra "remoção em massa" por falha silenciosa da fonte.
   const observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n;
-  if (exhausted && c.seen > 0 && c.rejected === c.seen) { await fail(run.id, 'all_rejected', 'todos os itens foram rejeitados (formato mudou?)'); await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
-  if (exhausted && c.seen === 0 && observedBefore > 0) { await fail(run.id, 'empty_response', 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção'); await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c }; }
+  if (exhausted && c.seen > 0 && c.rejected === c.seen) {
+    await finalize({ status: 'failed', complete: false, errorCode: 'all_rejected', errorMessage: 'todos os itens foram rejeitados (formato mudou?)', absences: null, retry: null });
+    await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
+  }
+  if (exhausted && c.seen === 0 && observedBefore > 0) {
+    await finalize({ status: 'failed', complete: false, errorCode: 'empty_response', errorMessage: 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção', absences: null, retry: null });
+    await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
+  }
 
   // Só uma fonte de cobertura COMPLETA, percorrida até o fim sem falha, é um retrato completo. Amostra nunca é.
   const complete = exhausted && coverage === 'full';
-  if (complete) {
-    // Coleta completa: quem não foi visto acumula uma ausência; só vira "não observado" ao atingir o limite configurado.
-    await withTransaction(async (db) => {
-      const missed = await query<{ id: string; missed_runs: number }>(
-        `UPDATE market_listings SET missed_runs = missed_runs + 1, updated_at = now()
-          WHERE source_id = $1 AND observed_status = 'observed' AND last_seen_at < $2 RETURNING id, missed_runs`, [source.id, run.started_at], db);
-      const gone = missed.filter((m) => m.missed_runs >= source.missed_runs_threshold).map((m) => m.id);
-      if (gone.length) {
-        await query(`UPDATE market_listings SET observed_status = 'not_seen', updated_at = now() WHERE id = ANY($1::uuid[])`, [gone], db);
-        await query(
-          `INSERT INTO market_listing_changes (listing_id, run_id, type, old_value, new_value)
-           SELECT x, $2, 'availability', '{"observedStatus":"observed"}'::jsonb, $3::jsonb FROM unnest($1::uuid[]) AS x`,
-          [gone, run.id, JSON.stringify({ observedStatus: 'not_seen', reason: 'not_seen_in_complete_runs', threshold: source.missed_runs_threshold })], db);
-      }
-    });
-  }
-
   const status = exhausted ? 'succeeded' : 'partial';
-  await query(`UPDATE market_ingestion_runs SET status=$2, complete=$3, finished_at=now(), error_code=$4, seen_count=$5, created_count=$6, updated_count=$7, price_changes=$8, rejected_count=$9 WHERE id=$1`,
-    [run.id, status, complete, exhausted ? null : 'page_limit', c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
+  // TX3: ausências (só coleta completa: quem não foi visto acumula uma ausência e só vira "não observado" ao atingir o limite),
+  // upload e linhas brutas do feed de arquivo e o status final da run, na mesma transação
+  await finalize({ status, complete, errorCode: exhausted ? null : 'page_limit', errorMessage: null,
+    absences: complete ? { sourceId: source.id, startedAt: run.started_at, threshold: source.missed_runs_threshold } : null, retry: null });
   logger.info({ source: code, runId: run.id, status, coverage, complete, ...c }, 'coleta de mercado concluída');
   // exhausted → percorreu a fonte inteira (full/sample); senão parou no limite de páginas (incomplete). Nunca "completa" se parou antes.
   await record(exhausted ? 'exhausted' : 'stopped_early', exhausted);

@@ -263,7 +263,7 @@ describe('TX0 — corpo da §8 restrito à fonte, transação própria, uma exec
     const s = await collectingSource();
     const legacy = await runRow(s.id, { ageMin: 61 });
     const t = await ownedJob();
-    const port = createIngestPort(h.deps, { jobId: t.jobId, token: '00000000-0000-0000-0000-000000000003' }); // token que não é o do job
+    const port = createIngestPort(h.deps, { jobId: t.jobId, token: '00000000-0000-0000-0000-000000000003' }).port; // token que não é o do job
     await expect(runSourceForJob(s.code, port)).rejects.toBeInstanceOf(LeaseLostError);
     expect(await run(legacy)).toMatchObject({ status: 'failed', error_code: 'stale' });
     expect((await runsOf(s.id)).length).toBe(1); // nenhuma run criada

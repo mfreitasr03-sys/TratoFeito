@@ -191,12 +191,7 @@ async function ingestPartnerFeedWith(code: string, run: (code: string, opts: Run
     if (e instanceof UploadNotClaimableError) { logger.info({ source: code, uploadId: up.id }, 'upload substituído antes da reivindicação: nada a coletar'); return null; }
     throw e;
   }
-  if (res.status === 'succeeded') {
-    await query("UPDATE market_feed_uploads SET status='ingested', ingested_at=now(), run_id=$2 WHERE id=$1", [up.id, res.runId]);
-  } else {
-    const run = await one<{ error_message: string | null }>('SELECT error_message FROM market_ingestion_runs WHERE id = $1', [res.runId]);
-    await query("UPDATE market_feed_uploads SET status='failed', run_id=$2, error_message=$3 WHERE id=$1", [up.id, res.runId, run?.error_message ?? 'coleta não concluída']);
-  }
-  await query('DELETE FROM market_feed_rows WHERE upload_id = $1', [up.id]); // minimização: a linha bruta não é mantida depois de processada
+  // Upload (`ingested` ou `failed`) e linhas brutas fecham na TX3, junto com a run (SA §3.3 e §3.5; PR 4, H3): não existe
+  // mais run `succeeded` com upload `ready`. Exceção antes ou na TX3: upload `ready` e linhas preservadas (nova tentativa).
   return res;
 }
