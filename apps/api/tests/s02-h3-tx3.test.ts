@@ -299,7 +299,9 @@ describe('TX3 no módulo (caminho D, mesmo corpo): CAS do upload e TX3 não conf
     expect(await feedRows(fr.up)).toBeGreaterThan(0);
   });
 
-  it('runSource (D): TX3 que falha no sucesso e no rate_limited → lança; run continua running (sem fail()), nenhum retry enfileirado', async () => {
+  // H5 (D-H5-4/D-H5-5; SA §3.4, tabela: TX3 não confirmada → TX-F com `error`): a run é fechada pela TX-F D (antes: ficava `running`);
+  // nunca com um código da TX3, sem retry enfileirado (o enqueue é só da TX3 confirmada)
+  it('runSource (D): TX3 que falha no sucesso e no rate_limited → lança; run fechada pela TX-F (error), nenhum retry enfileirado', async () => {
     const s = await sourceRow(true);
     const a = new Fake(s.code);
     registerAdapter(s.code, () => a); adapters.push(s.code);
@@ -312,13 +314,14 @@ describe('TX3 no módulo (caminho D, mesmo corpo): CAS do upload e TX3 não conf
     await failNext();
     try {
       await expect(runSource(s.code)).rejects.toThrow(/falha injetada na TX3/);
-      const runs1 = (await admin.query('SELECT status, error_code FROM market_ingestion_runs WHERE source_id = $1', [s.id])).rows;
-      expect(runs1).toEqual([{ status: 'running', error_code: null }]);
-      await admin.query('DELETE FROM public.tf_test_h3_ctl'); // a run anterior sai da fonte sem passar pela falha injetada
-      await admin.query("UPDATE market_ingestion_runs SET status = 'failed', error_code = 'error', finished_at = clock_timestamp() WHERE source_id = $1", [s.id]);
+      const runs1 = (await admin.query('SELECT status, error_code, error_message FROM market_ingestion_runs WHERE source_id = $1', [s.id])).rows;
+      expect(runs1).toEqual([{ status: 'failed', error_code: 'error', error_message: expect.stringMatching(/^tx3: falha injetada na TX3/) }]);
+      await admin.query('DELETE FROM public.tf_test_h3_ctl');
       a.fetchPage = async () => { throw new RateLimitedError(60, 'limite da fonte'); };
       await expect(runSource(s.code)).rejects.toThrow(/falha injetada na TX3/);
-      expect((await admin.query("SELECT count(*)::int AS n FROM market_ingestion_runs WHERE source_id = $1 AND status = 'running'", [s.id])).rows[0].n).toBe(1);
+      expect((await admin.query("SELECT count(*)::int AS n FROM market_ingestion_runs WHERE source_id = $1 AND status = 'running'", [s.id])).rows[0].n).toBe(0);
+      expect((await admin.query("SELECT status, error_code FROM market_ingestion_runs WHERE source_id = $1 ORDER BY started_at", [s.id])).rows)
+        .toEqual([{ status: 'failed', error_code: 'error' }, { status: 'failed', error_code: 'error' }]);
       expect(await retryJobs(s.code)).toEqual([]);
     } finally {
       await admin.query('DROP TRIGGER IF EXISTS tf_test_h3_arm ON public.market_ingestion_runs');

@@ -2,8 +2,8 @@ import { one, query } from '../../db/pool.js';
 import type { Queryable } from '../../db/pool.js';
 import { FEED_WATERMARK_SQL, LOCK_SOURCE_SQL, RUNNING_RUN_SQL, isRegressive } from '../../worker/bodies/run-claim.js';
 import {
-  IngestAbortedError, IngestPortClosedError, LeaseLostError, RunConflictError, SourceMissingError,
-  type IngestClaimPort, type JobIngestPort, type Tx1Request, type Tx1Result, type Tx2Result, type Tx3Request,
+  IngestAbortedError, IngestPortClosedError, LeaseLostError, RunConflictError, SourceMissingError, Tx3NotConfirmedError, TxDeadlineExceededError, abortCode,
+  type IngestClaimPort, type JobIngestPort, type Tx1Request, type Tx1Result, type Tx2Result, type Tx3Request, type TxfCode, type TxfResult,
 } from '../../shared/ingest-port.js';
 import { audit } from '../../shared/audit.js';
 import { conflict, notFound } from '../../shared/errors.js';
@@ -91,7 +91,7 @@ export interface AlreadyConfirmed { status: 'already_confirmed' }
 
 export interface RunOptions {
   maxPages?: number; actorId?: string; telemetry?: boolean; upload?: { id: string };
-  /** `ctx.signal` do job (caminho J; PR 4, H4): verificado antes de cada página; abortado → `IngestAbortedError`, sem `fail()`. */
+  /** `ctx.signal` do job (caminho J; PR 4, H4): verificado antes de cada página; abortado → `IngestAbortedError` e TX-F com o motivo tipado (H5). */
   signal?: AbortSignal;
 }
 
@@ -111,16 +111,33 @@ export function runSourceForJob(code: string, port: JobIngestPort, opts: RunOpti
   return runSourceWith(code, opts, port, port.jobId);
 }
 
+/**
+ * Código da TX-F para uma exceção depois da TX1 (SA §3.4 e §3.5; decisões D-H5-3, D-H5-4 e D-H5-8). `null` = nenhuma TX-F:
+ * - TX3 `lost` (§3.3, (iii): fim) ou `indeterminate` (regra C da §5.4: nada mais é escrito);
+ * - porto fechado pelo ciclo: a decisão final é do ciclo (D-H5-1).
+ * Demais: `timeout` para `57014` e `TxDeadlineExceeded` (TX2/TX3); `lease_lost` para fence com 0 linhas; abort pelo motivo tipado
+ * do sinal (`shutdown` ou `lease_lost`); `unavailable` só para `SourceUnavailableError`; o resto, `error` (inclusive orçamento
+ * esgotado e resultado desconhecido da TX2). O código nunca decide a posse: quem decide é o fence da TX-F.
+ */
+export function txfCodeFor(e: unknown, signal?: AbortSignal): TxfCode | null {
+  if (e instanceof IngestPortClosedError) return null;
+  if (e instanceof Tx3NotConfirmedError) {
+    if (e.state !== 'not_confirmed') return null;
+    if (e.detail === '57014' || e.detail === 'deadline') return 'timeout';
+    return e.detail === 'signal' ? abortCode(signal) : 'error';
+  }
+  if (e instanceof IngestAbortedError) return abortCode(signal);
+  if (e instanceof LeaseLostError) return 'lease_lost';
+  if (e instanceof TxDeadlineExceededError || (e as { code?: unknown } | null)?.code === '57014') return 'timeout';
+  if ((e as Error | null)?.name === 'SourceUnavailableError') return 'unavailable';
+  return 'error';
+}
+
 /** Núcleo compartilhado da coleta: tudo pelo porto recebido (obrigatório). `jobId` só para os logs (nulo no caminho D). */
 export async function runSourceWith(code: string, opts: RunOptions, port: IngestClaimPort, jobId: string | null): Promise<RunResult | AlreadyConfirmed> {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const c: Counters = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 };
-
-  const fail = async (runId: string | null, errorCode: string, message: string) => {
-    if (runId) await query(`UPDATE market_ingestion_runs SET status='failed', finished_at=now(), error_code=$2, error_message=$3, seen_count=$4, created_count=$5, updated_count=$6, price_changes=$7, rejected_count=$8 WHERE id=$1`,
-      [runId, errorCode, message.slice(0, 500), c.seen, c.created, c.updated, c.priceChanges, c.rejected]);
-  };
 
   if (!isRunnable(source)) {
     await audit({ actorId: opts.actorId, action: 'market.ingest_blocked', entityType: 'market_source', entityId: source.id, data: { code, terms: source.terms_status, enabled: source.enabled } });
@@ -153,84 +170,107 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
 
   // Telemetria (S0): observação pura. Desligável por `telemetry: false` (usado para provar equivalência); nunca altera a coleta.
   const probe = opts.telemetry === false ? undefined : new RunProbe(run.started_at);
-  // Base ANTES da coleta (o `observedBefore` mais abaixo é calculado depois do laço e serve só à proteção de resposta vazia).
-  if (probe) { try { probe.observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n; } catch { /* fica nulo: desconhecido, não inventado */ } }
-  // Grava as métricas ao final de qualquer desfecho; nunca lança (saveRunMetrics trata o próprio erro).
+  let pagesDone = 0;
+  // Grava as métricas ao final de qualquer desfecho confirmado; nunca lança (saveRunMetrics trata o próprio erro).
   const record = async (outcome: RunOutcome, succeeded: boolean) => {
     if (!probe) return;
     try { await saveRunMetrics({ runId: run.id, coverage: coverageOf(outcome, coverage), probe, pages: pagesDone, intervalSeconds: isFileFeed(source) ? null : source.ingest_interval_seconds, succeeded }); }
     catch (e) { logger.warn({ runId: run.id, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha inesperada (a coleta não foi afetada)'); }
   };
+  // Etapa corrente: entra na mensagem da TX-F como sinal auxiliar de diagnóstico (TO10; texto livre, F-02 pendente)
+  let stage = 'setup';
 
-  // TX3 (SA §3.3): todo desfecho de negócio termina aqui; exceção, abort e `shutdown` nunca (TX-F, H5). TX3 não confirmada
-  // lança sem o `fail()` genérico: a run fica `running` (liberada depois pela regra (a) da §8), o upload `ready` e as linhas
-  // brutas preservadas, como na TX-F que desiste sem escrever.
-  const finalize = (o: Pick<Tx3Request, 'status' | 'complete' | 'errorCode' | 'errorMessage' | 'absences' | 'retry'>) =>
-    port.tx3({ runId: run.id, counters: { ...c }, upload: opts.upload ? { id: opts.upload.id, ingested: o.status === 'succeeded' } : null, ...o });
-
-  const aliases = await loadAliases();
-  const maxPages = opts.maxPages ?? MAX_PAGES;
-  let cursor: string | null = null; let pages = 0; let exhausted = false; let pagesDone = 0;
-  // TX2 confirmada: só então os contadores e a telemetria do lote são aplicados (D-H4-2; uma execução desfeita ou refeita não conta)
-  const apply = (r: Tx2Result) => {
-    c.created += r.created; c.updated += r.updated; c.priceChanges += r.priceChanges;
-    if (probe) for (const o of r.observations) { if (o.kind === 'new') probe.newListing(); else probe.existing(o.prior, o.available, o.at); }
+  /**
+   * TX-F (SA §3.5; PR 4, H5): o único fechamento da run por exceção, abort, `shutdown` ou `lease_lost`, depois da TX1 e em
+   * qualquer ponto (inclusive fora do laço de páginas, AF16). Pelo porto: CAS da run deste dono e fence do job; nunca toca o
+   * upload nem as linhas brutas. Métricas só com a run fechada por esta TX-F (1 linha; D-H5-6). A exceção original segue.
+   */
+  const close = async (e: unknown) => {
+    const txf = txfCodeFor(e, opts.signal);
+    const ev = { source: code, runId: run.id, jobId, stage, err: (e as Error)?.name };
+    if (txf === null) { logger.warn({ event: 'market.ingest_not_closed', ...ev }, 'run não fechada pela TX-F (TX3 sem posse ou indeterminada, ou porto fechado)'); return; }
+    let r: TxfResult;
+    try { r = await port.txf({ runId: run.id, code: txf, message: `${stage}: ${(e as Error)?.message ?? String(e)}`, counters: { ...c } }); }
+    catch (x) { logger.warn({ event: 'market.ingest_not_closed', ...ev, cause: (x as Error)?.name }, 'TX-F não executada'); return; }
+    logger.warn({ event: 'market.ingest_closed', ...ev, code: txf, result: r }, 'run fechada pela TX-F');
+    if (r.kind === 'closed' && r.rows === 1) await record('stopped_early', false);
   };
+
   try {
-    while (pages < maxPages) {
-      // `ctx.signal` antes de cada página (PR 4, H4): abort → nenhuma instrução nova (o lote em curso já foi desfeito pela TX2)
-      if (opts.signal?.aborted) throw new IngestAbortedError('page');
-      const page = await adapter.fetchPage(cursor);
-      pages++; pagesDone = pages;
-      const valid = new Map<string, NormalizedListing>();
-      for (const raw of page.items) {
-        c.seen++;
-        try { const n = normalizeCandidate(adapter.normalize(raw), aliases); if (valid.has(n.externalId)) probe?.duplicateInPage(); valid.set(n.externalId, n); }
-        catch (e) { c.rejected++; logger.warn({ source: code, err: (e as Error).message.slice(0, 200) }, 'item rejeitado na normalização'); }
+    // Base ANTES da coleta (o `observedBefore` mais abaixo é calculado depois do laço e serve só à proteção de resposta vazia).
+    stage = 'observed_before';
+    if (probe) { try { probe.observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n; } catch { /* fica nulo: desconhecido, não inventado */ } }
+
+    // TX3 (SA §3.3): todo desfecho de negócio termina aqui. TX3 não confirmada lança e chega à TX-F (D-H5-4).
+    const finalize = (o: Pick<Tx3Request, 'status' | 'complete' | 'errorCode' | 'errorMessage' | 'absences' | 'retry'>) => {
+      stage = 'tx3';
+      return port.tx3({ runId: run.id, counters: { ...c }, upload: opts.upload ? { id: opts.upload.id, ingested: o.status === 'succeeded' } : null, ...o });
+    };
+
+    stage = 'aliases';
+    const aliases = await loadAliases();
+    const maxPages = opts.maxPages ?? MAX_PAGES;
+    let cursor: string | null = null; let pages = 0; let exhausted = false;
+    // TX2 confirmada: só então os contadores e a telemetria do lote são aplicados (D-H4-2) e publicados no porto (D-H5-2)
+    const apply = (r: Tx2Result) => {
+      c.created += r.created; c.updated += r.updated; c.priceChanges += r.priceChanges;
+      if (probe) for (const o of r.observations) { if (o.kind === 'new') probe.newListing(); else probe.existing(o.prior, o.available, o.at); }
+      port.report({ ...c });
+    };
+    try {
+      while (pages < maxPages) {
+        // `ctx.signal` antes de cada página (PR 4, H4): abort → nenhuma instrução nova (o lote em curso já foi desfeito pela TX2)
+        stage = 'page';
+        if (opts.signal?.aborted) throw new IngestAbortedError('page');
+        stage = 'fetch';
+        const page = await adapter.fetchPage(cursor);
+        pages++; pagesDone = pages;
+        stage = 'normalize';
+        const valid = new Map<string, NormalizedListing>();
+        for (const raw of page.items) {
+          c.seen++;
+          try { const n = normalizeCandidate(adapter.normalize(raw), aliases); if (valid.has(n.externalId)) probe?.duplicateInPage(); valid.set(n.externalId, n); }
+          catch (e) { c.rejected++; logger.warn({ source: code, err: (e as Error).message.slice(0, 200) }, 'item rejeitado na normalização'); }
+        }
+        stage = 'tx2';
+        apply(await port.tx2({ runId: run.id, sourceId: source.id, items: [...valid.values()], sourceAsOf }));
+        cursor = page.nextCursor;
+        if (cursor === null) { exhausted = true; break; }
       }
-      apply(await port.tx2({ runId: run.id, sourceId: source.id, items: [...valid.values()], sourceAsOf }));
-      cursor = page.nextCursor;
-      if (cursor === null) { exhausted = true; break; }
-    }
-  } catch (e) {
-    // D-H4-3: posse perdida, abort e porto fechado não usam o `fail()` genérico (sem fence): nenhuma escrita na run, que fica
-    // `running` para a regra (a) da §8; nem métricas (sem posse, nada é gravado). A TX-F é do H5.
-    if (e instanceof LeaseLostError || e instanceof IngestAbortedError || e instanceof IngestPortClosedError) {
-      logger.warn({ event: 'market.ingest_interrupted', source: code, runId: run.id, jobId, reason: e.name, detail: e.message }, 'coleta interrompida sem escrita na run');
-      throw e;
-    }
-    if (e instanceof RateLimitedError) {
+    } catch (e) {
+      if (!(e instanceof RateLimitedError)) throw e;
       // TX3 (SA §3.5): run `partial`/`rate_limited`, upload `failed`, linhas apagadas e o retry só com o CAS da run
       await finalize({ status: 'partial', complete: false, errorCode: 'rate_limited', errorMessage: e.message, absences: null,
         retry: { type: 'market.ingest', payload: { source: code }, runAt: new Date(Date.now() + e.retryAfterSeconds * 1000), dedupKey: `market.ingest:${code}:retry` } });
       await record('stopped_early', false);
       return { runId: run.id, status: 'partial', complete: false, counters: c, requeued: true };
     }
-    await fail(run.id, (e as Error).name === 'SourceUnavailableError' ? 'unavailable' : 'error', (e as Error).message);
-    await record('stopped_early', false);
+
+    // Proteções contra "remoção em massa" por falha silenciosa da fonte.
+    stage = 'observed_after';
+    const observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n;
+    if (exhausted && c.seen > 0 && c.rejected === c.seen) {
+      await finalize({ status: 'failed', complete: false, errorCode: 'all_rejected', errorMessage: 'todos os itens foram rejeitados (formato mudou?)', absences: null, retry: null });
+      await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
+    }
+    if (exhausted && c.seen === 0 && observedBefore > 0) {
+      await finalize({ status: 'failed', complete: false, errorCode: 'empty_response', errorMessage: 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção', absences: null, retry: null });
+      await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
+    }
+
+    // Só uma fonte de cobertura COMPLETA, percorrida até o fim sem falha, é um retrato completo. Amostra nunca é.
+    const complete = exhausted && coverage === 'full';
+    const status = exhausted ? 'succeeded' : 'partial';
+    // TX3: ausências (só coleta completa: quem não foi visto acumula uma ausência e só vira "não observado" ao atingir o limite),
+    // upload e linhas brutas do feed de arquivo e o status final da run, na mesma transação
+    await finalize({ status, complete, errorCode: exhausted ? null : 'page_limit', errorMessage: null,
+      absences: complete ? { sourceId: source.id, startedAt: run.started_at, threshold: source.missed_runs_threshold } : null, retry: null });
+    logger.info({ source: code, runId: run.id, status, coverage, complete, ...c }, 'coleta de mercado concluída');
+    // exhausted → percorreu a fonte inteira (full/sample); senão parou no limite de páginas (incomplete). Nunca "completa" se parou antes.
+    await record(exhausted ? 'exhausted' : 'stopped_early', exhausted);
+    return { runId: run.id, status, complete, coverage, counters: c };
+  } catch (e) {
+    await close(e);
     throw e;
   }
-
-  // Proteções contra "remoção em massa" por falha silenciosa da fonte.
-  const observedBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM market_listings WHERE source_id = $1 AND observed_status = 'observed'", [source.id]))!.n;
-  if (exhausted && c.seen > 0 && c.rejected === c.seen) {
-    await finalize({ status: 'failed', complete: false, errorCode: 'all_rejected', errorMessage: 'todos os itens foram rejeitados (formato mudou?)', absences: null, retry: null });
-    await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
-  }
-  if (exhausted && c.seen === 0 && observedBefore > 0) {
-    await finalize({ status: 'failed', complete: false, errorCode: 'empty_response', errorMessage: 'a fonte devolveu zero itens, mas há anúncios observados: resposta vazia não é tratada como remoção', absences: null, retry: null });
-    await record('untrusted', false); return { runId: run.id, status: 'failed', complete: false, counters: c };
-  }
-
-  // Só uma fonte de cobertura COMPLETA, percorrida até o fim sem falha, é um retrato completo. Amostra nunca é.
-  const complete = exhausted && coverage === 'full';
-  const status = exhausted ? 'succeeded' : 'partial';
-  // TX3: ausências (só coleta completa: quem não foi visto acumula uma ausência e só vira "não observado" ao atingir o limite),
-  // upload e linhas brutas do feed de arquivo e o status final da run, na mesma transação
-  await finalize({ status, complete, errorCode: exhausted ? null : 'page_limit', errorMessage: null,
-    absences: complete ? { sourceId: source.id, startedAt: run.started_at, threshold: source.missed_runs_threshold } : null, retry: null });
-  logger.info({ source: code, runId: run.id, status, coverage, complete, ...c }, 'coleta de mercado concluída');
-  // exhausted → percorreu a fonte inteira (full/sample); senão parou no limite de páginas (incomplete). Nunca "completa" se parou antes.
-  await record(exhausted ? 'exhausted' : 'stopped_early', exhausted);
-  return { runId: run.id, status, complete, coverage, counters: c };
 }

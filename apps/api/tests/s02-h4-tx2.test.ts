@@ -20,7 +20,7 @@ import { registerMarketHandlers } from '../src/modules/market-radar/jobs.js';
 import { normalizeCandidate } from '../src/modules/market-radar/normalize.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules/market-radar/sources/types.js';
-import { IngestAbortedError, IngestUnitError, LeaseLostError, TxDeadlineExceededError, type JobIngestPort, type Tx2Item, type Tx3Request } from '../src/shared/ingest-port.js';
+import { IngestAbortedError, IngestUnitError, JobAbortReason, LeaseLostError, TxDeadlineExceededError, type JobIngestPort, type Tx2Item, type Tx3Request } from '../src/shared/ingest-port.js';
 import { clearHandlers, handlerFor } from '../src/shared/jobs.js';
 import { DEFAULT_WORKER_PROCESS_PARAMS } from '../src/worker/params-env.js';
 import { TX2_JOB_FENCE_SQL, TX2_LEASE_DEADLINE_SQL, TX2_RUN_FENCE_J_SQL } from '../src/worker/bodies/run-batch.js';
@@ -581,7 +581,8 @@ describe('Orçamento da TX2 (D-H4-2): 1 + 3 com a pausa da D4-7; resultado desco
     }
   });
 
-  it('TQ3: 57014 (statement_timeout no lote) não conta: uma execução, erro original; no módulo, o fail() legado (error) até o H5', async () => {
+  // H5 (D-H5-5; SA §3.4 "Erros que não contam", TO10): no módulo, o 57014 da TX2 fecha a run pela TX-F com `timeout` (antes: fail() com `error`)
+  it('TQ3: 57014 (statement_timeout no lote) não conta: uma execução, erro original; no módulo, TX-F com timeout (TO10)', async () => {
     const h = units(P({ statementTimeoutMs: 600, lockTimeoutMs: 300, idleInTxTimeoutMs: 5000 }));
     const s = await sourceRow();
     const { job, run } = await jRun(h, s.id);
@@ -589,14 +590,14 @@ describe('Orçamento da TX2 (D-H4-2): 1 + 3 com a pausa da D4-7; resultado desco
     await expect(runTx2(h.deps, job, req2(run.id, s.id, ['Q1']))).rejects.toMatchObject({ code: '57014' });
     expect(h.cap.named('job.tx2_not_confirmed').map((e) => e.fields)).toEqual([expect.objectContaining({ executions: 1, cause: 'error', detail: '57014' })]);
     expect(await listingIds(s.id)).toEqual([]);
-    // módulo: exceção comum continua no fail() genérico (H5 troca pela TX-F com 'timeout')
+    // módulo: TX-F com `timeout` e a transação na mensagem (sinal auxiliar, TO10)
     const a = new Pages(s.code, [['Q2']]);
     registerAdapter(s.code, () => a); adapters.push(s.code);
     await admin.query("UPDATE market_ingestion_runs SET status = 'failed', error_code = 'error', finished_at = clock_timestamp() WHERE id = $1", [run.id]);
     const job2 = await ownedJob();
     await expect(runSourceForJob(s.code, createIngestPort(h.deps, job2).port)).rejects.toMatchObject({ code: '57014' });
-    const runs = (await admin.query('SELECT status, error_code FROM market_ingestion_runs WHERE job_id = $1', [job2.jobId])).rows;
-    expect(runs).toEqual([{ status: 'failed', error_code: 'error' }]);
+    const runs = (await admin.query('SELECT status, error_code, error_message FROM market_ingestion_runs WHERE job_id = $1', [job2.jobId])).rows;
+    expect(runs).toEqual([{ status: 'failed', error_code: 'timeout', error_message: expect.stringMatching(/^tx2: canceling statement due to statement timeout/) }]);
   });
 
   it('resultado desconhecido (conexão derrubada no COMMIT) → IngestUnitError(unknown), sem releitura e sem nova execução', async () => {
@@ -710,11 +711,13 @@ class Pages implements MarketSourceAdapter {
 }
 
 /* ------------------------------------------------------------------------------------------------ módulo */
-describe('Módulo (caminho J): sinal por página, posse perdida e abort sem fail() (D-H4-3), métricas não gravadas', () => {
+describe('Módulo (caminho J): sinal por página, posse perdida e abort pela TX-F (H5; antes, D-H4-3), métricas só com a run fechada', () => {
   const metricsOf = async (runId: string) => (await admin.query('SELECT count(*)::int AS n FROM market_run_metrics WHERE run_id = $1', [runId])).rows[0].n;
   const jobRuns = async (jobId: string) => (await admin.query('SELECT id, status, error_code, error_message FROM market_ingestion_runs WHERE job_id = $1', [jobId])).rows;
 
-  it('abort entre páginas: a página seguinte não é buscada nem gravada; IngestAbortedError(page); run running, sem fail() e sem métricas', async () => {
+  // H5 (D-H5-5; SA §3.5 "abort por ctx.signal (auto-fence)" → TX-F `lease_lost`; com o motivo tipado de SIGTERM, `shutdown`): a run
+  // é fechada pela TX-F (antes: ficava `running`), com métricas porque a TX-F fechou 1 linha (D-H5-6)
+  it('abort entre páginas: a página seguinte não é buscada nem gravada; IngestAbortedError(page); run fechada pela TX-F pelo motivo do abort', async () => {
     const h = units();
     const s = await sourceRow();
     const a = new Pages(s.code, [['G1'], ['G2']]);
@@ -727,8 +730,19 @@ describe('Módulo (caminho J): sinal por página, posse perdida e abort sem fail
     expect(a.calls).toBe(1);
     expect(await listingIds(s.id)).toEqual(['G1']);
     const [run] = await jobRuns(job.jobId);
-    expect(run).toMatchObject({ status: 'running', error_code: null });
-    expect(await metricsOf(run.id)).toBe(0);
+    expect(run).toMatchObject({ status: 'failed', error_code: 'lease_lost', error_message: expect.stringMatching(/^page: coleta interrompida pelo sinal do job \(page\)/) });
+    expect(await metricsOf(run.id)).toBe(1);
+    expect((await admin.query('SELECT coverage, created FROM market_run_metrics WHERE run_id = $1', [run.id])).rows).toEqual([{ coverage: 'incomplete', created: 1 }]);
+    // motivo tipado de SIGTERM → shutdown
+    const s2 = await sourceRow();
+    const a2 = new Pages(s2.code, [['G3'], ['G4']]);
+    registerAdapter(s2.code, () => a2); adapters.push(s2.code);
+    const job2 = await ownedJob();
+    const ac2 = new AbortController();
+    const base2 = createIngestPort(h.deps, job2, { signal: ac2.signal }).port;
+    const port2: JobIngestPort = { ...base2, tx2: async (r) => { const x = await base2.tx2(r); ac2.abort(new JobAbortReason('shutdown')); return x; } };
+    await expect(runSourceForJob(s2.code, port2, { signal: ac2.signal })).rejects.toMatchObject({ name: 'IngestAbortedError', where: 'page' });
+    expect((await jobRuns(job2.jobId))[0]).toMatchObject({ status: 'failed', error_code: 'shutdown' });
   });
 
   it('posse perdida no meio da coleta: run liberada pela regra (a) não é sobrescrita (LeaseLostError, sem fail()); com o token trocado e a run ainda running, ela fica running', async () => {
@@ -786,7 +800,9 @@ describe('SIGTERM com o lote real em curso (SA §9): sinal → lote desfeito, ha
     await drained;
     expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 0, lease_token: null, last_error: 'liberado no encerramento' });
     expect(await listingIds(s.id)).toEqual([]);
-    expect((await admin.query('SELECT status, error_code FROM market_ingestion_runs WHERE job_id = $1', [id])).rows).toEqual([{ status: 'running', error_code: null }]);
+    // H5 (D-H5-5; SA §9 passo 5, TG4-L): a run é fechada pela TX-F `shutdown` (uma execução) antes da liberação (antes: `running`)
+    expect((await admin.query('SELECT status, error_code FROM market_ingestion_runs WHERE job_id = $1', [id])).rows).toEqual([{ status: 'failed', error_code: 'shutdown' }]);
     expect(c.cap.named('job.tx2_not_confirmed').map((e) => e.fields.cause)).toEqual(['aborted']);
+    expect(c.cap.named('job.txf_closed').map((e) => [e.fields.rows, e.fields.single, e.fields.executions])).toEqual([[1, true, 1]]);
   }, 60_000);
 });

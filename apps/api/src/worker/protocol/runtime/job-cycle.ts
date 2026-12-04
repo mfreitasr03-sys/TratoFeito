@@ -1,4 +1,4 @@
-import type { JobIngestPort } from '../../../shared/ingest-port.js';
+import { JobAbortReason, type JobIngestPort } from '../../../shared/ingest-port.js';
 import { runInProtocolContext } from '../context.js';
 import type { HeartbeatConnection } from '../dedicated-client.js';
 import type { ClaimedJob } from '../units/claim.js';
@@ -132,9 +132,10 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   // 2.–3. payload só agora; handler fora do protocolo
   const ac = new AbortController();
   let lost = false;
-  const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
+  // D-H5-3: motivo tipado do abort; o primeiro vale (um abort posterior não troca a causa terminal)
+  const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(new JobAbortReason('lease_lost')); });
   // porto do caminho J desta posse: unidades de dados, estado da TX3 e unidade em voo (D4-8; D-H3-4)
-  const ingest = createIngestPort(d, target, { signal: ac.signal, random: d.tx3Random, batchTxMaxMs: d.batchTxMaxMs });
+  const ingest = createIngestPort(d, target, { signal: ac.signal, random: d.tx3Random, batchTxMaxMs: d.batchTxMaxMs, stopping: d.stopping });
   type Settled = { readonly k: 'returned' } | { readonly k: 'threw'; readonly e: unknown } | { readonly k: 'grace_expired' };
   let shutdownDuring = false;
   let graceTimer: ReturnType<CycleDeps['clock']['timers']['setTimer']> | undefined;
@@ -142,7 +143,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   const grace = new Promise<Settled>((r) => { graceResolve = r; });
   const onShutdown = () => {
     shutdownDuring = true;
-    ac.abort(new Error('shutdown')); // passo 2
+    ac.abort(new JobAbortReason('shutdown')); // passo 2
     graceTimer = d.clock.timers.setTimer(d.shutdown!.graceMs, () => graceResolve!({ k: 'grace_expired' })); // passo 4
   };
   d.shutdown?.signal.addEventListener('abort', onShutdown, { once: true });

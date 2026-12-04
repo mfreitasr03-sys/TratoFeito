@@ -28,6 +28,7 @@ import { INSERT_RUN_SQL, JOB_FENCE_TOKEN_SQL, JOB_FENCE_DEADLINE_SQL, LOCK_SOURC
 import { TX2_JOB_FENCE_SQL, TX2_LEASE_DEADLINE_SQL, TX2_RUN_FENCE_D_SQL, TX2_RUN_FENCE_J_SQL } from '../src/worker/bodies/run-batch.js';
 import { TX3_JOB_FENCE_SQL, TX3_RUN_CAS_D_SQL, TX3_RUN_CAS_J_SQL, TX3_RUN_FENCE_D_SQL, TX3_RUN_FENCE_J_SQL } from '../src/worker/bodies/run-finalize.js';
 import { ORPHAN_RUNS_SELECT_SOURCE_SQL } from '../src/worker/bodies/run-orphans.js';
+import { TXF_RUN_CAS_D_SQL, TXF_RUN_CAS_J_SQL } from '../src/worker/bodies/run-close.js';
 import { HEARTBEAT_INITIAL_SQL, HEARTBEAT_REGULAR_SQL } from '../src/worker/protocol/units/sql.js';
 import { adminClient } from './support/s02-db.js';
 import { apiDir, createWorkerDb, dbUrl, spawnWorker, withDb, type WorkerChild } from './support/worker-process.js';
@@ -58,9 +59,10 @@ const readLog = (f: string): Rec[] => (fs.existsSync(f) ? fs.readFileSync(f, 'ut
 const isProto = (r: Rec) => typeof r.app === 'string' && r.app.startsWith('tfp1:');
 const q = (log: Rec[], text: string) => log.filter((r) => r.kind === 'query' && r.text === text);
 /** SQL exclusivo do caminho D (fences e CAS com `job_id IS NULL`). */
-const D_ONLY = [TX2_RUN_FENCE_D_SQL, TX3_RUN_FENCE_D_SQL, TX3_RUN_CAS_D_SQL];
+const D_ONLY = [TX2_RUN_FENCE_D_SQL, TX3_RUN_FENCE_D_SQL, TX3_RUN_CAS_D_SQL, TXF_RUN_CAS_D_SQL]; // H5: TX-F D
 /** Corpos das unidades de dados (TX0–TX3): no worker, só podem executar em conexões do protocolo. */
-const BODY_SQL = [LOCK_SOURCE_SQL, ORPHAN_RUNS_SELECT_SOURCE_SQL, INSERT_RUN_SQL, TX2_RUN_FENCE_J_SQL, TX2_RUN_FENCE_D_SQL, TX3_RUN_FENCE_J_SQL, TX3_RUN_FENCE_D_SQL, TX3_RUN_CAS_J_SQL, TX3_RUN_CAS_D_SQL];
+const BODY_SQL = [LOCK_SOURCE_SQL, ORPHAN_RUNS_SELECT_SOURCE_SQL, INSERT_RUN_SQL, TX2_RUN_FENCE_J_SQL, TX2_RUN_FENCE_D_SQL, TX3_RUN_FENCE_J_SQL, TX3_RUN_FENCE_D_SQL, TX3_RUN_CAS_J_SQL, TX3_RUN_CAS_D_SQL,
+  TXF_RUN_CAS_J_SQL, TXF_RUN_CAS_D_SQL];
 /** Violações do caminho D num registro: módulo D carregado, SQL exclusivo do D, corpo fora do protocolo, run sem job. */
 function dViolations(log: Rec[]): string[] {
   const v: string[] = [];
