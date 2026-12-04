@@ -162,6 +162,13 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   // espera usa a parcela que seria da TX-F; o limite total continua o timer T (SA §9), que encerra sem novas escritas.
   ingest.close();
   await ingest.settled();
+  // §9 passo 5 pelo ciclo (D-H5-1): SG vencido com o handler preso fora de uma unidade. Só depois do porto fechado e da unidade
+  // em voo aguardada; o porto confere a TX3 (só `none`/`not_confirmed`), a run desta posse e a TX-F única (a do módulo, se houve,
+  // vale). Nunca com a posse perdida. Uma execução; contadores da última publicação do módulo (D-H5-2). Antes de parar o batimento.
+  if (shutdownDuring && settled.k === 'grace_expired' && !lost) {
+    const r = await ingest.closeRun('shutdown', 'ciclo: SG vencido com o handler em curso');
+    d.events('job.txf_by_cycle', r.kind === 'closed' ? 'warn' : 'info', { ...ev, result: r.kind, ...('rows' in r ? { rows: r.rows } : {}), ...('reason' in r ? { reason: r.reason } : {}) });
+  }
   // 5./6. driver parado e batimento em voo aguardado antes de qualquer escrita final
   if ((await session.stop()).lost) lost = true;
   const tx3 = ingest.tx3State();

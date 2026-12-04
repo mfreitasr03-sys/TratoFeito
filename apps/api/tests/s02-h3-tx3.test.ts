@@ -69,8 +69,11 @@ beforeAll(async () => {
       SELECT * INTO c FROM public.tf_test_h3_ctl WHERE run_id = OLD.id;
       IF FOUND THEN
         IF c.sleep_s > 0 THEN PERFORM pg_sleep(c.sleep_s); END IF;
-        -- só a escrita da TX3 falha (códigos da TX3); o fechamento genérico (error) passaria, para que a TX3 sem fail() seja observável
-        IF c.fail AND NEW.error_code IS DISTINCT FROM 'error' THEN RAISE EXCEPTION 'falha injetada na TX3 (teste)'; END IF;
+        -- só a escrita da TX3 falha (estados da TX3); o fechamento pela TX-F (H5: códigos error, unavailable, timeout, lease_lost,
+        -- shutdown; antes, o fail() com error) passa, para que o fechamento depois da TX3 desfeita seja observável
+        IF c.fail AND NEW.error_code IS DISTINCT FROM 'error' AND (NEW.error_code IS NULL OR NEW.error_code NOT IN ('unavailable','timeout','lease_lost','shutdown')) THEN
+          RAISE EXCEPTION 'falha injetada na TX3 (teste)';
+        END IF;
       END IF;
       RETURN NEW;
     END $$`);
@@ -571,7 +574,10 @@ describe('SIGTERM e a TX3 (regras A, B e C da §5.4; SA §9): o ciclo decide pel
           expect(log.since(t0).filter((q) => q === REVOKE_GRACEFUL_SQL)).toEqual([]);
           expect(c.cap.named('job.tx3_confirmed_completion').map((e) => e.fields.settled)).toEqual(['grace_expired']);
         } else {
-          expect(runs.map((r) => r.status)).toEqual(['running']); // sem TX-F até o H5: a regra (a) libera depois
+          // H5 (D-H5-1/D-H5-5; SA §9 passo 5): TX3 desfeita no fim de SG → TX-F `shutdown` pelo ciclo, depois da unidade em voo e
+          // antes da liberação (antes do H5: `running`, liberada depois pela regra (a))
+          expect((await admin.query('SELECT status, error_code FROM market_ingestion_runs WHERE job_id = $1', [id])).rows).toEqual([{ status: 'failed', error_code: 'shutdown' }]);
+          expect(c.cap.named('job.txf_by_cycle').map((e) => [e.fields.result, e.fields.rows])).toEqual([['closed', 1]]);
           expect(await jobRow(admin, id)).toMatchObject({ status: 'queued', attempts: 0, last_error: 'liberado no encerramento' });
           expect(log.since(t0).filter((q) => q === REVOKE_GRACEFUL_SQL)).toHaveLength(1);
           expect(log.since(t0).filter((q) => q === REVOKE_COMPLETE_SQL)).toEqual([]);
