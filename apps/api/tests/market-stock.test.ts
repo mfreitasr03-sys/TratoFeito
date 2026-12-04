@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { api, auth, makeMarketSource, makeStore, publishVehicle, register, seedMarketListings, uniq, type Session } from './helpers.js';
 
 // Radar do estoque. Anúncios de mercado SINTÉTICOS (só nos testes); veículos criados pela API real de estoque.

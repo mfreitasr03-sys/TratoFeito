@@ -54,9 +54,10 @@ export function events(w: WorkerChild, name: string): LogLine[] { return w.lines
  * `tests/support/worker-child-entry.ts` (mesmo `startWorkerProcess`, com o predicado `PgSleep` na varredura e eventos
  * em JSON na saída padrão; exige `NODE_ENV=test`).
  */
-export function spawnWorker(env: Record<string, string | undefined>, script = 'src/worker.ts'): WorkerChild {
+export function spawnWorker(env: Record<string, string | undefined>, script = 'src/worker.ts', nodeArgs: readonly string[] = []): WorkerChild {
   const nodeEnv = script === 'src/worker.ts' ? 'development' : 'test';
-  const child = spawn(process.execPath, ['--import', 'tsx', script], {
+  // `nodeArgs` (PR 4, H4, TJD1): opções do Node depois do tsx (por exemplo, um `--import` de instrumentação de teste)
+  const child = spawn(process.execPath, ['--import', 'tsx', ...nodeArgs, script], {
     cwd: apiDir,
     env: { ...process.env, NODE_ENV: nodeEnv, LOG_LEVEL: 'info', ...CHILD_PARAMS, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],

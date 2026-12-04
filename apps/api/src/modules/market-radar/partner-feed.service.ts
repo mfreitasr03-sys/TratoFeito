@@ -6,7 +6,7 @@ import { badRequest, conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { CsvError, decodeBytes, detectDelimiter, parseCsv, type Delimiter } from './csv.js';
-import { UPLOAD_BLOCKED_MESSAGE, UploadNotClaimableError, feedWatermark, hasRunningRun, isRegressive, isRunnable, lockSource, runSource, runSourceForJob, type RunOptions, type RunResult, type SourceRow } from './ingestion.service.js';
+import { UPLOAD_BLOCKED_MESSAGE, UploadNotClaimableError, feedWatermark, hasRunningRun, isRegressive, isRunnable, lockSource, runSourceForJob, type RunOptions, type RunResult, type SourceRow } from './ingestion.service.js';
 import type { JobIngestPort } from '../../shared/ingest-port.js';
 import { configSchema, FIELD_HELP, toCandidate, type Field, type FeedConfig, type StagedRow } from './feed-values.js';
 import { normalizeCandidate, normalizeKey } from './normalize.js';
@@ -161,24 +161,24 @@ export async function uploadFeed(actorId: string, id: string, f: { bytes: Buffer
 export const hasPendingUpload = async (sourceId: string) => Boolean(await one("SELECT 1 FROM market_feed_uploads WHERE source_id = $1 AND status = 'ready'", [sourceId]));
 
 /**
- * Processa o arquivo pendente de um parceiro pelo pipeline comum (runSource). Cada arquivo é processado UMA vez: reprocessar o mesmo
- * arquivo renovaria a data de "visto em" de anúncios que o parceiro talvez já tenha retirado. Sem arquivo novo, não há coleta.
- * Caminho D (SA §1): chamada direta sem `ctx`, só em testes e scripts; o worker usa `ingestPartnerFeedForJob`.
+ * Caminho J (PR 4, H2–H4): o arquivo pendente pelo pipeline comum, com as unidades do protocolo pelo porto do `ctx` (D4-8) e o
+ * `ctx.signal` verificado antes de cada página. A guarda F-03 não se aplica. O caminho D (testes e scripts) fica em
+ * `ingestion.direct.ts` (S5): este módulo não o importa nem o expõe.
  */
-export function ingestPartnerFeed(code: string) {
-  return ingestPartnerFeedWith(code, (c, o) => runSource(c, o));
-}
-
-/** Caminho J (PR 4, H2): a TX1 do feed de arquivo pela unidade do protocolo, pelo porto do `ctx` (D4-8). A guarda F-03 não se aplica. */
-export function ingestPartnerFeedForJob(code: string, port: JobIngestPort) {
+export function ingestPartnerFeedForJob(code: string, port: JobIngestPort, signal?: AbortSignal) {
   return ingestPartnerFeedWith(code, async (c, o) => {
-    const r = await runSourceForJob(c, port, o);
+    const r = await runSourceForJob(c, port, { ...o, signal });
     if (r.status === 'already_confirmed') throw new Error('guarda F-03 em feed de arquivo'); // impossível: o corpo só a aplica sem upload
     return r;
   });
 }
 
-async function ingestPartnerFeedWith(code: string, run: (code: string, opts: RunOptions) => Promise<RunResult>) {
+/**
+ * Núcleo do feed de arquivo: processa o arquivo pendente de um parceiro pela coleta recebida (`run`, sempre explícita). Cada arquivo é
+ * processado UMA vez: reprocessar o mesmo arquivo renovaria a data de "visto em" de anúncios que o parceiro talvez já tenha retirado.
+ * Sem arquivo novo, não há coleta.
+ */
+export async function ingestPartnerFeedWith(code: string, run: (code: string, opts: RunOptions) => Promise<RunResult>) {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const up = await one<{ id: string }>("SELECT id FROM market_feed_uploads WHERE source_id = $1 AND status = 'ready' ORDER BY created_at DESC LIMIT 1", [source.id]);

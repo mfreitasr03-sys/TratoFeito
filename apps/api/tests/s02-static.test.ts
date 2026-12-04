@@ -1,5 +1,5 @@
 /**
- * S0.2 PR 2b — verificações estáticas S1–S4 e S6–S8 (TEST_STRATEGY, linhas TPG e TCOV). S5 é do PR 4 (L1).
+ * S0.2 PR 2b — verificações estáticas S1–S4 e S6–S8 (TEST_STRATEGY, linhas TPG e TCOV); S5 desde o PR 4 (H4).
  *
  * Cada regra roda sobre o código real do repositório e, em seguida, sobre fontes sintéticas em memória que a violam:
  * uma verificação que não falha no caso negativo reprova o teste. As regras leem a árvore sintática (API do compilador
@@ -18,7 +18,7 @@ const PROTOCOL_DIR = 'src/worker/protocol/';
 const CURRENT_PR = '3'; // PR 3 (G3): 13 tipos
 // PR 4 (H2, decisão "incremental"): o inventário do PR ≤ 3 mais a lista explícita dos tipos do PR 4 já entregues; cada
 // um deles precisa estar no inventário com PR 4. Ao fim do PR 4 (H6), os 20 tipos e CURRENT_PR = '4'.
-const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1', 'tx3']; // H2: tx0, tx1; H3: tx3
+const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1', 'tx2', 'tx3']; // H2: tx0, tx1; H3: tx3; H4: tx2
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
@@ -423,6 +423,107 @@ function checkLQ(files: Files): string[] {
   return v;
 }
 
+// ---------------------------------------------------------------------------------------------- S5 (PR 4, H4)
+/**
+ * S5 (TEST_STRATEGY; SYSTEM_ARCHITECTURE §1, D-4; decisão D-S5): o ponto de entrada D (`ingestion.direct.ts`) só é alcançado
+ * por arquivos de `tests/` e `scripts/`. Para todo arquivo de `src/` (exceto o próprio módulo D), reprova:
+ * - **alcance pelo grafo de importação** de `src/`, por qualquer cadeia (direta ou indireta), com as arestas de `import`
+ *   (nominal, `* as`, padrão, só de tipo), `export … from` (reexportação), `import x = require(...)`, `import()` e
+ *   `require()`/`createRequire(...)(...)` com literal: o módulo de `src/` que alcança D é violação, não só o que o importa;
+ * - **`import()` ou `require()` com argumento não literal** (não verificável estaticamente);
+ * - **referência por texto**: literal (de string ou de template) que resolva para o módulo D ou contenha `ingestion.direct`, em
+ *   `src/` e nos arquivos de configuração da API (`package.json`, `tsconfig*.json`, `vitest*.ts`), e qualquer menção em
+ *   arquivos não TypeScript de `src/` (SQL e JSON);
+ * - **reintrodução de um ponto D** fora do módulo D: declaração ou exportação de `runSource`, `claimFeedRun`, `ingestPartnerFeed`,
+ *   `DIRECT_PATH` ou `DIRECT_PATH_ORPHAN_GRACE_SECONDS` em `src/`.
+ * `dist/` fica fora da análise. Comentários não contam (árvore sintática).
+ */
+const D_MODULE = 'src/modules/market-radar/ingestion.direct.ts';
+const D_NAMES = new Set(['runSource', 'claimFeedRun', 'ingestPartnerFeed', 'DIRECT_PATH', 'DIRECT_PATH_ORPHAN_GRACE_SECONDS']);
+const D_TEXT = /ingestion\.direct\b/;
+
+/** Arestas de módulo de um arquivo: todo especificador estático e os não literais (`null`). */
+function moduleEdges(sf: ts.SourceFile): (string | null)[] {
+  const out: (string | null)[] = [];
+  const arg = (a: ts.Expression | undefined) => (a && (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) ? a.text : null);
+  visit(sf, (n) => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push(n.moduleSpecifier.text);
+    else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) out.push(arg(n.moduleReference.expression));
+    else if (ts.isCallExpression(n)) {
+      const callee = n.expression;
+      const isDynImport = callee.kind === ts.SyntaxKind.ImportKeyword;
+      // require(...), createRequire(...)(...) e qualquer chamada a um identificador `require`
+      const isRequire = (ts.isIdentifier(callee) && callee.text === 'require') || (ts.isCallExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'createRequire');
+      if (isDynImport || isRequire) out.push(arg(n.arguments[0]));
+    }
+  });
+  return out;
+}
+
+function checkS5(files: Files, configs: Record<string, string>, otherSrc: Record<string, string>): string[] {
+  const v: string[] = [];
+  const src = Object.keys(files).filter((f) => f.startsWith('src/'));
+  const graph = new Map<string, Set<string>>();
+  for (const f of src) {
+    const sf = parse(f, files[f]);
+    const deps = new Set<string>();
+    for (const e of moduleEdges(sf)) {
+      if (e === null) { if (f !== D_MODULE) v.push(`${f}: importação dinâmica ou require com argumento não literal`); continue; }
+      const r = resolveSpec(f, e);
+      if (r) deps.add(r);
+    }
+    graph.set(f, deps);
+    if (f === D_MODULE) continue;
+    for (const l of literals(sf)) {
+      if (D_TEXT.test(l) || (l.startsWith('.') && resolveSpec(f, l) === D_MODULE)) v.push(`${f}: referência por texto ao módulo D (${JSON.stringify(l)})`);
+    }
+    visit(sf, (n) => {
+      const declared = (ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n) || ts.isClassDeclaration(n)) && n.name && ts.isIdentifier(n.name) ? n.name.text : undefined;
+      const exported = ts.isExportSpecifier(n) ? n.name.text : undefined;
+      for (const name of [declared, exported]) if (name && D_NAMES.has(name)) v.push(`${f}: ponto D ${name} fora de ${D_MODULE}`);
+    });
+  }
+  // alcance: todo arquivo de src/ (exceto D) cujo fecho transitivo de importações contém D
+  for (const f of src) {
+    if (f === D_MODULE) continue;
+    const seen = new Set<string>([f]);
+    const stack = [f];
+    let path: string[] | undefined;
+    const parent = new Map<string, string>();
+    while (stack.length && !path) {
+      const cur = stack.pop()!;
+      for (const d of graph.get(cur) ?? []) {
+        if (seen.has(d)) continue;
+        seen.add(d); parent.set(d, cur);
+        if (d === D_MODULE) { path = [d]; let p = cur; while (p !== f) { path.unshift(p); p = parent.get(p)!; } path.unshift(f); break; }
+        stack.push(d);
+      }
+    }
+    if (path) v.push(`${f}: alcança o módulo D (${path.join(' → ')})`);
+  }
+  for (const [f, text] of [...Object.entries(configs), ...Object.entries(otherSrc)]) if (D_TEXT.test(text)) v.push(`${f}: referência ao módulo D`);
+  return v;
+}
+
+function s5Configs(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const e of fs.readdirSync(apiDir)) if (/^(package\.json|tsconfig.*\.json|vitest.*\.ts)$/.test(e)) out[e] = fs.readFileSync(path.join(apiDir, e), 'utf8');
+  return out;
+}
+
+function s5OtherSrc(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walkAll = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walkAll(p);
+      else if (!/\.(ts|tsx|mts)$/.test(e.name)) out[path.relative(apiDir, p).split(path.sep).join('/')] = fs.readFileSync(p, 'utf8');
+    }
+  };
+  walkAll(path.join(apiDir, 'src'));
+  return out;
+}
+
 // ================================================================================================ testes
 const files = realFiles();
 const lock = fs.readFileSync(path.join(repoDir, 'package-lock.json'), 'utf8');
@@ -521,8 +622,79 @@ describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 3 m
     expect(inventoryKinds(arch, '3')).not.toContain('tx0');
     expect([...UNIT_KINDS].filter((k) => k !== 'orphan_release').sort()).not.toEqual(expected());
     expect([...UNIT_KINDS].filter((k) => k !== 'tx1').sort()).not.toEqual(expected());
-    expect([...UNIT_KINDS, 'tx2'].sort()).not.toEqual(expected());
+    const notDelivered = inventoryKinds(arch, '4').find((k) => !(UNIT_KINDS as readonly string[]).includes(k))!;
+    expect(notDelivered).toBeDefined();
+    expect([...UNIT_KINDS, notDelivered].sort()).not.toEqual(expected());
+    expect([...UNIT_KINDS].filter((k) => k !== 'tx2').sort()).not.toEqual(expected());
     expect(['probe', 'claim'].sort()).not.toEqual(expected());
+  });
+});
+
+describe('S5 — ponto de entrada D (ingestion.direct.ts) só alcançado por tests/ e scripts/ (PR 4, H4; D-S5)', () => {
+  const configs = s5Configs();
+  const other = s5OtherSrc();
+  const S5 = (f: Files = files, c = configs, o = other) => checkS5(f, c, o);
+  const SVC = 'src/modules/market-radar/ingestion.service.ts';
+  const PF = 'src/modules/market-radar/partner-feed.service.ts';
+  const ADMIN = 'src/modules/market-radar/admin.routes.ts';
+  it('código real: nenhum módulo de src/ alcança D; testes e scripts o importam', () => {
+    expect(files[D_MODULE]).toBeDefined();
+    expect(S5()).toEqual([]);
+    // o módulo D é importado por testes e pelo script autorizado (a verificação não é vazia)
+    const importers = Object.keys(files).filter((f) => moduleEdges(parse(f, files[f])).some((e) => e !== null && resolveSpec(f, e) === D_MODULE));
+    expect(importers.filter((f) => !isTest(f) && !isScript(f))).toEqual([]);
+    expect(importers).toContain('scripts/bench-telemetry.ts');
+    expect(importers.filter(isTest).length).toBeGreaterThanOrEqual(11);
+    // o núcleo da coleta não abre transação própria: TX0–TX3 só pelo porto recebido (o withTransaction da coleta está no módulo D;
+    // o do envio de arquivo, em partner-feed.service.ts, é da rota HTTP de upload e não faz parte da coleta)
+    expect(files[SVC]).not.toMatch(/\bwithTransaction\b/);
+  });
+  it('negativos: nominal, namespace, padrão, só de tipo, reexportação, dinâmica, require, createRequire, import = require', () => {
+    const z = 'src/modules/market-radar/z.ts';
+    expect(S5(withFile(z, "import { runSource } from './ingestion.direct.js';"))).not.toEqual([]);
+    expect(S5(withFile(z, "import { claimFeedRun as c } from './ingestion.direct.js';\nexport const k = c;"))).not.toEqual([]);
+    expect(S5(withFile(z, "import * as d from './ingestion.direct.js';\nexport const k = d;"))).not.toEqual([]);
+    expect(S5(withFile(z, "import d from './ingestion.direct.js';\nexport const k = d;"))).not.toEqual([]);
+    expect(S5(withFile(z, "import type { FeedClaim } from './ingestion.direct.js';\nexport type K = FeedClaim;"))).not.toEqual([]);
+    expect(S5(withFile(z, "export * from './ingestion.direct.js';"))).not.toEqual([]);
+    expect(S5(withFile(z, "export { ingestPartnerFeed as feed } from './ingestion.direct.js';"))).not.toEqual([]);
+    expect(S5(withFile(z, "export async function f() { return (await import('./ingestion.direct.js')).runSource('x'); }"))).not.toEqual([]);
+    expect(S5(withFile(z, 'export async function f() { return import(`./ingestion.direct.js`); }'))).not.toEqual([]);
+    expect(S5(withFile(z, "declare const require: (s: string) => unknown;\nexport const d = require('./ingestion.direct.js');"))).not.toEqual([]);
+    expect(S5(withFile(z, "import { createRequire } from 'node:module';\nexport const d = createRequire(import.meta.url)('./ingestion.direct.js');"))).not.toEqual([]);
+    expect(S5(withFile(z, "import d = require('./ingestion.direct.js');\nexport const k = d;"))).not.toEqual([]);
+  });
+  it('negativos: cadeia indireta (src/ → src/ → D), pelo módulo de rotas e pelo feed de arquivo', () => {
+    const a = 'src/modules/market-radar/a.ts'; const b = 'src/modules/market-radar/b.ts';
+    const chain = { ...files, [a]: "export { x } from './b.js';", [b]: "import { runSource } from './ingestion.direct.js';\nexport const x = runSource;" };
+    const v = S5(chain);
+    expect(v.some((m) => m.startsWith(`${a}: alcança o módulo D`) && m.includes(`${a} → ${b} → ${D_MODULE}`))).toBe(true);
+    // a rota usa `import * as feed` do feed de arquivo: se o feed de arquivo alcançar D, a rota também é reprovada
+    const pf = withFile(PF, `${files[PF]}\nexport { ingestPartnerFeed } from './ingestion.direct.js';`);
+    const v2 = S5(pf);
+    expect(v2.some((m) => m.startsWith(`${PF}: alcança`))).toBe(true);
+    expect(v2.some((m) => m.startsWith(`${ADMIN}: alcança`))).toBe(true);
+    // o núcleo também: o worker (handler → núcleo) alcançaria D
+    const v3 = S5(withFile(SVC, `${files[SVC]}\nimport { DIRECT_PATH } from './ingestion.direct.js';\nexport const dp = DIRECT_PATH;`));
+    expect(v3.some((m) => m.startsWith('src/modules/market-radar/jobs.ts: alcança'))).toBe(true);
+    expect(v3.some((m) => m.startsWith('src/worker.ts: alcança') || m.startsWith('src/worker/entry.ts: alcança'))).toBe(true);
+  });
+  it('negativos: importação não literal, referência por texto e configuração', () => {
+    const z = 'src/modules/z.ts';
+    expect(S5(withFile(z, "export async function f(m: string) { return import(m); }"))).toEqual([`${z}: importação dinâmica ou require com argumento não literal`]);
+    expect(S5(withFile(z, "declare const require: (s: string) => unknown;\nexport const f = (m: string) => require(m);"))).toHaveLength(1);
+    expect(S5(withFile(z, "export const MOD = 'market-radar/ingestion.direct';"))).toHaveLength(1);
+    expect(S5(withFile(z, 'export const MOD = `../modules/market-radar/ingestion.direct.js`;'))).toHaveLength(1);
+    expect(S5(files, { ...configs, 'package.json': `${configs['package.json']}\n"x": "tsx src/modules/market-radar/ingestion.direct.ts"` })).toHaveLength(1);
+    expect(S5(files, configs, { ...other, 'src/config/jobs.json': '{ "ingest": "./modules/market-radar/ingestion.direct.js" }' })).toHaveLength(1);
+  });
+  it('negativos: ponto D reintroduzido fora do módulo D; comentário não conta; tests/ e scripts/ podem importar', () => {
+    expect(S5(withFile(SVC, `${files[SVC]}\nexport async function runSource() { return null; }`))).toHaveLength(1);
+    expect(S5(withFile(PF, `${files[PF]}\nexport function ingestPartnerFeed() { return null; }`))).toHaveLength(1);
+    expect(S5(withFile('src/modules/z.ts', "const DIRECT_PATH = 1;\nexport { DIRECT_PATH };"))).toHaveLength(2);
+    expect(S5(withFile('src/modules/z.ts', '// ver ingestion.direct.ts (caminho D)\nexport const k = 1;'))).toEqual([]);
+    expect(S5(withFile('tests/z.test.ts', "import { runSource } from '../src/modules/market-radar/ingestion.direct.js';"))).toEqual([]);
+    expect(S5(withFile('scripts/z.ts', "const { runSource } = await import('../src/modules/market-radar/ingestion.direct.js');"))).toEqual([]);
   });
 });
 

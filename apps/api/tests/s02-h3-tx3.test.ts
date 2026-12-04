@@ -22,7 +22,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 vi.setConfig({ hookTimeout: 60_000 });
 import { pool } from '../src/db/pool.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import { RateLimitedError, type CandidateListing, type MarketSourceAdapter, type Page } from '../src/modules/market-radar/sources/types.js';
 import { IngestPortClosedError, Tx3NotConfirmedError, type Tx3Request } from '../src/shared/ingest-port.js';

@@ -21,7 +21,7 @@ import type { UnitKind } from '../unit-kinds.js';
  * | recovery | 2 s | 10 s | 10 s | CC | 12 s | LT | maintenance (laço de manutenção, desde o PR 3; no PR 2, job_unit) |
  * | orphan_release | — (`SKIP LOCKED`) | ST | IT | CC | ST+LT | LT | maintenance (PR 3) |
  * | schedules_enqueue, probe_cleanup | LT | ST | IT | CC | ST+LT | LT | maintenance (PR 3) |
- * | tx0, tx1, tx3 | LT | ST | IT | CC (D4-6) | ST+LT | LT | job_unit (PR 4) |
+ * | tx0, tx1, tx2, tx3 | LT | ST | IT | CC (D4-6) | ST+LT | LT | job_unit (PR 4) |
  */
 export interface UnitLimits {
   readonly timeouts: UnitTimeouts;
@@ -56,6 +56,7 @@ export function unitLimits(kind: UnitKind, p: DerivedParams, channelOverride?: C
     case 'probe_cleanup': return pool(std, 'maintenance');
     case 'tx0':
     case 'tx1':
+    case 'tx2':
     case 'tx3': return pool(std, 'job_unit');
     case 'recovery':
       return {

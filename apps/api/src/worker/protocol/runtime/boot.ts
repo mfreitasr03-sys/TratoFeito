@@ -71,6 +71,8 @@ export interface BootDeps {
   readonly maintenanceSchedule?: { readonly intervalMs: number; readonly jitterMs: number };
   /** SG (s): espera do handler no SIGTERM (PR 3; do ambiente, R-SG). Ausente: 40 s. */
   readonly shutdownGraceSeconds?: number;
+  /** BT (s): prazo total de cada TX2 (PR 4, H4; do ambiente, `BATCH_TX_MAX_SECONDS`, R-BT). Ausente: 45 s. */
+  readonly batchTxMaxSeconds?: number;
   /** Saída do processo (`process.exit` no ponto de entrada). */
   exit(code: number): void;
   /** Pontos só de teste (sorteio, leitura do servidor, fábricas internas e prazos); vazio em produção. */
@@ -161,6 +163,7 @@ export async function bootWorker(d: BootDeps): Promise<WorkerProcess> {
         ? { maintenanceIntervalMs: d.seams.maintenanceEveryMs, maintenanceJitterMs: 0 }
         : { maintenanceIntervalMs: d.maintenanceSchedule?.intervalMs, maintenanceJitterMs: d.maintenanceSchedule?.jitterMs }),
       shutdownGraceMs: d.shutdownGraceSeconds === undefined ? undefined : d.shutdownGraceSeconds * 1000,
+      batchTxMaxMs: d.batchTxMaxSeconds === undefined ? undefined : d.batchTxMaxSeconds * 1000,
       envelopeFactory: d.seams?.envelopeFactory, sweepFactory: d.seams?.sweepFactory,
     });
     const lists = runtime.envelope.sqlstateLists;

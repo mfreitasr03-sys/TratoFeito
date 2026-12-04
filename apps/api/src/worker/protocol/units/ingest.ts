@@ -1,11 +1,13 @@
 import { releaseOrphanRunsForSource } from '../../bodies/run-orphans.js';
 import { tx1Body } from '../../bodies/run-claim.js';
+import { tx2Body } from '../../bodies/run-batch.js';
 import { TX3_REREAD_SQL, isTx3Outcome, tx3Body } from '../../bodies/run-finalize.js';
 import {
-  IngestPortClosedError, IngestUnitError, LeaseLostError, RunFenceMissError, Tx3NotConfirmedError,
-  type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx3Request, type Tx3Result, type Tx3State,
+  IngestAbortedError, IngestPortClosedError, IngestUnitError, LeaseLostError, RunFenceMissError, Tx3NotConfirmedError, TxDeadlineExceededError,
+  type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx2Request, type Tx2Result, type Tx3Request, type Tx3Result, type Tx3State,
 } from '../../../shared/ingest-port.js';
 import type { TimerHandle } from '../../../shared/clock.js';
+import type { TxHandle } from '../../bodies/run-orphans.js';
 import type { UnitTx } from '../envelope.js';
 import type { UnitKind } from '../unit-kinds.js';
 import { awaitChannelFree, execution, type UnitDeps } from './common.js';
@@ -18,6 +20,9 @@ import { unitLimits } from './timeouts.js';
  * envoltório. Os corpos ficam no módulo de corpos (`bodies/`), compartilhados com o caminho D.
  * - TX0 e TX1: **uma execução cada** (§3.4). TX0 nunca lança (desfecho não confirmado → a coleta segue para a TX1);
  *   TX1 devolve ao handler o erro original do corpo, ou `IngestUnitError` nos demais desfechos não confirmados.
+ * - TX2 (H4): orçamento próprio de **1 + 3** execuções por lote com a regra e a pausa da TX3 (D-H4-2), **sem**
+ *   releitura: resultado desconhecido nunca é refeito (§3.4); prazo total BT e `ctx.signal` antes de cada instrução e
+ *   de cada item (§3.2, §6.2; D-H4-4).
  * - TX3: orçamento próprio de **1 + 3** execuções (§3.4; D-H3-1), releitura NV9 no resultado desconhecido e no fence
  *   da run com 0 linhas (§3.3; errata D-H3-3), pausa provisória da D4-7 (até o H6).
  *
@@ -162,6 +167,91 @@ export async function runTx3(d: UnitDeps, t: BeatTarget, req: Tx3Request, o: Tx3
   }
 }
 
+/* ------------------------------------------------------------------------------------------------------ TX2 */
+
+/** Orçamento da TX2: 1 execução + até 3 novas, por lote (SA §3.4; D-H4-2: o mesmo da TX3). */
+export const TX2_MAX_EXECUTIONS = 4;
+/**
+ * BT padrão em ms (`BATCH_TX_MAX_SECONDS`, DEPLOYMENT): o mesmo valor de `DEFAULT_WORKER_PROCESS_PARAMS.batchTxMaxSeconds`
+ * (o protocolo não importa `params-env.ts`, regra NA; um teste confere a igualdade). O processo do worker passa o valor lido.
+ */
+export const DEFAULT_BATCH_TX_MAX_MS = 45_000;
+
+/** Desfecho da TX2 sem confirmação, para os logs (`job.tx2_not_confirmed`). */
+type Tx2Cause = 'lease_lost' | 'aborted' | 'deadline' | 'unknown' | 'budget' | 'error';
+
+/**
+ * Guarda da TX2 (§3.2, §6.2): antes de **cada** instrução do corpo e de cada item do lote, lança `IngestAbortedError`
+ * com o `ctx.signal` abortado e `TxDeadlineExceededError` com o prazo BT, contado do início do corpo, esgotado. A
+ * exceção desfaz o lote inteiro (ROLLBACK pelo envoltório); nenhuma instrução nova é enviada depois dela.
+ */
+function tx2Guard(d: UnitDeps, signal: AbortSignal | undefined, btMs: number): { tx: (inner: TxHandle) => TxHandle; check: () => void } {
+  let deadline = Number.POSITIVE_INFINITY;
+  const check = () => {
+    if (signal?.aborted) throw new IngestAbortedError('batch');
+    if (d.clock.time.now() >= deadline) throw new TxDeadlineExceededError('tx2', btMs);
+  };
+  return {
+    tx: (inner) => {
+      deadline = d.clock.time.now() + btMs;
+      return { query: (text, values) => { check(); return inner.query(text, values); } };
+    },
+    check,
+  };
+}
+
+export interface IngestPortOptions extends Tx3Options {
+  /** BT em ms (prazo total da TX2). Ausente: `DEFAULT_BATCH_TX_MAX_MS`. */
+  readonly batchTxMaxMs?: number;
+}
+
+/**
+ * TX2 do caminho J. Regra (D-H4-2, sobre a SA §3.2–§3.4):
+ * 1. `ctx.signal` abortado antes de uma execução → `IngestAbortedError` (nenhuma execução nova depois do abort);
+ * 2. espera o canal livre e executa: fence (1)–(3) e o lote, com a guarda BT/sinal antes de cada instrução e item;
+ * 3. `COMMIT` confirmado → devolve os incrementos e as observações;
+ * 4. `LeaseLostError`, `IngestAbortedError` e `TxDeadlineExceededError` do corpo → lançados, sem nova execução;
+ * 5. `40P01`/`55P03`, ou falha de aquisição ou de abertura (nada enviado) → conta; nova execução depois da pausa da
+ *    D4-7 (interrompível pelo sinal: interrompida → `IngestAbortedError`);
+ * 6. resultado desconhecido → `IngestUnitError('tx2', 'unknown')`, **sem** releitura e **sem** nova execução (§3.4: um
+ *    lote eventualmente confirmado seria reaplicado com contadores errados);
+ * 7. qualquer outro erro do corpo (inclusive `57014`) → o erro original, sem nova execução; orçamento esgotado →
+ *    `IngestUnitError('tx2', 'budget')`.
+ * Nenhum caso escreve na run: o destino do erro é decidido pelo módulo (D-H4-3).
+ */
+export async function runTx2(d: UnitDeps, t: BeatTarget, req: Tx2Request, o: IngestPortOptions = {}): Promise<Tx2Result> {
+  const lim = unitLimits('tx2', d.params);
+  const random = o.random ?? Math.random;
+  const btMs = o.batchTxMaxMs ?? DEFAULT_BATCH_TX_MAX_MS;
+  const notConfirmed = (n: number, cause: Tx2Cause, detail?: string) =>
+    d.events('job.tx2_not_confirmed', cause === 'unknown' ? 'error' : 'warn', { job_id: t.jobId, run_id: req.runId, executions: n, cause, detail });
+  for (let n = 1; ; n++) {
+    if (o.signal?.aborted) { notConfirmed(n - 1, 'aborted', 'before_execution'); throw new IngestAbortedError('batch'); }
+    { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
+    const g = tx2Guard(d, o.signal, btMs);
+    const outcome = await d.envelope.run(spec(d, 'tx2', (tx) => tx2Body(g.tx(tx), { ...req, job: { id: t.jobId, token: t.token }, checkpoint: g.check })));
+    if (outcome.status === 'committed') return outcome.value;
+    if (outcome.status === 'body_failed' && !outcome.unknown) {
+      const e = outcome.error;
+      if (e instanceof LeaseLostError) { notConfirmed(n, 'lease_lost', e.fence); throw e; }
+      if (e instanceof IngestAbortedError) { notConfirmed(n, 'aborted', e.where); throw e; }
+      if (e instanceof TxDeadlineExceededError) { notConfirmed(n, 'deadline'); throw e; }
+    }
+    const ex = execution(outcome);
+    if (ex.kind === 'unknown') { notConfirmed(n, 'unknown', ex.cause); throw new IngestUnitError('tx2', 'unknown', ex.cause); }
+    const countable = ex.kind === 'error'
+      && (ex.sqlstate === undefined ? /^(acquire_|open_group_)/.test(ex.cause) : TX3_COUNTABLE_SQLSTATES.has(ex.sqlstate));
+    if (!countable) {
+      notConfirmed(n, 'error', ex.kind === 'error' ? (ex.sqlstate ?? ex.cause) : ex.kind);
+      if (outcome.status === 'body_failed') throw outcome.error;
+      throw new IngestUnitError('tx2', ex.kind, ex.kind === 'error' ? (ex.sqlstate ?? ex.cause) : undefined);
+    }
+    const detail = ex.sqlstate ?? ex.cause;
+    if (n >= TX2_MAX_EXECUTIONS) { notConfirmed(n, 'budget', detail); throw new IngestUnitError('tx2', 'budget', detail); }
+    if (!(await interruptiblePause(d, tx3PauseMs(n, random), o.signal))) { notConfirmed(n, 'aborted', 'pause'); throw new IngestAbortedError('pause'); }
+  }
+}
+
 /* --------------------------------------------------------------------------------------------------- porto */
 
 /** Controle do porto, só para o runtime (o handler recebe apenas `port`). */
@@ -176,7 +266,7 @@ export interface IngestPortControl {
 }
 
 /** Porto do caminho J entregue ao handler pelo `ctx` (D4-8), com o estado da TX3 e a unidade em voo (D-H3-4). */
-export function createIngestPort(d: UnitDeps, t: BeatTarget, o: Tx3Options = {}): IngestPortControl {
+export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOptions = {}): IngestPortControl {
   let closed = false;
   let tx3: Tx3State = 'none';
   let inFlight: Promise<unknown> = Promise.resolve();
@@ -192,6 +282,7 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: Tx3Options = {})
     jobId: t.jobId,
     tx0: (sourceId: string) => guarded(() => runTx0(d, t, sourceId)),
     tx1: (req: Tx1Request) => guarded(() => runTx1(d, t, req)),
+    tx2: (req: Tx2Request) => guarded(() => runTx2(d, t, req, o)),
     tx3: (req: Tx3Request) => guarded(async (): Promise<Tx3Result> => {
       const r = await runTx3(d, t, req, o);
       tx3 = r.state; // gravado antes de devolver ao handler: exceção, abort ou SG vencido não o alteram

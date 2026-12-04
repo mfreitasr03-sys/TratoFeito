@@ -10,13 +10,14 @@ import { TermsNotApprovedError } from './sources/types.js';
 import { captureFreshnessSnapshots } from './telemetry.service.js';
 
 export function registerMarketHandlers() {
-  // Caminho J (SA §1; PR 4, H2): TX0 e TX1 pelas unidades do protocolo, pelo porto do `ctx` (D4-8); o caminho D nunca é usado aqui.
+  // Caminho J (SA §1; PR 4, H2–H4): TX0–TX3 pelas unidades do protocolo, pelo porto do `ctx` (D4-8), e o `ctx.signal` antes de cada
+  // página; o caminho D (`ingestion.direct.ts`) nunca é alcançado daqui (S5, TJD1).
   registerHandler('market.ingest', async (payload: { source: string }, ctx) => {
     if (!ctx?.ingest) throw new Error('market.ingest exige o contexto do job (caminho J)');
     try {
       const src = await query<{ code: string; kind: string }>('SELECT code, kind FROM market_sources WHERE code = $1', [payload.source]);
       // Parceiros de arquivo só coletam quando há arquivo novo; as demais fontes seguem o agendamento.
-      if (src[0] && isFileFeed(src[0])) await ingestPartnerFeedForJob(payload.source, ctx.ingest); else await runSourceForJob(payload.source, ctx.ingest);
+      if (src[0] && isFileFeed(src[0])) await ingestPartnerFeedForJob(payload.source, ctx.ingest, ctx.signal); else await runSourceForJob(payload.source, ctx.ingest, { signal: ctx.signal });
     }
     // Fonte desabilitada/sem termos aprovados não é erro a repetir: a trava funcionou. Fica registrada em audit_events.
     catch (e) { if (e instanceof TermsNotApprovedError) { logger.warn({ source: payload.source }, e.message); return; } throw e; }

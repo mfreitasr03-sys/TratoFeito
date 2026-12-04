@@ -25,6 +25,8 @@ export const UNIT_KINDS = Object.freeze([
   // PR 4 (H2): unidades de dados do market.ingest (canal job_unit)
   'tx0',
   'tx1',
+  // PR 4 (H4): lote com fence da run
+  'tx2',
   // PR 4 (H3): finalização atômica
   'tx3',
 ] as const);
@@ -34,5 +36,5 @@ export function isUnitKind(v: unknown): v is UnitKind {
   return typeof v === 'string' && (UNIT_KINDS as readonly string[]).includes(v);
 }
 
-/** Tipos do PR 4 já entregues (H2: TX0 e TX1; H3: TX3). A S4 confere cada um contra o inventário com PR 4. */
-export const PR4_DELIVERED_KINDS: readonly UnitKind[] = Object.freeze(['tx0', 'tx1', 'tx3'] as const);
+/** Tipos do PR 4 já entregues (H2: TX0 e TX1; H3: TX3; H4: TX2). A S4 confere cada um contra o inventário com PR 4. */
+export const PR4_DELIVERED_KINDS: readonly UnitKind[] = Object.freeze(['tx0', 'tx1', 'tx2', 'tx3'] as const);

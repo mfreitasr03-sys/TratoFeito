@@ -104,6 +104,7 @@ export async function startWorkerProcess(o: WorkerProcessOptions = {}): Promise<
       registerJobs,
       maintenanceSchedule: { intervalMs: p.process.maintenanceIntervalSeconds * 1000, jitterMs: p.process.maintenanceJitterSeconds * 1000 },
       shutdownGraceSeconds: p.process.shutdownGraceSeconds,
+      batchTxMaxSeconds: p.process.batchTxMaxSeconds,
       exit,
       seams: o.seams,
     });

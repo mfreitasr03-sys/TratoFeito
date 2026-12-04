@@ -66,6 +66,8 @@ export interface CycleDeps extends UnitDeps {
   readonly stopping?: () => boolean;
   /** Aleatório da pausa entre execuções da TX3 (D4-7, provisória; injetado nos testes). Padrão: `Math.random`. */
   readonly tx3Random?: () => number;
+  /** BT em ms: prazo total de cada TX2 (PR 4, H4; D-H4-4). Ausente: o padrão de `units/ingest.ts` (45 s). */
+  readonly batchTxMaxMs?: number;
   /** Pedido de encerramento (PR 3, G4): `signal` abortado no SIGTERM; `graceMs` = SG em ms. */
   readonly shutdown?: ShutdownRequest;
 }
@@ -132,7 +134,7 @@ export async function runJobCycle(d: CycleDeps, job: ClaimedJob, h: number): Pro
   let lost = false;
   const session = d.driver.start({ ...target, h: renewedAt }, () => { lost = true; ac.abort(); });
   // porto do caminho J desta posse: unidades de dados, estado da TX3 e unidade em voo (D4-8; D-H3-4)
-  const ingest = createIngestPort(d, target, { signal: ac.signal, random: d.tx3Random });
+  const ingest = createIngestPort(d, target, { signal: ac.signal, random: d.tx3Random, batchTxMaxMs: d.batchTxMaxMs });
   type Settled = { readonly k: 'returned' } | { readonly k: 'threw'; readonly e: unknown } | { readonly k: 'grace_expired' };
   let shutdownDuring = false;
   let graceTimer: ReturnType<CycleDeps['clock']['timers']['setTimer']> | undefined;

@@ -18,7 +18,8 @@
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pool, withTransaction } from '../src/db/pool.js';
-import { DIRECT_PATH_ORPHAN_GRACE_SECONDS, runSource, runSourceForJob } from '../src/modules/market-radar/ingestion.service.js';
+import { runSourceForJob } from '../src/modules/market-radar/ingestion.service.js';
+import { DIRECT_PATH_ORPHAN_GRACE_SECONDS, runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { registerMarketHandlers } from '../src/modules/market-radar/jobs.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules/market-radar/sources/types.js';

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { claimFeedRun, feedWatermark, runSource } from '../src/modules/market-radar/ingestion.service.js';
-import { ingestPartnerFeed } from '../src/modules/market-radar/partner-feed.service.js';
+import { feedWatermark } from '../src/modules/market-radar/ingestion.service.js';
+import { claimFeedRun, ingestPartnerFeed, runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules/market-radar/sources/types.js';
 import { D, counts, listingsOf, makeFeedSource, poison, row, runsOf, send, sendHttp, uploadsOf } from './feed-helpers.js';

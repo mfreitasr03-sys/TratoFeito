@@ -79,6 +79,66 @@ export interface Tx3Request {
   readonly retry: { readonly type: string; readonly payload: unknown; readonly runAt: Date; readonly dedupKey: string } | null;
 }
 
+/**
+ * Item de um lote (TX2): o anúncio normalizado, como o módulo o produz (estrutural; `NormalizedListing` o satisfaz).
+ * Os campos são os que o corpo do lote grava, sem mudança de semântica.
+ */
+export interface Tx2Item {
+  readonly externalId: string;
+  readonly category: string;
+  readonly brandKey: string;
+  readonly modelKey: string;
+  readonly versionKey: string | null;
+  readonly brand: string;
+  readonly model: string;
+  readonly version?: string | null;
+  readonly manufactureYear: number;
+  readonly modelYear: number;
+  readonly mileage: number;
+  readonly fuel: string | null;
+  readonly transmission: string | null;
+  readonly state: string | null;
+  readonly city?: string | null;
+  readonly sellerType: string;
+  readonly priceCents: number;
+  readonly available: boolean;
+  readonly fingerprint: string;
+  readonly refVehicleId?: string | null;
+}
+
+/** Pedido da TX2 (SA §3.2): um lote, isto é, uma página já normalizada. */
+export interface Tx2Request {
+  readonly runId: string;
+  readonly sourceId: string;
+  readonly items: readonly Tx2Item[];
+  /** Referência da fonte (S0.1) gravada nas observações disponíveis; nula sem referência declarada. */
+  readonly sourceAsOf: string | null;
+}
+
+/** Estado anterior de um anúncio já conhecido, para a telemetria (o mesmo `PriorListing` de sempre). */
+export interface Tx2PriorListing {
+  readonly last_seen_at: Date | string | null;
+  readonly first_seen_at: Date | string | null;
+  readonly observed_status: string;
+}
+
+/**
+ * Observação de telemetria feita pelo corpo do lote, devolvida só com o `COMMIT` confirmado e aplicada pelo módulo
+ * depois dele (contadores e telemetria nunca incluem um lote desfeito nem contam duas vezes um lote refeito; D-H4-2).
+ * `at` é o instante da observação (o mesmo que a telemetria mediria se observasse ali).
+ */
+export type Tx2Observation =
+  | { readonly kind: 'new' }
+  | { readonly kind: 'existing'; readonly prior: Tx2PriorListing; readonly available: boolean; readonly at: Date };
+
+/** Resultado da TX2 confirmada: os incrementos dos contadores e as observações do lote. */
+export interface Tx2Result {
+  readonly created: number;
+  readonly updated: number;
+  readonly priceChanges: number;
+  readonly observations: readonly Tx2Observation[];
+}
+
 /** TX3 confirmada: pelo `COMMIT` confirmado ou pelo caso (i) da releitura (SA §3.3). */
 export interface Tx3Result {
   readonly kind: 'confirmed';
@@ -91,6 +151,12 @@ export interface IngestClaimPort {
   tx0(sourceId: string): Promise<Tx0Outcome>;
   /** TX1. Exceções (409, posse perdida, `55P03`, `57014`, resultado desconhecido) chegam como erro, depois do ROLLBACK. */
   tx1(req: Tx1Request): Promise<Tx1Result>;
+  /**
+   * TX2 (SA §3.2): fence da run (e, no caminho J, do job e do prazo do lease) e o lote, numa transação. Retorno =
+   * confirmada. Posse perdida → `LeaseLostError`; abort → `IngestAbortedError`; prazo BT → `TxDeadlineExceededError`;
+   * demais desfechos → o erro original do corpo ou `IngestUnitError` (resultado desconhecido nunca é refeito; SA §3.4).
+   */
+  tx2(req: Tx2Request): Promise<Tx2Result>;
   /**
    * TX3. Retorno = confirmada. No caminho J, qualquer outro desfecho chega como `Tx3NotConfirmedError` (não confirmada,
    * posse perdida ou indeterminada); no caminho D, o erro original, depois do ROLLBACK.
@@ -127,9 +193,25 @@ export class SourceMissingError extends Error {
   constructor() { super('Fonte não encontrada'); this.name = 'SourceMissingError'; }
 }
 
-/** Fence do caminho J na TX1: o job já não tem aquele token com `status='running'`, ou o lease venceu (§3.1). */
+/**
+ * Posse perdida (§3.1, §3.2): na TX1 e na TX2, o job já não tem aquele token com `status='running'` (`token`) ou o lease
+ * venceu (`deadline`); na TX2, também a run já não é `running` deste dono (`run`). ROLLBACK, sem `fail()` (D-H4-3).
+ */
 export class LeaseLostError extends Error {
-  constructor(readonly fence: 'token' | 'deadline') { super(`posse do job perdida (fence ${fence})`); this.name = 'LeaseLostError'; }
+  constructor(readonly fence: 'token' | 'deadline' | 'run') { super(`posse do job perdida (fence ${fence})`); this.name = 'LeaseLostError'; }
+}
+
+/**
+ * `ctx.signal` abortado (posse perdida ou SIGTERM): nenhuma instrução de negócio nova; o lote em curso é desfeito
+ * (D-H4-3). `where` indica a fronteira em que o abort foi visto.
+ */
+export class IngestAbortedError extends Error {
+  constructor(readonly where: 'page' | 'batch' | 'pause') { super(`coleta interrompida pelo sinal do job (${where})`); this.name = 'IngestAbortedError'; }
+}
+
+/** Prazo total BT da transação esgotado antes de uma instrução (SA §6.2; D-H4-4): ROLLBACK, sem nova tentativa. */
+export class TxDeadlineExceededError extends Error {
+  constructor(readonly unit: 'tx2', readonly limitMs: number) { super(`prazo total da transação ${unit} esgotado (BT ${limitMs} ms)`); this.name = 'TxDeadlineExceededError'; }
 }
 
 /** A TX3 não confirmou no caminho J (estado do porto ≠ `confirmed`). */
@@ -157,7 +239,7 @@ export class Tx3CasError extends Error {
 
 /** A unidade não confirmou por um desfecho do envoltório sem erro do corpo (resultado desconhecido, aquisição, abertura). */
 export class IngestUnitError extends Error {
-  constructor(readonly unit: 'tx1', readonly outcome: string, readonly detail?: string) {
+  constructor(readonly unit: 'tx1' | 'tx2', readonly outcome: string, readonly detail?: string) {
     super(`unidade ${unit} não confirmada (${outcome}${detail ? `: ${detail}` : ''})`);
     this.name = 'IngestUnitError';
   }

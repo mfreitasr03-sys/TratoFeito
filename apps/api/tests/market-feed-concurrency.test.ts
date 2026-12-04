@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { claimFeedRun } from '../src/modules/market-radar/ingestion.service.js';
+import { claimFeedRun } from '../src/modules/market-radar/ingestion.direct.js';
 import { D, counts, makeFeedSource, row, runsOf, send, uploadsOf } from './feed-helpers.js';
 import { makePlatformAdmin, register, type Session } from './helpers.js';
 
@@ -91,7 +91,7 @@ describe('S0.1 — serialização por fonte entre upload e reivindicação (Post
 
   it('T25: GREATEST/COALESCE concorrentes (sessões independentes, ordens variadas) convergem para o máximo e a primeira referência não muda', async () => {
     const s = await makeFeedSource(admin);
-    await send(admin, s.id, [row('A1')], D(5)); await (await import('../src/modules/market-radar/partner-feed.service.js')).ingestPartnerFeed(s.code);
+    await send(admin, s.id, [row('A1')], D(5)); await (await import('../src/modules/market-radar/ingestion.direct.js')).ingestPartnerFeed(s.code);
     const id = (await pool.query('SELECT id FROM market_listings WHERE source_id = $1', [s.id])).rows[0].id;
     const sql = `UPDATE market_listings SET source_as_of = GREATEST(source_as_of, $2::date), first_source_as_of = COALESCE(first_source_as_of, $2::date) WHERE id = $1`; // mesma expressão do processBatch
     for (let i = 0; i < 200; i++) {

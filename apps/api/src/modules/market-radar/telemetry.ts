@@ -85,8 +85,9 @@ export class RunProbe {
    * Anúncio já conhecido, `prior` = estado ANTERIOR à atualização. Só reencontro DISPONÍVEL conta (é o que renova last_seen_at).
    * Repetição na mesma execução é detectada pelo próprio banco: se o registro já foi tocado por esta execução
    * (last_seen_at ou first_seen_at >= início da execução), é a segunda ocorrência do external_id e não conta de novo.
+   * `at` (S0.2 PR 4, H4): instante da observação, quando ela é aplicada depois do `COMMIT` do lote; ausente = agora.
    */
-  existing(prior: PriorListing, available: boolean) {
+  existing(prior: PriorListing, available: boolean, at?: Date) {
     try {
       if (!available) return;
       const started = this.runStartedAt.getTime();
@@ -95,7 +96,7 @@ export class RunProbe {
       if (last >= started || first >= started) { this.duplicates++; return; }
       this.matched++;
       if (prior.observed_status === 'not_seen') this.reappeared++;
-      const c = classifyIntervalHours(hoursBetween(prior.last_seen_at, this.now()) ?? NaN);
+      const c = classifyIntervalHours(hoursBetween(prior.last_seen_at, at ?? this.now()) ?? NaN);
       if ('bucket' in c) this.counts[c.bucket]++; else if (c.invalid === 'negative') this.negative++; else this.invalid++;
     } catch { this.degraded = true; }
   }
