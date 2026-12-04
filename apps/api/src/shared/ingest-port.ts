@@ -145,6 +145,44 @@ export interface Tx3Result {
   readonly via: 'committed' | 'reread';
 }
 
+/** Códigos da TX-F (SA §3.5, conjunto fechado): nunca um código da TX3. */
+export type TxfCode = 'error' | 'unavailable' | 'timeout' | 'lease_lost' | 'shutdown';
+
+/**
+ * Pedido da TX-F (SA §3.5; PR 4, H5): fecha a run por exceção, abort, `shutdown` ou `lease_lost`. Nunca toca o upload nem as
+ * linhas brutas. `counters` são os contadores confirmados do módulo (D-H5-2).
+ */
+export interface TxfRequest {
+  readonly runId: string;
+  readonly code: TxfCode;
+  readonly message: string;
+  readonly counters: RunCounters;
+}
+
+/**
+ * Desfecho da TX-F:
+ * - `closed`: `COMMIT` confirmado; `rows` = 1 (run fechada por este dono) ou 0 (a run já não era `running` deste dono: nada a fazer);
+ * - `lost`: o fence do job (2) devolveu 0: ROLLBACK, nada escrito (sem posse; sem nova execução);
+ * - `gave_up`: orçamento esgotado (ou uma execução no SIGTERM) sem confirmar: nada escrito; a run fica para a regra (a) da §8.
+ */
+export type TxfResult =
+  | { readonly kind: 'closed'; readonly rows: 0 | 1 }
+  | { readonly kind: 'lost' }
+  | { readonly kind: 'gave_up'; readonly detail: string };
+
+/**
+ * Motivo tipado do abort do `ctx.signal` (D-H5-3), definido pelo ciclo do job: `shutdown` (SIGTERM) ou `lease_lost` (perda de
+ * posse: batimento com 0 linhas ou auto-fence). O primeiro abort vale (semântica do `AbortSignal`): um abort posterior não o troca.
+ * O motivo só escolhe o código da TX-F; a posse é decidida pelo fence SQL.
+ */
+export class JobAbortReason extends Error {
+  constructor(readonly kind: 'shutdown' | 'lease_lost') { super(`job abortado (${kind})`); this.name = 'JobAbortReason'; }
+}
+
+/** Código da TX-F para um abort: o motivo tipado do sinal; sem motivo tipado, `lease_lost` (abort por auto-fence, SA §3.5). */
+export const abortCode = (signal: AbortSignal | undefined): 'shutdown' | 'lease_lost' =>
+  signal?.reason instanceof JobAbortReason ? signal.reason.kind : 'lease_lost';
+
 /** Unidades da coleta oferecidas ao handler. No caminho J, implementado pelo runtime (`units/ingest.ts`). */
 export interface IngestClaimPort {
   /** TX0 (só fontes não arquivo). Nunca lança: o desfecho não confirmado é devolvido e a coleta segue. */
@@ -162,6 +200,16 @@ export interface IngestClaimPort {
    * posse perdida ou indeterminada); no caminho D, o erro original, depois do ROLLBACK.
    */
   tx3(req: Tx3Request): Promise<Tx3Result>;
+  /**
+   * TX-F (SA §3.5): CAS da run (`running` deste dono) e, no caminho J, fence do job; nunca lança por desfecho do banco (o
+   * resultado é devolvido). No caminho J, recusada (`IngestPortClosedError`) com o porto fechado ou com a TX3 confirmada.
+   */
+  txf(req: TxfRequest): Promise<TxfResult>;
+  /**
+   * Contadores confirmados até aqui (D-H5-2), publicados pelo módulo depois de cada lote confirmado: o ciclo os usa se precisar
+   * fechar a run sem o handler (SG vencido). No caminho D, sem efeito.
+   */
+  report(counters: RunCounters): void;
 }
 
 /**
@@ -211,7 +259,7 @@ export class IngestAbortedError extends Error {
 
 /** Prazo total BT da transação esgotado antes de uma instrução (SA §6.2; D-H4-4): ROLLBACK, sem nova tentativa. */
 export class TxDeadlineExceededError extends Error {
-  constructor(readonly unit: 'tx2', readonly limitMs: number) { super(`prazo total da transação ${unit} esgotado (BT ${limitMs} ms)`); this.name = 'TxDeadlineExceededError'; }
+  constructor(readonly unit: 'tx2' | 'tx3', readonly limitMs: number) { super(`prazo total da transação ${unit} esgotado (BT ${limitMs} ms)`); this.name = 'TxDeadlineExceededError'; }
 }
 
 /** A TX3 não confirmou no caminho J (estado do porto ≠ `confirmed`). */
@@ -224,7 +272,7 @@ export class Tx3NotConfirmedError extends Error {
 
 /** O porto foi fechado pelo ciclo (decisão final do job em curso) ou a TX3 já confirmou: nenhuma unidade nova. */
 export class IngestPortClosedError extends Error {
-  constructor(readonly reason: 'closed' | 'tx3_confirmed') { super(`porto de ingestão fechado (${reason})`); this.name = 'IngestPortClosedError'; }
+  constructor(readonly reason: 'closed' | 'tx3_confirmed' | 'tx3_unresolved') { super(`porto de ingestão fechado (${reason})`); this.name = 'IngestPortClosedError'; }
 }
 
 /** O fence da run na TX3 (instrução (1)) devolveu 0 linhas: no caminho J leva à releitura; no D, é erro. */

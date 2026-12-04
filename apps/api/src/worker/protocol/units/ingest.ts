@@ -1,16 +1,18 @@
 import { releaseOrphanRunsForSource } from '../../bodies/run-orphans.js';
 import { tx1Body } from '../../bodies/run-claim.js';
 import { tx2Body } from '../../bodies/run-batch.js';
+import { txfBody } from '../../bodies/run-close.js';
 import { TX3_REREAD_SQL, isTx3Outcome, tx3Body } from '../../bodies/run-finalize.js';
 import {
   IngestAbortedError, IngestPortClosedError, IngestUnitError, LeaseLostError, RunFenceMissError, Tx3NotConfirmedError, TxDeadlineExceededError,
-  type JobIngestPort, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx2Request, type Tx2Result, type Tx3Request, type Tx3Result, type Tx3State,
+  abortCode, type JobIngestPort, type RunCounters, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx2Request, type Tx2Result, type Tx3Request,
+  type Tx3Result, type Tx3State, type TxfCode, type TxfRequest, type TxfResult,
 } from '../../../shared/ingest-port.js';
 import type { TimerHandle } from '../../../shared/clock.js';
 import type { TxHandle } from '../../bodies/run-orphans.js';
 import type { UnitTx } from '../envelope.js';
 import type { UnitKind } from '../unit-kinds.js';
-import { awaitChannelFree, execution, type UnitDeps } from './common.js';
+import { awaitChannelFree, execution, pause, type UnitDeps } from './common.js';
 import type { BeatTarget } from './heartbeat.js';
 import { unitLimits } from './timeouts.js';
 
@@ -201,8 +203,10 @@ function tx2Guard(d: UnitDeps, signal: AbortSignal | undefined, btMs: number): {
 }
 
 export interface IngestPortOptions extends Tx3Options {
-  /** BT em ms (prazo total da TX2). Ausente: `DEFAULT_BATCH_TX_MAX_MS`. */
+  /** BT em ms (prazo total da TX2 e da TX3). Ausente: `DEFAULT_BATCH_TX_MAX_MS`. */
   readonly batchTxMaxMs?: number;
+  /** Encerramento pedido (SIGTERM): a TX-F tem uma única execução (SA §9, passo 5). */
+  readonly stopping?: () => boolean;
 }
 
 /**
@@ -252,6 +256,59 @@ export async function runTx2(d: UnitDeps, t: BeatTarget, req: Tx2Request, o: Ing
   }
 }
 
+/* ------------------------------------------------------------------------------------------------------ TX-F */
+
+/** Orçamento da TX-F: 1 + 3 execuções (SA §3.4); no SIGTERM, uma (§9, passo 5). */
+export const TXF_MAX_EXECUTIONS = 4;
+/** Erros contáveis da TX-F com SQLSTATE (§3.4; `57014` conta só aqui, NA-12). */
+const TXF_COUNTABLE_SQLSTATES = new Set(['40P01', '55P03', '57014']);
+
+export interface TxfOptions {
+  /** Uma única execução (SIGTERM). */
+  readonly single: boolean;
+  /** Aleatório da pausa D4-7 (injetado nos testes). */
+  readonly random?: () => number;
+}
+
+/**
+ * TX-F do caminho J (SA §3.4, §3.5, §9). Regra:
+ * 1. espera o canal livre e executa o corpo (CAS da run → fence do job);
+ * 2. `COMMIT` confirmado → `closed` com as linhas do CAS (0 = a run já não era deste dono);
+ * 3. fence do job com 0 linhas → `lost` (ROLLBACK; sem posse nada é escrito; sem nova execução);
+ * 4. contam `40P01`, `55P03`, `57014`, falha de aquisição ou abertura e **resultado desconhecido** (nova execução direta, sem
+ *    releitura: o CAS em `running` é idempotente e a nova execução devolve 0 se a anterior confirmou);
+ * 5. orçamento esgotado, uma execução no SIGTERM ou erro não contável → `gave_up` (nada escrito; a run fica para a regra (a));
+ * 6. a pausa entre execuções (D4-7) **não** é interrompida pelo sinal: a TX-F roda justamente depois do abort.
+ */
+export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: TxfOptions): Promise<TxfResult> {
+  const lim = unitLimits('txf', d.params);
+  const random = o.random ?? Math.random;
+  const max = o.single ? 1 : TXF_MAX_EXECUTIONS;
+  const ev = { job_id: t.jobId, run_id: req.runId, code: req.code, single: o.single };
+  for (let n = 1; ; n++) {
+    { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
+    const outcome = await d.envelope.run(spec(d, 'txf', (tx) => txfBody(tx, { ...req, job: { id: t.jobId, token: t.token } })));
+    if (outcome.status === 'committed') {
+      d.events('job.txf_closed', outcome.value === 1 ? 'info' : 'warn', { ...ev, rows: outcome.value, executions: n });
+      return { kind: 'closed', rows: outcome.value };
+    }
+    if (outcome.status === 'body_failed' && !outcome.unknown && outcome.error instanceof LeaseLostError) {
+      d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause: 'job_fence' });
+      return { kind: 'lost' };
+    }
+    const ex = execution(outcome);
+    const countable = ex.kind === 'unknown'
+      || (ex.kind === 'error' && (ex.sqlstate === undefined ? /^(acquire_|open_group_)/.test(ex.cause) : TXF_COUNTABLE_SQLSTATES.has(ex.sqlstate)));
+    const detail = ex.kind === 'error' ? (ex.sqlstate ?? ex.cause) : ex.kind === 'unknown' ? `unknown:${ex.cause}` : ex.kind;
+    if (!countable || n >= max) {
+      const cause = !countable ? detail : o.single ? `single:${detail}` : `budget:${detail}`;
+      d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause });
+      return { kind: 'gave_up', detail: cause };
+    }
+    await pause(d.clock, tx3PauseMs(n, random));
+  }
+}
+
 /* --------------------------------------------------------------------------------------------------- porto */
 
 /** Controle do porto, só para o runtime (o handler recebe apenas `port`). */
@@ -261,6 +318,14 @@ export interface IngestPortControl {
   tx3State(): Tx3State;
   /** Fecha o porto: nenhuma unidade nova começa (recusa imediata, sem tocar o banco). */
   close(): void;
+  /** Estado da TX-F desta posse (D-H5-1): a TX-F roda no máximo uma vez por posse (módulo ou ciclo, nunca os dois). */
+  txfState(): TxfResult | 'none';
+  /**
+   * TX-F pelo ciclo (D-H5-1): só depois de `close()` e `settled()`, com uma run criada por esta posse, a TX3 em `none` ou
+   * `not_confirmed` e nenhuma TX-F anterior; uma execução; contadores da última publicação do módulo (D-H5-2). Devolve
+   * `skipped` quando não se aplica.
+   */
+  closeRun(code: TxfCode, message: string): Promise<TxfResult | { readonly kind: 'skipped'; readonly reason: string }>;
   /** Espera a unidade em voo terminar (nunca rejeita). */
   settled(): Promise<void>;
 }
@@ -270,6 +335,16 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOption
   let closed = false;
   let tx3: Tx3State = 'none';
   let inFlight: Promise<unknown> = Promise.resolve();
+  let runId: string | null = null; // run criada pela TX1 desta posse
+  let counters: RunCounters = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 }; // última publicação (D-H5-2)
+  let txf: TxfResult | 'none' = 'none';
+  let txfRun: Promise<TxfResult> | null = null;
+  /** Uma TX-F por posse: a segunda chamada recebe o desfecho da primeira (sem nova execução). */
+  const runTxfOnce = (req: TxfRequest, single: boolean): Promise<TxfResult> => {
+    if (!txfRun) txfRun = runTxf(d, t, req, { single, random: o.random }).then((r) => { txf = r; return r; });
+    return txfRun;
+  };
+  const shuttingDown = () => (o.signal?.aborted === true && abortCode(o.signal) === 'shutdown') || o.stopping?.() === true;
   const guarded = <R>(run: () => Promise<R>): Promise<R> => {
     if (closed) return Promise.reject(new IngestPortClosedError('closed'));
     if (tx3 === 'confirmed') return Promise.reject(new IngestPortClosedError('tx3_confirmed')); // nenhuma ingestão nova
@@ -281,7 +356,11 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOption
     path: 'J' as const,
     jobId: t.jobId,
     tx0: (sourceId: string) => guarded(() => runTx0(d, t, sourceId)),
-    tx1: (req: Tx1Request) => guarded(() => runTx1(d, t, req)),
+    tx1: (req: Tx1Request) => guarded(async () => {
+      const r = await runTx1(d, t, req);
+      if (r.kind === 'created') runId = r.run.id;
+      return r;
+    }),
     tx2: (req: Tx2Request) => guarded(() => runTx2(d, t, req, o)),
     tx3: (req: Tx3Request) => guarded(async (): Promise<Tx3Result> => {
       const r = await runTx3(d, t, req, o);
@@ -289,11 +368,26 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOption
       if (r.state === 'confirmed') return { kind: 'confirmed', via: r.via ?? 'committed' };
       throw new Tx3NotConfirmedError(r.state, r.detail);
     }),
+    // TX-F do módulo: nunca com a TX3 confirmada (recusa do `guarded`), indeterminada ou perdida (D-H5-4)
+    txf: (req: TxfRequest) => {
+      if (tx3 === 'indeterminate' || tx3 === 'lost') return Promise.reject(new IngestPortClosedError('tx3_unresolved'));
+      return guarded(() => runTxfOnce(req, req.code === 'shutdown' || shuttingDown()));
+    },
+    report: (c: RunCounters) => { counters = { ...c }; },
   });
   return {
     port,
     tx3State: () => tx3,
     close: () => { closed = true; },
     settled: () => inFlight.then(() => undefined),
+    txfState: () => txf,
+    closeRun: async (code, message) => {
+      if (!closed) return { kind: 'skipped', reason: 'port_open' };
+      await inFlight; // nenhuma unidade em voo pode confirmar depois da decisão
+      if (runId === null) return { kind: 'skipped', reason: 'no_run' };
+      if (tx3 !== 'none' && tx3 !== 'not_confirmed') return { kind: 'skipped', reason: `tx3_${tx3}` };
+      if (txfRun) return { kind: 'skipped', reason: 'txf_done' };
+      return runTxfOnce({ runId, code, message, counters }, true);
+    },
   };
 }

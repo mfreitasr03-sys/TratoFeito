@@ -227,6 +227,8 @@ describe('TJD1 — handler market.ingest com espiões nos pontos J e D (processo
       tx1: async () => { calls.push('tx1'); throw err; },
       tx2: async () => { calls.push('tx2'); throw new Error('inesperado'); },
       tx3: async () => { calls.push('tx3'); throw new Error('inesperado'); },
+      txf: async () => { calls.push('txf'); throw new Error('inesperado'); },
+      report: () => { calls.push('report'); },
     };
     await expect(h({ source: 'tratofeito' }, { jobId: 'job-tjd1', attempt: 1, signal: new AbortController().signal, ingest: port })).rejects.toBe(err);
     expect(calls).toEqual(['tx0', 'tx1']);

@@ -7,14 +7,15 @@
  *
  * O porto D implementa o mesmo contrato do J (`IngestClaimPort`) com o `withTransaction` de `db/pool.ts` (BEGIN simples, sem
  * `SET LOCAL`), sobre os mesmos corpos do módulo `src/worker/bodies/`; a run nasce com `job_id`/token nulos. Uma execução por
- * unidade, sem orçamento, sem releitura e sem prazo BT (são do protocolo).
+ * unidade, sem orçamento, sem releitura e sem prazo BT (são do protocolo), inclusive a TX-F.
  */
 import { withTransaction } from '../../db/pool.js';
 import { tx1Body } from '../../worker/bodies/run-claim.js';
 import { tx2Body } from '../../worker/bodies/run-batch.js';
 import { tx3Body } from '../../worker/bodies/run-finalize.js';
+import { txfBody } from '../../worker/bodies/run-close.js';
 import { releaseOrphanRunsForSource } from '../../worker/bodies/run-orphans.js';
-import type { IngestClaimPort, Tx0Outcome, Tx1Request, Tx1Result, Tx2Request, Tx2Result, Tx3Request, Tx3Result } from '../../shared/ingest-port.js';
+import type { IngestClaimPort, Tx0Outcome, Tx1Request, Tx1Result, Tx2Request, Tx2Result, Tx3Request, Tx3Result, TxfRequest, TxfResult } from '../../shared/ingest-port.js';
 import { claimRun, runSourceWith, type FeedClaim, type RunOptions, type RunResult, type SourceRow } from './ingestion.service.js';
 import { ingestPartnerFeedWith } from './partner-feed.service.js';
 
@@ -37,6 +38,16 @@ export const DIRECT_PATH: IngestClaimPort = Object.freeze({
     await withTransaction((db) => tx3Body(db, { ...req, job: null }));
     return { kind: 'confirmed', via: 'committed' };
   },
+  // TX-F do caminho D (SA §3.5): CAS `job_id IS NULL`, uma execução; erro = ROLLBACK e nada escrito (devolvido, não lançado)
+  txf: async (req: TxfRequest): Promise<TxfResult> => {
+    try {
+      return { kind: 'closed', rows: await withTransaction((db) => txfBody(db, { ...req, job: null })) };
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      return { kind: 'gave_up', detail: typeof code === 'string' ? code : (e as Error)?.name ?? 'erro' };
+    }
+  },
+  report: () => undefined, // sem ciclo no caminho D
 });
 
 /**
