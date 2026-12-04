@@ -81,6 +81,8 @@ export interface Tx3Options {
   readonly signal?: AbortSignal;
   /** Aleatório da pausa (injetado nos testes). */
   readonly random?: () => number;
+  /** BT em ms (prazo total da TX2 e da TX3; SA §6.2). Ausente: `DEFAULT_BATCH_TX_MAX_MS`. */
+  readonly batchTxMaxMs?: number;
 }
 
 /** Desfecho da unidade TX3 com o orçamento e a releitura (`state` ≠ `none`). */
@@ -117,10 +119,19 @@ function interruptiblePause(d: UnitDeps, ms: number, signal?: AbortSignal): Prom
 export async function runTx3(d: UnitDeps, t: BeatTarget, req: Tx3Request, o: Tx3Options = {}): Promise<Tx3Run> {
   const lim = unitLimits('tx3', d.params);
   const random = o.random ?? Math.random;
+  const btMs = o.batchTxMaxMs ?? DEFAULT_BATCH_TX_MAX_MS;
   for (let n = 1; ; n++) {
     { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
-    const outcome = await d.envelope.run(spec(d, 'tx3', (tx) => tx3Body(tx, { ...req, job: { id: t.jobId, token: t.token } })));
+    // BT (SA §6.2; PR 4, H5): antes de cada instrução do corpo, nunca do COMMIT (do envoltório) nem da releitura; o sinal não
+    // interrompe a TX3 (só a pausa entre execuções)
+    const g = txGuard(d, 'tx3', undefined, btMs);
+    const outcome = await d.envelope.run(spec(d, 'tx3', (tx) => tx3Body(g.tx(tx), { ...req, job: { id: t.jobId, token: t.token } })));
     if (outcome.status === 'committed') return { state: 'confirmed', via: 'committed', executions: n };
+    // prazo BT esgotado antes de uma instrução: ROLLBACK conhecido (nada enviado), sem releitura e sem nova execução (§3.4)
+    if (outcome.status === 'body_failed' && !outcome.unknown && outcome.error instanceof TxDeadlineExceededError) {
+      d.events('job.tx3_not_confirmed', 'warn', { job_id: t.jobId, run_id: req.runId, state: 'not_confirmed', executions: n, cause: 'deadline' });
+      return { state: 'not_confirmed', executions: n, detail: 'deadline' };
+    }
     const ex = execution(outcome);
     const fenceMiss = outcome.status === 'body_failed' && !outcome.unknown && outcome.error instanceof RunFenceMissError;
     if (outcome.status === 'body_failed' && !outcome.unknown && outcome.error instanceof LeaseLostError) {
@@ -187,11 +198,11 @@ type Tx2Cause = 'lease_lost' | 'aborted' | 'deadline' | 'unknown' | 'budget' | '
  * com o `ctx.signal` abortado e `TxDeadlineExceededError` com o prazo BT, contado do início do corpo, esgotado. A
  * exceção desfaz o lote inteiro (ROLLBACK pelo envoltório); nenhuma instrução nova é enviada depois dela.
  */
-function tx2Guard(d: UnitDeps, signal: AbortSignal | undefined, btMs: number): { tx: (inner: TxHandle) => TxHandle; check: () => void } {
+function txGuard(d: UnitDeps, unit: 'tx2' | 'tx3', signal: AbortSignal | undefined, btMs: number): { tx: (inner: TxHandle) => TxHandle; check: () => void } {
   let deadline = Number.POSITIVE_INFINITY;
   const check = () => {
     if (signal?.aborted) throw new IngestAbortedError('batch');
-    if (d.clock.time.now() >= deadline) throw new TxDeadlineExceededError('tx2', btMs);
+    if (d.clock.time.now() >= deadline) throw new TxDeadlineExceededError(unit, btMs);
   };
   return {
     tx: (inner) => {
@@ -203,8 +214,6 @@ function tx2Guard(d: UnitDeps, signal: AbortSignal | undefined, btMs: number): {
 }
 
 export interface IngestPortOptions extends Tx3Options {
-  /** BT em ms (prazo total da TX2 e da TX3). Ausente: `DEFAULT_BATCH_TX_MAX_MS`. */
-  readonly batchTxMaxMs?: number;
   /** Encerramento pedido (SIGTERM): a TX-F tem uma única execução (SA §9, passo 5). */
   readonly stopping?: () => boolean;
 }
@@ -232,7 +241,7 @@ export async function runTx2(d: UnitDeps, t: BeatTarget, req: Tx2Request, o: Ing
   for (let n = 1; ; n++) {
     if (o.signal?.aborted) { notConfirmed(n - 1, 'aborted', 'before_execution'); throw new IngestAbortedError('batch'); }
     { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
-    const g = tx2Guard(d, o.signal, btMs);
+    const g = txGuard(d, 'tx2', o.signal, btMs);
     const outcome = await d.envelope.run(spec(d, 'tx2', (tx) => tx2Body(g.tx(tx), { ...req, job: { id: t.jobId, token: t.token }, checkpoint: g.check })));
     if (outcome.status === 'committed') return outcome.value;
     if (outcome.status === 'body_failed' && !outcome.unknown) {
