@@ -359,6 +359,12 @@ describe('Orçamento da TX3 (D-H3-1): 1 + 3, pausa D4-7 provisória, 57014 não 
     await lock.query('BEGIN'); await lock.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
     const ac = new AbortController(); ac.abort();
     expect(await runTx3(h.deps, job, req(run.id), { signal: ac.signal, random: ZERO })).toEqual({ state: 'not_confirmed', executions: 1, detail: 'signal' });
+    // sinal abortado DURANTE a pausa (≈ 250 ms): a pausa termina na hora, sem nova execução
+    const ac2 = new AbortController();
+    let paused = 0;
+    const p = runTx3(h.deps, job, req(run.id), { signal: ac2.signal, random: () => { paused = Date.now(); setTimeout(() => ac2.abort(), 30); return 0.999; } });
+    expect(await p).toEqual({ state: 'not_confirmed', executions: 1, detail: 'signal' });
+    expect(Date.now() - paused).toBeLessThan(200);
     await lock.query('ROLLBACK');
     expect(await runRow(run.id)).toMatchObject({ status: 'running' });
   });
