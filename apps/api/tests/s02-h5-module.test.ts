@@ -154,7 +154,8 @@ describe('TO7/TO9/TO10 — exceção depois da TX1 → TX-F pelo porto (caminho 
     await expect(runSourceForJob(s.code, port)).rejects.toThrow(/falha injetada no lote/);
     expect(reports).toEqual([{ seen: 2, created: 2, updated: 0, priceChanges: 0, rejected: 0 }]); // só o lote confirmado
     const [run] = await jobRuns(job.jobId);
-    expect(run).toMatchObject({ status: 'failed', error_code: 'error', error_message: expect.stringMatching(/^tx2: falha injetada no lote/), seen_count: 3, created_count: 2 });
+    // D-E3: só o lote confirmado (E1, E2); o E3 do lote desfeito não entra em seen
+    expect(run).toMatchObject({ status: 'failed', error_code: 'error', error_message: expect.stringMatching(/^tx2: falha injetada no lote/), seen_count: 2, created_count: 2, rejected_count: 0 });
     expect(await metrics(run.id)).toEqual([{ coverage: 'incomplete', created: 2 }]);
     expect(await listings(s.id)).toEqual(['E1', 'E2']);
   });
@@ -267,5 +268,87 @@ describe('TO7/TO9/TO10 — exceção depois da TX1 → TX-F pelo porto (caminho 
     adapterFor(d.code, new Pages(d.code, [['D1']], () => { throw new Error('falha D'); }));
     await expect(runSource(d.code)).rejects.toThrow('falha D');
     expect((await admin.query('SELECT status, error_code, job_id FROM market_ingestion_runs WHERE source_id = $1', [d.id])).rows).toEqual([{ status: 'failed', error_code: 'error', job_id: null }]);
+  });
+});
+
+/* ----------------------------------------------------------------------------------------------- D-E3 (contadores) */
+/** Itens com prefixo `X` são rejeitados na normalização (somam `rejected` antes da TX2). */
+class RejectingPages extends Pages {
+  override normalize(raw: unknown): CandidateListing {
+    if ((raw as string).startsWith('X')) throw new Error(`item inválido ${raw as string}`);
+    return super.normalize(raw);
+  }
+}
+const failFrom = (sourceId: string) => admin.query('INSERT INTO public.tf_test_h5m_ctl (source_id, fail_listing) VALUES ($1, true) ON CONFLICT (source_id) DO UPDATE SET fail_listing = true', [sourceId]);
+const counts = async (jobId: string) => (await admin.query(
+  'SELECT seen_count AS seen, created_count AS created, updated_count AS updated, price_changes AS "priceChanges", rejected_count AS rejected FROM market_ingestion_runs WHERE job_id = $1', [jobId])).rows[0];
+
+describe('D-E3 — a TX-F do módulo grava só os contadores do último lote confirmado (como a do ciclo)', () => {
+  it('lote desfeito não entra em seen nem rejected; o lote anterior confirmado continua contado (inclusive seus rejeitados)', async () => {
+    const h = units();
+    const s = await sourceRow();
+    // página 1: E1 válido + XR1 rejeitado (confirmada); página 2: E2 válido + XR2, XR3 rejeitados (lote desfeito)
+    adapterFor(s.code, new RejectingPages(s.code, [['E1', 'XR1'], ['E2', 'XR2', 'XR3']], async (i) => { if (i === 1) await failFrom(s.id); }));
+    const job = await ownedJob();
+    await expect(runSourceForJob(s.code, createIngestPort(h.deps, job).port)).rejects.toThrow(/falha injetada no lote/);
+    // em memória o laço chegou a seen 5 / rejected 3; persistido: só a página 1
+    expect(await counts(job.jobId)).toEqual({ seen: 2, created: 1, updated: 0, priceChanges: 0, rejected: 1 });
+    expect((await jobRuns(job.jobId))[0]).toMatchObject({ status: 'failed', error_code: 'error' });
+    expect(await listings(s.id)).toEqual(['E1']);
+  });
+
+  it('nenhum lote confirmado → contadores zerados (o primeiro lote é desfeito; seus vistos e rejeitados não entram)', async () => {
+    const h = units();
+    const s = await sourceRow();
+    await failFrom(s.id);
+    adapterFor(s.code, new RejectingPages(s.code, [['E1', 'E2', 'XR1']]));
+    const job = await ownedJob();
+    await expect(runSourceForJob(s.code, createIngestPort(h.deps, job).port)).rejects.toThrow(/falha injetada no lote/);
+    expect(await counts(job.jobId)).toEqual({ seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 });
+    expect(await listings(s.id)).toEqual([]);
+  });
+
+  it('exceção fora do lote depois de lotes confirmados (fetch da página 3) → os contadores confirmados, idênticos à última publicação', async () => {
+    const h = units();
+    const s = await sourceRow();
+    adapterFor(s.code, new RejectingPages(s.code, [['E1', 'XR1'], ['E2'], ['E3']], (i) => { if (i === 2) throw new Error('fetch falhou'); }));
+    const job = await ownedJob();
+    const base = createIngestPort(h.deps, job).port;
+    const reports: RunCounters[] = [];
+    await expect(runSourceForJob(s.code, { ...base, report: (c) => { reports.push(c); base.report(c); } })).rejects.toThrow('fetch falhou');
+    expect(reports).toHaveLength(2);
+    expect(await counts(job.jobId)).toEqual(reports[1]);
+    expect(reports[1]).toEqual({ seen: 3, created: 2, updated: 0, priceChanges: 0, rejected: 1 });
+  });
+
+  it('consistência: a mesma falha fechada pelo módulo e pelo ciclo (closeRun) grava os mesmos contadores', async () => {
+    const h = units();
+    const scenario = async (closeBy: 'module' | 'cycle') => {
+      const s = await sourceRow();
+      const job = await ownedJob();
+      const ctl = createIngestPort(h.deps, job);
+      adapterFor(s.code, new RejectingPages(s.code, [['E1', 'XR1'], ['E2', 'XR2']], async (i) => { if (i === 1) await failFrom(s.id); }));
+      // ciclo: o porto é fechado logo depois do lote desfeito, antes de o módulo tentar a TX-F (que é então recusada)
+      const port: JobIngestPort = closeBy === 'module' ? ctl.port
+        : { ...ctl.port, tx2: async (r) => { try { return await ctl.port.tx2(r); } catch (e) { ctl.close(); throw e; } } };
+      await expect(runSourceForJob(s.code, port)).rejects.toThrow(/falha injetada no lote/);
+      if (closeBy === 'cycle') {
+        expect(ctl.txfState()).toBe('none'); // o módulo não fechou
+        expect(await ctl.closeRun('shutdown', 'ciclo')).toEqual({ kind: 'closed', rows: 1 });
+      }
+      return counts(job.jobId);
+    };
+    const byModule = await scenario('module');
+    const byCycle = await scenario('cycle');
+    expect(byModule).toEqual({ seen: 2, created: 1, updated: 0, priceChanges: 0, rejected: 1 });
+    expect(byCycle).toEqual(byModule);
+  });
+
+  it('caminho D inalterado (sem ciclo nem publicação): a TX-F D continua com os contadores em memória do laço', async () => {
+    const s = await sourceRow();
+    adapterFor(s.code, new RejectingPages(s.code, [['E1'], ['E2', 'XR2']], async (i) => { if (i === 1) await failFrom(s.id); }));
+    await expect(runSource(s.code)).rejects.toThrow(/falha injetada no lote/);
+    expect((await admin.query('SELECT status, error_code, seen_count AS seen, created_count AS created, rejected_count AS rejected FROM market_ingestion_runs WHERE source_id = $1', [s.id])).rows)
+      .toEqual([{ status: 'failed', error_code: 'error', seen: 3, created: 1, rejected: 1 }]);
   });
 });

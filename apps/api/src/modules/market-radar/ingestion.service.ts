@@ -106,6 +106,9 @@ export interface RunOptions {
  * O núcleo recebe o porto explicitamente (TX0–TX3), sem porto padrão: o caminho J o recebe do `ctx` (`runSourceForJob`); o caminho D
  * (testes e scripts) fica em `ingestion.direct.ts`, que nenhum módulo de `src/` importa (S5).
  */
+/** Porto do caminho J (tem `path: 'J'`); o porto D não tem. */
+const isJobPort = (p: IngestClaimPort): p is JobIngestPort => (p as Partial<JobIngestPort>).path === 'J';
+
 /** Caminho J (SA §1; PR 4, H2): TX0 e TX1 pelas unidades do protocolo, pelo porto do `ctx` (D4-8). */
 export function runSourceForJob(code: string, port: JobIngestPort, opts: RunOptions = {}): Promise<RunResult | AlreadyConfirmed> {
   return runSourceWith(code, opts, port, port.jobId);
@@ -138,6 +141,9 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const c: Counters = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 };
+  // Contadores do último lote confirmado (D-E3): a TX-F do caminho J grava só estes, como a do ciclo (D-H5-2). Lote desfeito ou
+  // página não confirmada não entram, nem em `seen`/`rejected`, somados em `c` antes da TX2. O caminho D mantém `c` (sem ciclo).
+  let confirmed: Counters = { ...c };
 
   if (!isRunnable(source)) {
     await audit({ actorId: opts.actorId, action: 'market.ingest_blocked', entityType: 'market_source', entityId: source.id, data: { code, terms: source.terms_status, enabled: source.enabled } });
@@ -188,9 +194,10 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
   const close = async (e: unknown) => {
     const txf = txfCodeFor(e, opts.signal);
     const ev = { source: code, runId: run.id, jobId, stage, err: (e as Error)?.name };
+    const counters = isJobPort(port) ? { ...confirmed } : { ...c };
     if (txf === null) { logger.warn({ event: 'market.ingest_not_closed', ...ev }, 'run não fechada pela TX-F (TX3 sem posse ou indeterminada, ou porto fechado)'); return; }
     let r: TxfResult;
-    try { r = await port.txf({ runId: run.id, code: txf, message: `${stage}: ${(e as Error)?.message ?? String(e)}`, counters: { ...c } }); }
+    try { r = await port.txf({ runId: run.id, code: txf, message: `${stage}: ${(e as Error)?.message ?? String(e)}`, counters }); }
     catch (x) { logger.warn({ event: 'market.ingest_not_closed', ...ev, cause: (x as Error)?.name }, 'TX-F não executada'); return; }
     logger.warn({ event: 'market.ingest_closed', ...ev, code: txf, result: r }, 'run fechada pela TX-F');
     if (r.kind === 'closed' && r.rows === 1) await record('stopped_early', false);
@@ -215,7 +222,8 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
     const apply = (r: Tx2Result) => {
       c.created += r.created; c.updated += r.updated; c.priceChanges += r.priceChanges;
       if (probe) for (const o of r.observations) { if (o.kind === 'new') probe.newListing(); else probe.existing(o.prior, o.available, o.at); }
-      port.report({ ...c });
+      confirmed = { ...c };
+      port.report({ ...confirmed });
     };
     try {
       while (pages < maxPages) {
