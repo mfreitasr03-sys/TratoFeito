@@ -343,3 +343,125 @@ describe('TX-F no caminho D e no porto (D-H5-1): uma TX-F por posse; recusas', (
     expect(abortCode(undefined)).toBe('lease_lost');
   });
 });
+
+/* ------------------------------------------------------------------------------------------------ D1 (SIGTERM durante a TX-F) */
+/**
+ * D1: uma TX-F iniciada antes do SIGTERM conclui a execução em curso, mas nenhuma execução nova começa depois do pedido (nem
+ * depois da pausa). Sem `sleep` arbitrário: o pedido de encerramento é ligado (a) durante a espera de lock da 1ª execução,
+ * observada em `pg_stat_activity`; (b) dentro do aleatório da pausa, chamado exatamente quando a pausa começa; (c) no
+ * instante em que o proxy derruba a conexão. Tudo pelo porto, com o `stopping` real do runtime (`IngestPortOptions`).
+ */
+describe('D1 — SIGTERM durante uma TX-F de várias execuções: nenhuma execução nova depois do pedido', () => {
+  const lockWaits = async (app: string) => (await admin.query(
+    "SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'", [app])).rows[0].n;
+  const casCount = (rec: ReturnType<typeof installPgRecorder>, app: string) => rec.queries.filter((q) => q.client.applicationName === app && q.text === TXF_RUN_CAS_J_SQL).length;
+
+  it('SIGTERM antes da primeira execução: a TX-F do passo 5 tem uma única execução (SA §9) e nenhuma nova', async () => {
+    const h = units(P({ lockTimeoutMs: 300 }));
+    const { job, run } = await jRun(h);
+    const lk = await lockClient();
+    await lk.query('BEGIN'); await lk.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
+    const ctl = createIngestPort(h.deps, job, { random: ZERO, stopping: () => true });
+    const rec = installPgRecorder();
+    try {
+      expect(await ctl.port.txf(req(run.id))).toEqual({ kind: 'gave_up', detail: 'single:55P03' });
+      expect(casCount(rec, h.app)).toBe(1);
+    } finally { rec.uninstall(); await lk.query('ROLLBACK'); }
+    expect(await runRow(run.id)).toMatchObject({ status: 'running' });
+  });
+
+  it('SIGTERM durante a 1ª execução (espera de lock): ela termina (55P03); nenhuma 2ª execução; nada escrito', async () => {
+    const h = units(P({ lockTimeoutMs: 1500, statementTimeoutMs: 10_000 }));
+    const { job, run } = await jRun(h);
+    const lk = await lockClient();
+    await lk.query('BEGIN'); await lk.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
+    let stopping = false;
+    let pauses = 0;
+    const ctl = createIngestPort(h.deps, job, { random: () => { pauses++; return 0; }, stopping: () => stopping });
+    const rec = installPgRecorder();
+    try {
+      const p = ctl.port.txf(req(run.id)); // começa sem encerramento: orçamento de 4
+      await expect.poll(() => lockWaits(h.app), { timeout: 5000, interval: 25 }).toBe(1);
+      stopping = true;
+      expect(await p).toEqual({ kind: 'gave_up', detail: 'shutdown:55P03' });
+      expect(casCount(rec, h.app)).toBe(1);
+      expect(pauses).toBe(0); // pedido antes da pausa: nem pausa
+    } finally { rec.uninstall(); await lk.query('ROLLBACK'); }
+    expect(h.cap.named('job.txf_not_confirmed').map((e) => [e.fields.single, e.fields.executions, e.fields.cause])).toEqual([[false, 1, 'shutdown:55P03']]);
+    expect(await runRow(run.id)).toMatchObject({ status: 'running' });
+  });
+
+  it('SIGTERM durante a 1ª execução que acaba confirmando: o resultado conhecido é preservado (closed, 1 linha)', async () => {
+    const h = units(P({ lockTimeoutMs: 5000, statementTimeoutMs: 10_000 }));
+    const { job, run } = await jRun(h);
+    const lk = await lockClient();
+    await lk.query('BEGIN'); await lk.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
+    let stopping = false;
+    const ctl = createIngestPort(h.deps, job, { random: ZERO, stopping: () => stopping });
+    const p = ctl.port.txf(req(run.id));
+    await expect.poll(() => lockWaits(h.app), { timeout: 5000, interval: 25 }).toBe(1);
+    stopping = true;
+    await lk.query('ROLLBACK'); // a execução em curso segue e confirma
+    expect(await p).toEqual({ kind: 'closed', rows: 1 });
+    expect(ctl.txfState()).toEqual({ kind: 'closed', rows: 1 });
+    expect(await runRow(run.id)).toMatchObject({ status: 'failed', error_code: 'error', seen_count: 7 });
+  });
+
+  it('SIGTERM durante a pausa entre execuções: a pausa termina sem iniciar a 2ª execução', async () => {
+    const h = units(P({ lockTimeoutMs: 300 }));
+    const { job, run } = await jRun(h);
+    const lk = await lockClient();
+    await lk.query('BEGIN'); await lk.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
+    let stopping = false;
+    let pauses = 0;
+    // o aleatório é chamado no início da pausa: o pedido chega ali; pausa real > 0 (0,5 × 250 ms)
+    const ctl = createIngestPort(h.deps, job, { random: () => { pauses++; stopping = true; return 0.5; }, stopping: () => stopping });
+    const rec = installPgRecorder();
+    try {
+      expect(await ctl.port.txf(req(run.id))).toEqual({ kind: 'gave_up', detail: 'shutdown:55P03' });
+      expect(pauses).toBe(1);
+      expect(casCount(rec, h.app)).toBe(1);
+    } finally { rec.uninstall(); await lk.query('ROLLBACK'); }
+    expect(await runRow(run.id)).toMatchObject({ status: 'running' });
+  });
+
+  it('SIGTERM no resultado desconhecido da 1ª execução: sem nova execução direta (run fica para a regra (a))', async () => {
+    let stopping = false;
+    const st = { marked: new Set<number>(), dropped: false };
+    const proxy = await startPgProxy(testDbTarget(), {
+      onClientMessage: (conn, _m, text) => {
+        if (text === TXF_RUN_CAS_J_SQL && !st.dropped) st.marked.add(conn.id);
+        if (text === 'COMMIT' && st.marked.has(conn.id) && !st.dropped) { st.dropped = true; stopping = true; return 'close'; }
+        return 'pass';
+      },
+    });
+    closers.push({ close: () => proxy.close() });
+    const h = units(P(), proxy);
+    const { job, run } = await jRun(h);
+    const ctl = createIngestPort(h.deps, job, { random: ZERO, stopping: () => stopping });
+    const rec = installPgRecorder();
+    try {
+      const r = await ctl.port.txf(req(run.id));
+      expect(r.kind).toBe('gave_up');
+      expect((r as { detail: string }).detail).toMatch(/^shutdown:unknown:/);
+      expect(casCount(rec, h.app)).toBe(1);
+    } finally { rec.uninstall(); }
+    expect(st.dropped).toBe(true);
+    expect(await runRow(run.id)).toMatchObject({ status: 'running' }); // COMMIT nunca chegou ao servidor
+  });
+
+  it('sem SIGTERM (stopping falso o tempo todo): orçamento normal de 4 execuções', async () => {
+    const h = units(P({ lockTimeoutMs: 300 }));
+    const { job, run } = await jRun(h);
+    const lk = await lockClient();
+    await lk.query('BEGIN'); await lk.query('SELECT 1 FROM market_ingestion_runs WHERE id = $1 FOR UPDATE', [run.id]);
+    let asked = 0;
+    const ctl = createIngestPort(h.deps, job, { random: ZERO, stopping: () => { asked++; return false; } });
+    const rec = installPgRecorder();
+    try {
+      expect(await ctl.port.txf(req(run.id))).toEqual({ kind: 'gave_up', detail: 'budget:55P03' });
+      expect(casCount(rec, h.app)).toBe(4);
+      expect(asked).toBeGreaterThanOrEqual(6); // consultado antes e depois de cada uma das 3 pausas
+    } finally { rec.uninstall(); await lk.query('ROLLBACK'); }
+  });
+});

@@ -277,6 +277,11 @@ export interface TxfOptions {
   readonly single: boolean;
   /** Aleatório da pausa D4-7 (injetado nos testes). */
   readonly random?: () => number;
+  /**
+   * Encerramento pedido (SIGTERM; D1): consultado antes e depois de cada pausa. Com ele verdadeiro, nenhuma execução nova
+   * começa; a execução em curso termina normalmente.
+   */
+  readonly stopping?: () => boolean;
 }
 
 /**
@@ -287,13 +292,19 @@ export interface TxfOptions {
  * 4. contam `40P01`, `55P03`, `57014`, falha de aquisição ou abertura e **resultado desconhecido** (nova execução direta, sem
  *    releitura: o CAS em `running` é idempotente e a nova execução devolve 0 se a anterior confirmou);
  * 5. orçamento esgotado, uma execução no SIGTERM ou erro não contável → `gave_up` (nada escrito; a run fica para a regra (a));
- * 6. a pausa entre execuções (D4-7) **não** é interrompida pelo sinal: a TX-F roda justamente depois do abort.
+ * 6. a pausa entre execuções (D4-7) **não** é interrompida pelo sinal: a TX-F roda justamente depois do abort;
+ * 7. encerramento (D1): uma TX-F iniciada antes do SIGTERM conclui a execução em curso, mas nenhuma execução nova começa
+ *    depois do pedido (conferido antes e depois da pausa) → `gave_up` com `shutdown:<detalhe>`, nada escrito.
  */
 export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: TxfOptions): Promise<TxfResult> {
   const lim = unitLimits('txf', d.params);
   const random = o.random ?? Math.random;
   const max = o.single ? 1 : TXF_MAX_EXECUTIONS;
   const ev = { job_id: t.jobId, run_id: req.runId, code: req.code, single: o.single };
+  const stopped = (n: number, detail: string): TxfResult => {
+    d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause: `shutdown:${detail}` });
+    return { kind: 'gave_up', detail: `shutdown:${detail}` };
+  };
   for (let n = 1; ; n++) {
     { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
     const outcome = await d.envelope.run(spec(d, 'txf', (tx) => txfBody(tx, { ...req, job: { id: t.jobId, token: t.token } })));
@@ -314,7 +325,9 @@ export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: Txf
       d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause });
       return { kind: 'gave_up', detail: cause };
     }
+    if (o.stopping?.()) return stopped(n, detail);
     await pause(d.clock, tx3PauseMs(n, random));
+    if (o.stopping?.()) return stopped(n, detail);
   }
 }
 
@@ -350,7 +363,7 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOption
   let txfRun: Promise<TxfResult> | null = null;
   /** Uma TX-F por posse: a segunda chamada recebe o desfecho da primeira (sem nova execução). */
   const runTxfOnce = (req: TxfRequest, single: boolean): Promise<TxfResult> => {
-    if (!txfRun) txfRun = runTxf(d, t, req, { single, random: o.random }).then((r) => { txf = r; return r; });
+    if (!txfRun) txfRun = runTxf(d, t, req, { single, random: o.random, stopping: shuttingDown }).then((r) => { txf = r; return r; });
     return txfRun;
   };
   const shuttingDown = () => (o.signal?.aborted === true && abortCode(o.signal) === 'shutdown') || o.stopping?.() === true;
