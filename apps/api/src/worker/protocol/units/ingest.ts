@@ -278,8 +278,8 @@ export interface TxfOptions {
   /** Aleatório da pausa D4-7 (injetado nos testes). */
   readonly random?: () => number;
   /**
-   * Encerramento pedido (SIGTERM; D1): consultado antes e depois de cada pausa. Com ele verdadeiro, nenhuma execução nova
-   * começa; a execução em curso termina normalmente.
+   * Encerramento pedido (SIGTERM; D1): consultado antes de cada pausa e imediatamente antes de cada execução nova. Com ele
+   * verdadeiro, nenhuma execução nova começa; a execução em curso termina normalmente.
    */
   readonly stopping?: () => boolean;
 }
@@ -294,7 +294,8 @@ export interface TxfOptions {
  * 5. orçamento esgotado, uma execução no SIGTERM ou erro não contável → `gave_up` (nada escrito; a run fica para a regra (a));
  * 6. a pausa entre execuções (D4-7) **não** é interrompida pelo sinal: a TX-F roda justamente depois do abort;
  * 7. encerramento (D1): uma TX-F iniciada antes do SIGTERM conclui a execução em curso, mas nenhuma execução nova começa
- *    depois do pedido (conferido antes e depois da pausa) → `gave_up` com `shutdown:<detalhe>`, nada escrito.
+ *    depois do pedido (conferido antes da pausa e, sem `await` intermediário, logo antes de cada execução nova) →
+ *    `gave_up` com `shutdown:<detalhe>`, nada escrito.
  */
 export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: TxfOptions): Promise<TxfResult> {
   const lim = unitLimits('txf', d.params);
@@ -305,8 +306,13 @@ export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: Txf
     d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause: `shutdown:${detail}` });
     return { kind: 'gave_up', detail: `shutdown:${detail}` };
   };
+  let last = '';
   for (let n = 1; ; n++) {
     { const w = awaitChannelFree(d, lim.channel); if (w) await w; }
+    // Linearização (D1): a leitura do encerramento e a reserva do canal por `envelope.run` ficam na mesma fatia síncrona,
+    // sem nenhum `await` entre as duas; um SIGTERM durante a pausa ou a espera do canal impede a execução nova. A 1ª
+    // execução é permitida (D-L1): é a única depois do sinal, como a TX-F `shutdown` do passo 5 da SA §9.
+    if (n > 1 && o.stopping?.()) return stopped(n - 1, last);
     const outcome = await d.envelope.run(spec(d, 'txf', (tx) => txfBody(tx, { ...req, job: { id: t.jobId, token: t.token } })));
     if (outcome.status === 'committed') {
       d.events('job.txf_closed', outcome.value === 1 ? 'info' : 'warn', { ...ev, rows: outcome.value, executions: n });
@@ -325,9 +331,9 @@ export async function runTxf(d: UnitDeps, t: BeatTarget, req: TxfRequest, o: Txf
       d.events('job.txf_not_confirmed', 'warn', { ...ev, executions: n, cause });
       return { kind: 'gave_up', detail: cause };
     }
+    last = detail;
     if (o.stopping?.()) return stopped(n, detail);
     await pause(d.clock, tx3PauseMs(n, random));
-    if (o.stopping?.()) return stopped(n, detail);
   }
 }
 
