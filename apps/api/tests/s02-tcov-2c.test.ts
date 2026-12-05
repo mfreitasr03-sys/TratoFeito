@@ -71,7 +71,8 @@ afterAll(async () => {
 
 // PR 3 (G3, D3-7): o mesmo estímulo passa a cobrir os 13 tipos (o ciclo da manutenção roda também orphan_release,
 // schedules_enqueue e probe_cleanup); fixtures novas para que cada passo escreva, e R3 com as tabelas deles
-describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () => {
+// PR 4 (H2–H5, incremental): tx0, tx1, tx2, tx3 e txf, pelo porto do ctx num handler do caminho J (os 18 tipos entregues)
+describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role hostil', () => {
   it('R1–R4 sem violação; R3 registra só escritas da role hostil com a abertura da unidade; R4 observa exatamente UNIT_KINDS', async () => {
     // fixture (antes do marco): um job por caminho, todos pela conexão de fixture
     const f = await fixtureClient();
@@ -83,6 +84,7 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
         if (extra) await f.query(extra, [ids[k]]);
       };
       // a ordem de run_at define a ordem dos claims (o mais antigo primeiro)
+      await ins('_ingest_tx0_tx1____', 's02.tcov_ingest'); // PR 4 (H2): o primeiro a ser reivindicado
       await ins('a_completed_______', 's02.tcov');
       await ins('b_failed_________', 's02.tcov_fail');
       await ins('c_regular_______', 's02.tcov');
@@ -91,7 +93,10 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
       await ins('f_revgrace___', 's02.tcov');
       await ins('g_recovery', 's02.tcov', "UPDATE jobs SET status='running', attempts=1, locked_at = now() - interval '1 hour', locked_by='morto' WHERE id = $1");
       // PR 3: run legada de mais de 60 min (orphan_release), agenda vencida (schedules_enqueue), linha antiga da sonda (probe_cleanup)
-      await f.query("DELETE FROM market_sources WHERE code = 'tcov-g3'; DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = false");
+      await f.query("DELETE FROM market_sources WHERE code IN ('tcov-g3', 'tcov-h2'); DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = false");
+      // PR 4 (H2): fonte da TX0/TX1, com run legada de mais de 60 min (a TX0 a libera; a TX1 cria a run do job)
+      ids.srcH2 = (await f.query("INSERT INTO market_sources (code, name, kind) VALUES ('tcov-h2', 'TCOV H2', 'internal') RETURNING id")).rows[0].id;
+      ids.runH2 = (await f.query("INSERT INTO market_ingestion_runs (source_id, status, started_at) VALUES ($1, 'running', now() - interval '2 hours') RETURNING id", [ids.srcH2])).rows[0].id;
       const src = (await f.query("INSERT INTO market_sources (code, name, kind) VALUES ('tcov-g3', 'TCOV', 'internal') RETURNING id")).rows[0].id;
       ids.run = (await f.query("INSERT INTO market_ingestion_runs (source_id, status, started_at) VALUES ($1, 'running', now() - interval '2 hours') RETURNING id", [src])).rows[0].id;
       await f.query("INSERT INTO job_schedules (name, type, interval_seconds) VALUES ('tcov-g3', 's02.tcov_sched', 60)");
@@ -112,7 +117,19 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
       r = runtimeHarness({
         params: smallParams({ leaseSeconds: 30, heartbeatSeconds: 5, heartbeatLockTimeoutMs: 300, heartbeatQueryTimeoutMs: 1000, selfFenceSeconds: 2 }),
         workerId: ('tcov' + (await import('../src/worker/protocol/app-id.js')).generateWorkerId()).slice(0, 26),
-        handlers: (t) => (t === 's02.tcov_fail' ? async () => { throw new Error('falha TCOV'); } : t === 's02.tcov' || t === 's02.tcov_warn' ? async () => {} : undefined),
+        handlers: (t) => (t === 's02.tcov_fail' ? async () => { throw new Error('falha TCOV'); } : t === 's02.tcov' || t === 's02.tcov_warn' ? async () => {}
+          : t === 's02.tcov_ingest' ? async (_p, c) => { // PR 4 (H2): só unidades pelo porto do ctx, nenhuma consulta fora delas
+            expect(await c.ingest.tx0(ids.srcH2)).toMatchObject({ kind: 'committed', stale: 1 });
+            const r1 = await c.ingest.tx1({ sourceId: ids.srcH2, uploadId: null });
+            if (r1.kind !== 'created') throw new Error(r1.kind);
+            // PR 4 (H4): tx2 pelo porto (lote vazio: só o fence (1)–(3), nenhuma escrita)
+            expect(await c.ingest.tx2({ runId: r1.run.id, sourceId: ids.srcH2, items: [], sourceAsOf: null })).toEqual({ created: 0, updated: 0, priceChanges: 0, observations: [] });
+            // PR 4 (H5): txf pelo porto sobre a run legada (já liberada pela TX0, sem job): CAS com 0 linhas, nenhuma escrita
+            expect(await c.ingest.txf({ runId: ids.runH2, code: 'error', message: 'tcov', counters: { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 } })).toEqual({ kind: 'closed', rows: 0 });
+            // PR 4 (H3): tx3 pelo porto (desfecho de negócio sem upload, ausências nem retry)
+            expect(await c.ingest.tx3({ runId: r1.run.id, status: 'succeeded', complete: false, errorCode: null, errorMessage: null,
+              counters: { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 }, upload: null, absences: null, retry: null })).toEqual({ kind: 'confirmed', via: 'committed' });
+          } : undefined),
         driver,
       });
       // probe
@@ -120,6 +137,8 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
       gate.recordSweep({ ok: true, orphanFound: false, startedAt: r.clock.time.now() });
       const ctl = createTestPauseController({ clock: r.clock, gate, orphans: r.orphans, events: r.cap.events, params: r.params }, {});
       expect(await new PauseProbe({ envelope: r.envelope, controller: ctl, params: r.params, workerId: r.workerId }).runOnce()).toMatchObject({ status: 'committed' });
+      // PR 4 (H2): tx0 e tx1 pelo handler do caminho J (job _ingest)
+      expect((await r.loop.step())).toMatchObject({ kind: 'cycle', cycle: { kind: 'completed' } });
       // claim + heartbeat_initial + heartbeat + revoke_complete (job a), revoke_fail (job b), heartbeat regular (job c)
       expect((await r.loop.step()).kind).toBe('cycle');
       expect((await r.loop.step())).toMatchObject({ kind: 'cycle', cycle: { kind: 'failed' } });
@@ -156,6 +175,11 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
     expect(await st('f_revgrace___')).toMatchObject({ status: 'queued' });
     expect(await st('g_recovery')).toMatchObject({ status: 'queued' });
     expect((await admin.query('SELECT error_code FROM market_ingestion_runs WHERE id = $1', [ids.run])).rows[0].error_code).toBe('stale');
+    // PR 4 (H2, H3): a TX0 liberou a legada; a TX1 criou a run do job e a TX3 a finalizou (a manutenção não a toca)
+    expect(await st('_ingest_tx0_tx1____')).toMatchObject({ status: 'succeeded' });
+    expect((await admin.query('SELECT error_code FROM market_ingestion_runs WHERE id = $1', [ids.runH2])).rows[0].error_code).toBe('stale');
+    expect((await admin.query('SELECT status, error_code, job_id FROM market_ingestion_runs WHERE source_id = $1 AND id <> $2', [ids.srcH2, ids.runH2])).rows)
+      .toEqual([{ status: 'succeeded', error_code: null, job_id: ids['_ingest_tx0_tx1____'] }]);
     expect((await admin.query("SELECT count(*)::int AS n FROM jobs WHERE dedup_key = 'schedule:tcov-g3'")).rows[0].n).toBe(1);
     expect((await admin.query("SELECT count(*)::int AS n FROM worker_commit_probe WHERE worker_id = 'tcovold'")).rows[0].n).toBe(0);
 
@@ -170,7 +194,7 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
     expect(new Set(ctx.log.flatMap((q) => (q.ctx?.kind === 'unit' ? [q.ctx.unitKind] : [])))).toEqual(new Set(UNIT_KINDS));
     // R4 negativo: sem o estímulo da recuperação, o tipo falta
     expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === 'recovery')))).toEqual(['recovery']);
-    for (const k of ['orphan_release', 'schedules_enqueue', 'probe_cleanup'] as const) {
+    for (const k of ['orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1', 'tx2', 'tx3', 'txf'] as const) {
       expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === k)))).toEqual([k]);
     }
     // R3
@@ -183,6 +207,6 @@ describe('TCOV (PR 2c, ampliado no PR 3) — os 13 tipos com a role hostil', () 
       expect(row.idle_in_transaction_session_timeout).not.toBe('0');
     }
     expect(new Set(rows.map((x) => x.table_name))).toEqual(new Set(['jobs', 'worker_commit_probe', 'market_ingestion_runs', 'job_schedules']));
-    await admin.query("DELETE FROM market_sources WHERE code = 'tcov-g3'; DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = true");
+    await admin.query("DELETE FROM market_sources WHERE code IN ('tcov-g3', 'tcov-h2'); DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = true");
   }, 90_000);
 });

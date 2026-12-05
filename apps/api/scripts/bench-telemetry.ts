@@ -20,7 +20,7 @@ const REPS = Number(process.argv[3] ?? 5);
 const PAGE = 500;
 
 const { pool } = await import('../src/db/pool.js');
-const { runSource } = await import('../src/modules/market-radar/ingestion.service.js');
+const { runSource } = await import('../src/modules/market-radar/ingestion.direct.js');
 const { registerAdapter, unregisterAdapter } = await import('../src/modules/market-radar/sources/registry.js');
 const { captureFreshnessSnapshots, getTelemetry } = await import('../src/modules/market-radar/telemetry.service.js');
 const { RunProbe } = await import('../src/modules/market-radar/telemetry.js');

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
 import { evaluateAllRules } from '../src/modules/market-radar/alerts.service.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { addMember, api, auth, makeMarketSource, makeStore, publishVehicle, register, seedMarketListings, uniq, type Session } from './helpers.js';
 
 // Todos os anúncios abaixo são SINTÉTICOS e existem só nestes testes.

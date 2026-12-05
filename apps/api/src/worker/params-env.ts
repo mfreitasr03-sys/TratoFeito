@@ -5,9 +5,9 @@ import { DEFAULT_PROTOCOL_PARAMS, type ProtocolParams } from './protocol/params.
  *
  * Fora do protocolo (`src/worker/protocol` não lê ambiente; L10): este módulo lê as variáveis, aplica as regras
  * individuais e cruzadas e devolve o conjunto exato de violações. `readPr2Params`/`checkPr2Rules`: só as regras do
- * PR 2 (coluna "Esperado no PR 2" da matriz V1–V13, TP2). `readWorkerParams` (PR 3, a que o boot usa): as do PR 2
- * mais R-MI, R-MJ, R-SG e R-HP (coluna "No PR 3", TP2-PR3). Regras de PRs seguintes não são lidas nem aplicadas:
- * R-BT, C2 (PR 4) e R-SLOW (PR 6). No boot, qualquer violação → saída com código 1 sem reivindicar job (TP3).
+ * PR 2 (coluna "Esperado no PR 2" da matriz V1–V13, TP2). `readPr3Params`: as do PR 2 mais R-MI, R-MJ, R-SG e R-HP
+ * (coluna "No PR 3", TP2-PR3). `readWorkerParams` (PR 4, a que o boot usa): as do PR 3 mais R-BT e C2 (coluna "No PR 4+",
+ * TP2-PR4). R-SLOW (PR 6) não é lida. No boot, qualquer violação → saída com código 1 sem reivindicar job (TP3).
  * `<sc>` não vem do ambiente: é o `synchronous_commit` validado no servidor no boot (L15).
  */
 export type Pr2Rule = 'R-TTL' | 'R-HB' | 'R-HBT' | 'R-SF' | 'R-G' | 'R-LT' | 'R-IT' | 'R-CC' | 'C1' | 'C3';
@@ -117,7 +117,7 @@ const PR3_OWN_RULE = { maintenanceIntervalSeconds: 'R-MI', maintenanceJitterSeco
  * conjunto exato de violações; uma variável que nem é inteira viola só a regra dela, e as regras cruzadas que
  * dependem dela não são avaliadas (como no PR 2).
  */
-export function readWorkerParams(env: Readonly<Record<string, string | undefined>>): WorkerParamsResult {
+export function readPr3Params(env: Readonly<Record<string, string | undefined>>): WorkerParamsResult {
   const v: Pr3Violation[] = [];
   const pr2 = readPr2Params(env);
   const p3 = { ...DEFAULT_PR3_PROCESS_PARAMS } as { -readonly [K in keyof Pr3ProcessParams]: Pr3ProcessParams[K] };
@@ -160,4 +160,60 @@ export function readWorkerParams(env: Readonly<Record<string, string | undefined
   const all: Pr3Violation[] = [...(pr2.ok ? [] : pr2.violations), ...v];
   if (all.length || !pr2.ok) return { ok: false, violations: all };
   return { ok: true, params: pr2.params, process: Object.freeze({ ...p3 }) };
+}
+
+// ------------------------------------------------------------------------------------------------ PR 4
+export type Pr4Rule = Pr3Rule | 'R-BT' | 'C2';
+export interface Pr4Violation { readonly rule: Pr4Rule; readonly detail: string }
+
+export const PR4_ENV = Object.freeze({ batchTxMaxSeconds: 'BATCH_TX_MAX_SECONDS' } as const);
+
+/** Parâmetros do processo do worker até o PR 4: os do PR 3 e BT (fora de `ProtocolParams`). */
+export interface WorkerProcessParams extends Pr3ProcessParams {
+  /**
+   * BT (s): prazo total de uma transação de dados (TX2, TX3), aplicado pelo worker antes de cada instrução
+   * (SYSTEM_ARCHITECTURE §6.2; PostgreSQL 14–16 não tem `transaction_timeout`). Lido e validado desde o PR 4 (H1).
+   */
+  readonly batchTxMaxSeconds: number;
+}
+
+export const DEFAULT_WORKER_PROCESS_PARAMS: WorkerProcessParams = Object.freeze({ ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 45 });
+
+export type WorkerParamsPr4Result =
+  | { readonly ok: true; readonly params: Omit<ProtocolParams, 'syncCommit'>; readonly process: WorkerProcessParams }
+  | { readonly ok: false; readonly violations: readonly Pr4Violation[] };
+
+/**
+ * Regras vigentes no PR 4 (DEPLOYMENT, "Parâmetros"; TP1, TP2-PR4): todas as do PR 3 e, além delas, R-BT (BT ≥ ST/1000)
+ * e C2 (BT + ST/1000 < TTL + G). Devolve o conjunto exato de violações. Um BT que nem é inteiro viola só R-BT, e a C2 não é
+ * avaliada; as regras de BT usam ST, TTL e G lidos (ou o default) mesmo quando outra regra do PR 2 falhou (como no PR 3).
+ */
+export function readWorkerParams(env: Readonly<Record<string, string | undefined>>): WorkerParamsPr4Result {
+  const pr3 = readPr3Params(env);
+  const v: Pr4Violation[] = [];
+  let BT = DEFAULT_WORKER_PROCESS_PARAMS.batchTxMaxSeconds;
+  let btBad = false;
+  const raw = env[PR4_ENV.batchTxMaxSeconds];
+  if (raw !== undefined && raw.trim() !== '') {
+    const t = raw.trim();
+    if (!/^-?\d+$/.test(t) || !Number.isSafeInteger(Number(t))) {
+      v.push({ rule: 'R-BT', detail: `${PR4_ENV.batchTxMaxSeconds}=${JSON.stringify(raw)} não é inteiro` });
+      btBad = true;
+    } else BT = Number(t);
+  }
+  const num = (k: keyof typeof PR2_ENV) => {
+    const r = env[PR2_ENV[k]];
+    if (r === undefined || r.trim() === '') return DEFAULT_PROTOCOL_PARAMS[k];
+    return /^-?\d+$/.test(r.trim()) ? Number(r.trim()) : Number.NaN;
+  };
+  const ST = num('statementTimeoutMs');
+  const TTL = num('leaseSeconds');
+  const G = num('recoveryGraceSeconds');
+  if (!btBad && !Number.isNaN(ST) && !(BT >= ST / 1000)) v.push({ rule: 'R-BT', detail: `BT ≥ ST/1000 (BT=${BT}, ST/1000=${ST / 1000})` });
+  if (!btBad && ![ST, TTL, G].some(Number.isNaN) && !(BT + ST / 1000 < TTL + G)) {
+    v.push({ rule: 'C2', detail: `BT + ST/1000 < TTL + G (${BT + ST / 1000} < ${TTL + G})` });
+  }
+  const all: Pr4Violation[] = [...(pr3.ok ? [] : pr3.violations), ...v];
+  if (all.length || !pr3.ok) return { ok: false, violations: all };
+  return { ok: true, params: pr3.params, process: Object.freeze({ ...pr3.process, batchTxMaxSeconds: BT }) };
 }

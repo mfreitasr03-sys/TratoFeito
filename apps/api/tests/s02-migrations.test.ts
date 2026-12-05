@@ -1,9 +1,10 @@
 /**
- * TMIG15 e TMIG16 (S0.2; TEST_STRATEGY, configuração MIG): migrations 015 e 016 num banco descartável PRÓPRIO,
+ * TMIG15, TMIG16 e TMIG17 (S0.2; TEST_STRATEGY, configuração MIG): migrations 015, 016 e 017 num banco descartável PRÓPRIO,
  * `tratofeito_s02_mig_test`, com guard por nome exato. Nunca toca em `tratofeito_test` nem em `tratofeito_rollback_test`.
  *
  * Estado "após a 014" (setup da configuração MIG): o `migrate` não tem "até a NNN", então o setup aplica tudo e desfaz as
- * duas posteriores (016 e 015) com o próprio `migrate:down`, conferindo em `schema_migrations` que a de maior nome é a 014.
+ * posteriores (017, 016 e 015; a 017 é do PR 4) com o próprio `migrate:down`, conferindo em `schema_migrations` que a de maior
+ * nome é a 014.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -69,9 +70,10 @@ const jobsCols = async () => (await colDefs('jobs')).map((r) => r[0] as string);
 /** Foto das linhas de teste SEM as colunas da 016 (o operador `-` ignora chaves ausentes): serve antes e depois. */
 const snapJobs = async () => (await q(
   `SELECT to_jsonb(j) - 'prestart_returns' - 'prestart_error' AS r FROM jobs j WHERE j.type LIKE 't.mig%' ORDER BY j.type, j.id`)).map((r) => r.r);
+// PR 4 (H1, D4-3): com a 017 posterior, o estado "após a 014" exige desfazer três migrations (017, 016, 015).
 const toAfter014 = async () => {
   run();
-  run('--down', '--steps=2');
+  run('--down', '--steps=3');
   expect(await latest()).toBe('014_job_leases.sql');
 };
 
@@ -200,7 +202,7 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     expect(snap0).toHaveLength(4);
 
     run();
-    expect((await migrations()).slice(-3)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql']);
+    expect((await migrations()).slice(-4)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql']);
     await check015();
     await check016();
     expect(await snapJobs()).toEqual(snap0);
@@ -210,8 +212,8 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     await q(`UPDATE jobs SET status = 'queued', lease_token = NULL WHERE type = 't.mig-e'`);
     await q(`DELETE FROM jobs WHERE type IN ('t.mig-e','t.mig-f')`);
 
-    // down de DUAS etapas (016 e 015): volta ao estado após a 014
-    run('--down', '--steps=2');
+    // down de TRÊS etapas (017, 016 e 015; a 017 é do PR 4): volta ao estado após a 014
+    run('--down', '--steps=3');
     expect(await latest()).toBe('014_job_leases.sql');
     await absent015();
     await absent016();
@@ -268,7 +270,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('up/down/up; definições, defaults, NOT NULL, CHECK, unicidade e índice; linhas existentes com 0; down remove tabelas e colunas', async () => {
     await toAfter014();
     run();
-    run('--down'); // estado após a 015
+    run('--down', '--steps=2'); // estado após a 015 (desfaz a 017 e a 016; PR 4, D4-3)
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     await q(`DELETE FROM jobs WHERE type LIKE 't.mig%'`);
@@ -277,7 +279,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     const colsBefore = await jobsCols();
 
     run();
-    expect(await latest()).toBe('016_job_prestart_evidence.sql');
+    expect((await migrations()).slice(-2)).toEqual(['016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql']); // a 017 (PR 4) vem junto
     await check016();
     // linhas existentes: prestart_returns = 0 e prestart_error nulo (sem backfill); demais colunas intactas
     expect(await q(`SELECT type, prestart_returns, prestart_error FROM jobs WHERE type LIKE 't.mig-old%' ORDER BY type`))
@@ -311,8 +313,9 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w2', now(), NULL)`)).rejects.toMatchObject({ code: '23502' });
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w1', now(), 1)`)).rejects.toMatchObject({ code: '23505' });
 
-    // down (uma etapa): remove as duas tabelas e as duas colunas; a 015 permanece; registros anteriores intactos
-    run('--down');
+    // down da 016 (com a 017 posterior, duas etapas; PR 4, D4-3): remove as duas tabelas e as duas colunas; a 015 permanece;
+    // registros anteriores intactos
+    run('--down', '--steps=2');
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     expect(await jobsCols()).toEqual(colsBefore);
@@ -330,7 +333,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('55P03: com FOR KEY SHARE aberto em jobs, a 016 desiste em ~5 s, desfaz tudo e não registra nada; depois aplica', async () => {
     await toAfter014();
     run();
-    run('--down'); // estado após a 015
+    run('--down', '--steps=2'); // estado após a 015 (desfaz a 017 e a 016; PR 4, D4-3)
     const [job] = await q(`INSERT INTO jobs (type) VALUES ('t.mig-lock16') RETURNING id`);
     const holder = new pg.Client({ connectionString: url, application_name: 'tf_test_mig_holder' });
     await holder.connect();
@@ -353,5 +356,114 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     await check015();
     run();
     await check016();
+  }, 120_000);
+});
+
+/** Conferência da 017 em pg_index: btree não único, uma coluna (job_id), sem predicado, sem expressões, sem constraint. */
+const check017 = async () => {
+  const ix = await q(`SELECT x.indisunique, x.indnkeyatts, x.indnatts, x.indpred IS NULL AS nopred, x.indexprs IS NULL AS noexprs,
+      x.indisvalid,
+      (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum) AS cols,
+      (SELECT count(*)::int FROM pg_constraint pc WHERE pc.conindid = x.indexrelid) AS constraints,
+      am.amname
+    FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_am am ON am.oid = i.relam
+    WHERE i.relname = 'market_runs_job_idx' AND x.indrelid = 'public.market_ingestion_runs'::regclass`);
+  expect(ix).toHaveLength(1);
+  const r = ix[0];
+  expect([r.indisunique, r.indnkeyatts, r.indnatts, r.nopred, r.noexprs, r.indisvalid, r.constraints, r.amname])
+    .toEqual([false, 1, 1, true, true, true, 0, 'btree']);
+  expect(r.cols).toEqual(['job_id']);
+};
+const absent017 = async () => {
+  expect(await q(`SELECT 1 FROM pg_class WHERE relname = 'market_runs_job_idx'`)).toEqual([]);
+};
+/** Foto das runs de teste (todas as colunas): a 017 não muda dados. */
+const snapRuns = async () => (await q(
+  `SELECT to_jsonb(r) AS r FROM market_ingestion_runs r JOIN market_sources s ON s.id = r.source_id WHERE s.code LIKE 'mig17%' ORDER BY r.started_at, r.id`)).map((x) => x.r);
+/** Estado "após a 016": tudo aplicado e a 017 desfeita. */
+const toAfter016 = async () => {
+  run();
+  run('--down');
+  expect(await latest()).toBe('016_job_prestart_evidence.sql');
+};
+
+describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () => {
+  it('up/down/up; conferência em pg_index; não rejeita linha (job_id nulo e repetido); dados intactos; down remove só o índice', async () => {
+    await toAfter016();
+    await absent017();
+    await q(`DELETE FROM market_ingestion_runs WHERE source_id IN (SELECT id FROM market_sources WHERE code LIKE 'mig17%')`);
+    await q(`DELETE FROM market_sources WHERE code LIKE 'mig17%'`);
+    const [src] = await q(`INSERT INTO market_sources (code, name, kind) VALUES ('mig17-a','M17','partner_feed') RETURNING id`);
+    const job = '00000000-0000-4000-8000-000000000017';
+    // registros ANTERIORES à 017: caminho D (job_id nulo) e duas runs terminadas do mesmo job (o índice não é único)
+    await q(`INSERT INTO market_ingestion_runs (source_id, status, finished_at, error_code) VALUES ($1, 'failed', now(), 'stale')`, [src.id]);
+    await q(`INSERT INTO market_ingestion_runs (source_id, status, finished_at, job_id, job_lease_token)
+      VALUES ($1, 'failed', now(), $2, gen_random_uuid()), ($1, 'succeeded', now(), $2, gen_random_uuid())`, [src.id, job]);
+    const snap0 = await snapRuns();
+    expect(snap0).toHaveLength(3);
+
+    run();
+    expect(await latest()).toBe('017_market_runs_job_idx.sql');
+    await check017();
+    expect(await snapRuns()).toEqual(snap0);
+    // nunca rejeita: mais uma run do mesmo job e outra com job_id nulo
+    const extra = await q(`INSERT INTO market_ingestion_runs (source_id, status, finished_at, job_id, job_lease_token)
+      VALUES ($1, 'failed', now(), $2, gen_random_uuid()), ($1, 'failed', now(), NULL, NULL) RETURNING id`, [src.id, job]);
+    expect((await q(`SELECT count(*)::int AS n FROM market_ingestion_runs WHERE job_id = $1`, [job]))[0].n).toBe(3);
+    await q(`DELETE FROM market_ingestion_runs WHERE id = ANY($1::uuid[])`, [extra.map((x) => x.id)]);
+    expect(await snapRuns()).toEqual(snap0);
+
+    // down de UMA etapa: remove só o índice; a 016 permanece; dados intactos
+    run('--down');
+    expect(await latest()).toBe('016_job_prestart_evidence.sql');
+    await absent017();
+    await check016();
+    expect(await snapRuns()).toEqual(snap0);
+
+    run();
+    await check017();
+    expect(await snapRuns()).toEqual(snap0);
+  }, 180_000);
+
+  it('55P03: com escritor aberto em market_ingestion_runs, a 017 desiste em ~5 s, desfaz tudo e não registra nada; depois aplica', async () => {
+    await toAfter016();
+    await q(`DELETE FROM market_ingestion_runs WHERE source_id IN (SELECT id FROM market_sources WHERE code LIKE 'mig17%')`);
+    await q(`DELETE FROM market_sources WHERE code LIKE 'mig17%'`);
+    const [src] = await q(`INSERT INTO market_sources (code, name, kind) VALUES ('mig17-lock','M17L','partner_feed') RETURNING id`);
+    const [r0] = await q(`INSERT INTO market_ingestion_runs (source_id, status, finished_at) VALUES ($1, 'failed', now()) RETURNING id`, [src.id]);
+    const holder = new pg.Client({ connectionString: url, application_name: 'tf_test_mig_holder' });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`UPDATE market_ingestion_runs SET error_message = error_message WHERE id = $1`, [r0.id]); // ROW EXCLUSIVE: bloqueia o SHARE do CREATE INDEX
+      const r = runFail();
+      expect(r.failed).toBe(true);
+      expect(r.out).not.toMatch(/MIGRATE_TIMEOUT/);
+      expect(r.out).toMatch(/Falha na migration 017_market_runs_job_idx\.sql: /);
+      expect(await sqlStateOf('017_market_runs_job_idx.sql')).toBe('55P03'); // o mesmo bloqueio, SQLSTATE sem depender do idioma
+      expect(r.ms).toBeGreaterThanOrEqual(4500);
+      expect(r.ms).toBeLessThan(15_000); // 5 s de lock_timeout + partida do processo tsx
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      await holder.end();
+    }
+    expect(await latest()).toBe('016_job_prestart_evidence.sql'); // a 017 não ficou registrada
+    await absent017();
+    run();
+    await check017();
+  }, 120_000);
+
+  it('índice avulso com o mesmo nome e sem registro: a 017 falha com 42P07 e não registra nada (sem IF NOT EXISTS)', async () => {
+    await toAfter016();
+    await q(`CREATE INDEX market_runs_job_idx ON market_ingestion_runs (source_id)`); // definição errada, criada à mão
+    const r = runFail();
+    expect(r.failed).toBe(true);
+    expect(r.out).toMatch(/Falha na migration 017_market_runs_job_idx\.sql: .*market_runs_job_idx/);
+    expect(await sqlStateOf('017_market_runs_job_idx.sql')).toBe('42P07');
+    expect(await latest()).toBe('016_job_prestart_evidence.sql');
+    await q(`DROP INDEX market_runs_job_idx`);
+    run();
+    await check017();
   }, 120_000);
 });

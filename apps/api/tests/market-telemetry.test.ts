@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import { RateLimitedError, SourceUnavailableError, type CandidateListing, type MarketSourceAdapter, type Page, type SourceCoverage } from '../src/modules/market-radar/sources/types.js';
 import { captureFreshnessSnapshots, computeFreshness, saveRunMetrics } from '../src/modules/market-radar/telemetry.service.js';

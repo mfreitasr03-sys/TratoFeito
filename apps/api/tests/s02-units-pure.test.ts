@@ -9,6 +9,7 @@ import { NO_EVENTS } from '../src/worker/protocol/events.js';
 import { ClaimOpenStreak } from '../src/worker/protocol/units/claim.js';
 import { DeferredReleaseSlot } from '../src/worker/protocol/units/claim-release.js';
 import { awaitChannelFree, type UnitDeps } from '../src/worker/protocol/units/common.js';
+import { runTxf } from '../src/worker/protocol/units/ingest.js';
 import { ManualClock } from './support/manual-clock.js';
 import { smallParams } from './support/protocol-env.js';
 
@@ -126,5 +127,81 @@ describe('DeferredReleaseSlot — runNow e cancel', () => {
     expect(slot.schedule({ jobId: 'l', token: 't' }, d.clock.time.now())).toBe('busy'); // job.deferred_slot_busy
     slot.cancel();
     expect(slot.occupied).toBe(false);
+  });
+});
+
+/**
+ * D1 — linearização entre o pedido de encerramento e o início de uma execução nova da TX-F (revisão de `8610c0d`): a leitura
+ * de `stopping()` e a reserva do canal por `envelope.run` ficam na mesma fatia síncrona, depois da espera do canal. Puro e
+ * determinístico: `ManualClock`, `OrphanRegistry` real, `runTxf` real e envoltório falso; a 1ª execução devolve `COMMIT` de
+ * resultado desconhecido e a contenção registra o órfão no canal `job_unit` (o canal fica bloqueado, como em produção).
+ */
+describe('D1 — SIGTERM durante a espera do canal (awaitChannelFree): nenhuma execução nova da TX-F', () => {
+  const C0 = { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 };
+  const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  function txf(o: { firstUnknown?: boolean; blockBefore?: boolean } = {}) {
+    const clock = new ManualClock();
+    const orphans = new OrphanRegistry(clock.time, NO_EVENTS);
+    const events: [string, Record<string, unknown>][] = [];
+    let runs = 0;
+    let stopping = false;
+    if (o.blockBefore) orphans.add('job_unit', id); // canal bloqueado por uma unidade anterior (TX2/TX3) antes da 1ª execução
+    const envelope = { run: async () => {
+      runs++;
+      if (o.firstUnknown && runs === 1) { orphans.add('job_unit', id); return { status: 'commit_unknown', value: undefined }; }
+      return { status: 'committed', value: 1 };
+    } } as unknown as UnitEnvelope;
+    const d = { envelope, params: smallParams(), events: (e: string, _l: unknown, f: Record<string, unknown>) => { events.push([e, f]); }, clock, orphans } as unknown as UnitDeps;
+    const result = runTxf(d, { jobId: 'j', token: 't' } as never, { runId: 'r', code: 'error', message: 'm', counters: C0 },
+      { single: false, random: () => 0, stopping: () => stopping });
+    const firePause = async () => { await flush(); clock.advanceTime(1); clock.runDueTimers(); await flush(); };
+    return { clock, orphans, events, result, d, runs: () => runs, stop: () => { stopping = true; }, firePause };
+  }
+
+  it('desconhecido → pausa → SIGTERM durante a espera do canal → canal liberado: nenhuma 2ª execução', async () => {
+    const t = txf({ firstUnknown: true });
+    await t.firePause();
+    expect(t.runs()).toBe(1);
+    expect(t.orphans.blocked('job_unit')).toBe(true); // a TX-F está em awaitChannelFree
+    t.stop();                                        // SIGTERM
+    t.orphans.confirm('job_unit', id);               // a contenção confirma o órfão: canal livre
+    expect(await t.result).toEqual({ kind: 'gave_up', detail: 'shutdown:unknown:commit_unknown' });
+    expect(t.runs()).toBe(1);
+    expect(t.events.filter(([e]) => e === 'job.txf_not_confirmed').map(([, f]) => [f.executions, f.cause])).toEqual([[1, 'shutdown:unknown:commit_unknown']]);
+  });
+
+  it('canal bloqueado até o limite da espera (B_c) com SIGTERM no meio: nenhuma execução nova', async () => {
+    const t = txf({ firstUnknown: true });
+    await t.firePause();
+    t.clock.advanceTime(t.d.params.containmentBoundMs - 2);
+    t.clock.runDueTimers(); await flush();
+    expect(t.runs()).toBe(1);
+    t.stop();
+    t.clock.advanceTime(2); t.clock.runDueTimers();  // a espera desiste em B_c com o canal ainda bloqueado
+    expect(await t.result).toEqual({ kind: 'gave_up', detail: 'shutdown:unknown:commit_unknown' });
+    expect(t.runs()).toBe(1);
+    expect(t.orphans.blocked('job_unit')).toBe(true);
+  });
+
+  it('o mesmo cenário sem SIGTERM: a 2ª execução acontece normalmente quando o canal libera', async () => {
+    const t = txf({ firstUnknown: true });
+    await t.firePause();
+    expect(t.runs()).toBe(1);
+    t.orphans.confirm('job_unit', id);
+    expect(await t.result).toEqual({ kind: 'closed', rows: 1 });
+    expect(t.runs()).toBe(2);
+    expect(t.events.filter(([e]) => e === 'job.txf_closed').map(([, f]) => f.executions)).toEqual([2]);
+  });
+
+  it('D-L1: TX-F pedida antes do SIGTERM esperando o canal para a 1ª execução: exatamente uma execução, nenhuma nova', async () => {
+    const t = txf({ blockBefore: true, firstUnknown: true });
+    await flush();
+    expect(t.runs()).toBe(0);                        // ainda esperando o canal
+    t.stop();                                        // SIGTERM antes da 1ª execução
+    t.orphans.confirm('job_unit', id);               // canal livre: a 1ª execução começa (é a única depois do sinal)
+    await flush();
+    expect(t.runs()).toBe(1);
+    expect(await t.result).toEqual({ kind: 'gave_up', detail: 'shutdown:unknown:commit_unknown' }); // checagem pós-execução
+    expect(t.runs()).toBe(1);
   });
 });

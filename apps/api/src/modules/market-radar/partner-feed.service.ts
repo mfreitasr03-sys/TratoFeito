@@ -6,7 +6,8 @@ import { badRequest, conflict, notFound } from '../../shared/errors.js';
 import { enqueue } from '../../shared/jobs.js';
 import { logger } from '../../shared/logger.js';
 import { CsvError, decodeBytes, detectDelimiter, parseCsv, type Delimiter } from './csv.js';
-import { UPLOAD_BLOCKED_MESSAGE, UploadNotClaimableError, feedWatermark, hasRunningRun, isRegressive, isRunnable, lockSource, runSource, type SourceRow } from './ingestion.service.js';
+import { UPLOAD_BLOCKED_MESSAGE, UploadNotClaimableError, feedWatermark, hasRunningRun, isRegressive, isRunnable, lockSource, runSourceForJob, type RunOptions, type RunResult, type SourceRow } from './ingestion.service.js';
+import type { JobIngestPort } from '../../shared/ingest-port.js';
 import { configSchema, FIELD_HELP, toCandidate, type Field, type FeedConfig, type StagedRow } from './feed-values.js';
 import { normalizeCandidate, normalizeKey } from './normalize.js';
 import { getSettings } from './settings.js';
@@ -160,10 +161,24 @@ export async function uploadFeed(actorId: string, id: string, f: { bytes: Buffer
 export const hasPendingUpload = async (sourceId: string) => Boolean(await one("SELECT 1 FROM market_feed_uploads WHERE source_id = $1 AND status = 'ready'", [sourceId]));
 
 /**
- * Processa o arquivo pendente de um parceiro pelo pipeline comum (runSource). Cada arquivo é processado UMA vez: reprocessar o mesmo
- * arquivo renovaria a data de "visto em" de anúncios que o parceiro talvez já tenha retirado. Sem arquivo novo, não há coleta.
+ * Caminho J (PR 4, H2–H4): o arquivo pendente pelo pipeline comum, com as unidades do protocolo pelo porto do `ctx` (D4-8) e o
+ * `ctx.signal` verificado antes de cada página. A guarda F-03 não se aplica. O caminho D (testes e scripts) fica em
+ * `ingestion.direct.ts` (S5): este módulo não o importa nem o expõe.
  */
-export async function ingestPartnerFeed(code: string) {
+export function ingestPartnerFeedForJob(code: string, port: JobIngestPort, signal?: AbortSignal) {
+  return ingestPartnerFeedWith(code, async (c, o) => {
+    const r = await runSourceForJob(c, port, { ...o, signal });
+    if (r.status === 'already_confirmed') throw new Error('guarda F-03 em feed de arquivo'); // impossível: o corpo só a aplica sem upload
+    return r;
+  });
+}
+
+/**
+ * Núcleo do feed de arquivo: processa o arquivo pendente de um parceiro pela coleta recebida (`run`, sempre explícita). Cada arquivo é
+ * processado UMA vez: reprocessar o mesmo arquivo renovaria a data de "visto em" de anúncios que o parceiro talvez já tenha retirado.
+ * Sem arquivo novo, não há coleta.
+ */
+export async function ingestPartnerFeedWith(code: string, run: (code: string, opts: RunOptions) => Promise<RunResult>) {
   const source = await one<SourceRow>('SELECT * FROM market_sources WHERE code = $1', [code]);
   if (!source) throw notFound('Fonte não encontrada');
   const up = await one<{ id: string }>("SELECT id FROM market_feed_uploads WHERE source_id = $1 AND status = 'ready' ORDER BY created_at DESC LIMIT 1", [source.id]);
@@ -171,17 +186,12 @@ export async function ingestPartnerFeed(code: string) {
   // S0.1: a execução é vinculada a ESTE upload (reivindicação atômica). Se ele foi substituído entre a escolha e a reivindicação, nada é criado:
   // o upload mais novo tem o seu próprio job.
   let res;
-  try { res = await runSource(code, { upload: { id: up.id } }); }
+  try { res = await run(code, { upload: { id: up.id } }); }
   catch (e) {
     if (e instanceof UploadNotClaimableError) { logger.info({ source: code, uploadId: up.id }, 'upload substituído antes da reivindicação: nada a coletar'); return null; }
     throw e;
   }
-  if (res.status === 'succeeded') {
-    await query("UPDATE market_feed_uploads SET status='ingested', ingested_at=now(), run_id=$2 WHERE id=$1", [up.id, res.runId]);
-  } else {
-    const run = await one<{ error_message: string | null }>('SELECT error_message FROM market_ingestion_runs WHERE id = $1', [res.runId]);
-    await query("UPDATE market_feed_uploads SET status='failed', run_id=$2, error_message=$3 WHERE id=$1", [up.id, res.runId, run?.error_message ?? 'coleta não concluída']);
-  }
-  await query('DELETE FROM market_feed_rows WHERE upload_id = $1', [up.id]); // minimização: a linha bruta não é mantida depois de processada
+  // Upload (`ingested` ou `failed`) e linhas brutas fecham na TX3, junto com a run (SA §3.3 e §3.5; PR 4, H3): não existe
+  // mais run `succeeded` com upload `ready`. Exceção antes ou na TX3: upload `ready` e linhas preservadas (nova tentativa).
   return res;
 }

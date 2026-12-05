@@ -452,6 +452,6 @@ describe('TSQ1 (parcial, L4) — listas de produção e fábrica de teste', () =
     const h = protocolHarness();
     open.push({ h });
     // PR 3 (G3, D3-7): orphan_release passou a ser tipo do inventário; o exemplo de tipo desconhecido é um do PR 4
-    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'tx0' as never })).rejects.toThrow(/unitKind desconhecido/);
+    await expect(h.envelope.run({ ...probeLikeSpec(h, 1), kind: 'ingest_blocked_audit' as never })).rejects.toThrow(/unitKind desconhecido/); // PR 4 (H4): tx0–tx3 já são conhecidos; ingest_blocked_audit é de etapa seguinte
   });
 });
