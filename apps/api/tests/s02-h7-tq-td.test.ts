@@ -317,8 +317,8 @@ describe('TD1 — deadlock entre fontes (assignGroup) com retry: dados, contador
     expect(la2.duplicate_group_id).not.toBeNull();
     expect(la2.duplicate_group_id).toBe(lb2.duplicate_group_id);
     expect([la2.price_cents, lb2.price_cents]).toEqual([6_000_000, 6_000_000]);
-    expect(await changesOf(a.id)).toEqual(['first_seen', 'price']);
-    expect(await changesOf(b.id)).toEqual(['first_seen', 'price']);
+    expect(await changesOf(a.id)).toEqual(['attributes', 'first_seen', 'price']);
+    expect(await changesOf(b.id)).toEqual(['attributes', 'first_seen', 'price']);
     // telemetria (RunProbe → market_run_metrics) exata nas duas runs da 2ª coleta
     for (const job of [jobA, jobB]) {
       const run = (await admin.query('SELECT id FROM market_ingestion_runs WHERE job_id = $1', [job.jobId])).rows[0];
