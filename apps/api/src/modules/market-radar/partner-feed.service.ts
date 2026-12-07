@@ -152,7 +152,12 @@ export async function uploadFeed(actorId: string, id: string, f: { bytes: Buffer
     return u.id;
   });
   await audit({ actorId, action: 'market.feed_uploaded', entityType: 'market_source', entityId: id, data: { code: source.code, uploadId, filename: f.filename, sha256: sha, rows: a.staged.length, skipped: a.skipped, asOf, regressive, priorReference } });
-  const jobId = await enqueue('market.ingest', { source: source.code }, { dedupKey: `market.ingest:${source.code}:upload` });
+  // AF11 (S0.2 PR 5): a chave de deduplicação é POR UPLOAD (`:upload:<uploadId>`), não por fonte. Com a chave por fonte,
+  // o job de um upload novo era descartado enquanto o job do upload anterior estava ativo (`queued`/`running`) e, se esse
+  // job terminasse sem processá-lo, o upload novo ficava `ready` sem job e sem processamento automático (SA §5.1, N-03).
+  // Por upload, cada envio ganha o seu próprio job; a deduplicação continua valendo para o MESMO upload (a mesma chave
+  // não cria um segundo job ativo). Os demais sufixos (`:manual`, `:retry`, agendados) não mudam.
+  const jobId = await enqueue('market.ingest', { source: source.code }, { dedupKey: `market.ingest:${source.code}:upload:${uploadId}` });
   return { dryRun: false as const, uploadId, queued: Boolean(jobId), regressive, priorReference, ...preview };
 }
 
