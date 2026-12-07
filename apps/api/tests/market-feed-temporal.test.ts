@@ -282,13 +282,16 @@ describe('S0.1 — referência da fonte (as_of) separada do recebimento', () => 
     expect((await uploadsOf(s.id))[0]).toMatchObject({ run_id: null, status: 'ready' });
   });
 
-  it('LACUNA CONHECIDA (dedupKey, não corrigida): com o job do upload anterior ATIVO, o job do novo upload é descartado e ele fica pendente', async () => {
+  it('AF11 CORRIGIDA (S0.2 PR 5; ajuste autorizado pela TEST_STRATEGY, D5-1): com o job do upload anterior ATIVO, o novo upload ganha o seu próprio job (dedupKey por upload)', async () => {
     const s = await makeFeedSource(admin);
-    expect((await send(admin, s.id, [row('Y1')], D(1))).queued).toBe(true);
+    const a = await send(admin, s.id, [row('Y1')], D(1));
+    expect(a.queued).toBe(true);
     await pool.query("UPDATE jobs SET status = 'running' WHERE type = 'market.ingest' AND payload->>'source' = $1", [s.code]); // o job de A já está em execução
     const b = await send(admin, s.id, [row('Y2')], D(1));
-    expect(b.queued).toBe(false);                                        // deduplicado: nenhum job novo
-    expect((await uploadsOf(s.id)).map((u) => u.status)).toEqual(['superseded', 'ready']); // B pendente, sem job (fontes de arquivo não têm agendamento)
+    expect(b.queued).toBe(true);                                         // dedupKey por upload: B ganha job mesmo com o de A ativo
+    expect((await uploadsOf(s.id)).map((u) => u.status)).toEqual(['superseded', 'ready']); // B pendente, agora COM job
+    const jobs = (await pool.query("SELECT dedup_key FROM jobs WHERE type = 'market.ingest' AND payload->>'source' = $1 ORDER BY created_at, id", [s.code])).rows;
+    expect(jobs.map((j) => j.dedup_key)).toEqual([`market.ingest:${s.code}:upload:${a.uploadId}`, `market.ingest:${s.code}:upload:${b.uploadId}`]);
   });
 
   it('JANELA DE FINALIZAÇÃO (fechada pela TX3, S0.2 PR 4): execução concluída e upload `ingested` na mesma transação; novo upload aceito; F e marca d\'água não são afetados', async () => {
