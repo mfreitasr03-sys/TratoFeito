@@ -277,6 +277,9 @@ Uso interno (para as rotas das próximas fases): `consume`, `withCredits` (estor
 | GET | `/admin/reports?status=` | Denúncias |
 | POST | `/admin/reports/:id/resolve` | `{status: resolved\|dismissed, note?, archiveVehicle?}` |
 | GET | `/admin/audit?action&storeId&page&pageSize` | Trilha de auditoria |
+| GET | `/admin/jobs/health` | Observabilidade dos jobs (S0.2 PR 6; somente leitura): reconciliações pendentes (RC-1/RC-2 com as runs, anomalias e o estado do registro), registros de jobs já apagados, evidências `pending`/`acknowledged` de `job_prestart_evidence` (inclusive de jobs apagados), jobs `dead` de `market.ingest` sem run da tentativa final, uploads `ready` órfãos (mais de 15 min sem job `queued`/`running` da fonte), métrica das devoluções antes do início, alertas (`newPrestartLimit` e `o14SuspectOverThreshold`, patamar 3 por tipo), timeouts classificados (F-02) e jobs lentos com os limiares de `JOB_SLOW_SECONDS` |
+| PATCH | `/admin/jobs/reconciliations/:jobId` | `{estado: em_analise\|resolvido, resolucao?: encerrado\|reexecutado, nota?}` — muda o estado do registro por CAS (cria o registro antes, se o `jobs.cleanup` ainda não o tiver criado; `pendente` → `em_analise` → `resolvido`, com a resolução direta de `pendente` aceita). `resolvido` exige `resolucao` e `nota` (3–1000 caracteres); `em_analise` não aceita nem uma nem outra. Segunda resolução = 409; job sem run confirmada = 404. Auditado (`jobs.reconciliation_updated`) |
+| PATCH | `/admin/jobs/prestart-evidence/:id` | `{state: acknowledged\|resolved_dismissed\|resolved_reexecuted, note?}` — muda o estado da evidência por CAS; estados resolvidos são finais (segunda resolução = 409). Resolver exige `note` (3–1000 caracteres); reconhecer não aceita nota. Auditado (`jobs.prestart_evidence_updated`) |
 
 ### Radar de Mercado — fontes e coletas (`/admin/market`, somente `admin` da plataforma)
 Não existe rota de mercado para lojistas nesta etapa.
