@@ -28,7 +28,7 @@ import { unitLimits } from './timeouts.js';
  *   releitura: resultado desconhecido nunca é refeito (§3.4); prazo total BT e `ctx.signal` antes de cada instrução e
  *   de cada item (§3.2, §6.2; D-H4-4).
  * - TX3: orçamento próprio de **1 + 3** execuções (§3.4; D-H3-1), releitura NV9 no resultado desconhecido e no fence
- *   da run com 0 linhas (§3.3; errata D-H3-3), pausa provisória da D4-7 (até o H6).
+ *   da run com 0 linhas (§3.3; errata D-H3-3), pausa da D4-7 (definitiva desde o H7, decisão D-H7-1).
  * - Métricas da run e auditoria do bloqueio (H6): **uma execução cada** (§3.4: não são unidades de nova tentativa).
  *   As métricas nunca lançam (§3.3: sem posse ou sem confirmação, nada é gravado); a auditoria segue a regra da TX1
  *   (o erro original do corpo, ou `IngestUnitError` nos demais desfechos não confirmados).
@@ -103,7 +103,7 @@ export async function runIngestBlockedAudit(d: UnitDeps, t: BeatTarget, req: Blo
 export const TX3_MAX_EXECUTIONS = 4;
 /** Erros contáveis com SQLSTATE (§3.4). `57014` e `TxDeadlineExceeded` não contam: prazo esgotado não melhora. */
 const TX3_COUNTABLE_SQLSTATES = new Set(['40P01', '55P03']);
-/** D4-7 (provisória até o H6): pausa_k = aleatório(0, base × 2^(k−1)), teto de 2 s. */
+/** D4-7 (definitiva desde o H7, decisão D-H7-1): pausa_k = aleatório(0, base × 2^(k−1)), teto de 2 s. */
 export const TX3_PAUSE_BASE_MS = 250;
 export const TX3_PAUSE_CAP_MS = 2000;
 export const tx3PauseMs = (k: number, random: () => number) => Math.floor(random() * Math.min(TX3_PAUSE_CAP_MS, TX3_PAUSE_BASE_MS * 2 ** (k - 1)));

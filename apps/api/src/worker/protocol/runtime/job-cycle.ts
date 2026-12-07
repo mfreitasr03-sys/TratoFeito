@@ -64,7 +64,7 @@ export interface CycleDeps extends UnitDeps {
    * devolvido sem executar pela liberação graceful de uma execução; a revogação final tem uma execução.
    */
   readonly stopping?: () => boolean;
-  /** Aleatório da pausa entre execuções da TX3 (D4-7, provisória; injetado nos testes). Padrão: `Math.random`. */
+  /** Aleatório da pausa entre execuções da TX3 (D4-7, definitiva desde o H7; injetado nos testes). Padrão: `Math.random`. */
   readonly tx3Random?: () => number;
   /** BT em ms: prazo total de cada TX2 (PR 4, H4; D-H4-4). Ausente: o padrão de `units/ingest.ts` (45 s). */
   readonly batchTxMaxMs?: number;
