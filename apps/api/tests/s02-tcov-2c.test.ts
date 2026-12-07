@@ -71,7 +71,7 @@ afterAll(async () => {
 
 // PR 3 (G3, D3-7): o mesmo estímulo passa a cobrir os 13 tipos (o ciclo da manutenção roda também orphan_release,
 // schedules_enqueue e probe_cleanup); fixtures novas para que cada passo escreva, e R3 com as tabelas deles
-// PR 4 (H2–H5, incremental): tx0, tx1, tx2, tx3 e txf, pelo porto do ctx num handler do caminho J (os 18 tipos entregues)
+// PR 4 (H2–H6, incremental): tx0, tx1, tx2, tx3, txf, run_metrics e ingest_blocked_audit, pelo porto do ctx num handler do caminho J (os 20 tipos entregues — inventário fechado)
 describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role hostil', () => {
   it('R1–R4 sem violação; R3 registra só escritas da role hostil com a abertura da unidade; R4 observa exatamente UNIT_KINDS', async () => {
     // fixture (antes do marco): um job por caminho, todos pela conexão de fixture
@@ -119,6 +119,8 @@ describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role
         workerId: ('tcov' + (await import('../src/worker/protocol/app-id.js')).generateWorkerId()).slice(0, 26),
         handlers: (t) => (t === 's02.tcov_fail' ? async () => { throw new Error('falha TCOV'); } : t === 's02.tcov' || t === 's02.tcov_warn' ? async () => {}
           : t === 's02.tcov_ingest' ? async (_p, c) => { // PR 4 (H2): só unidades pelo porto do ctx, nenhuma consulta fora delas
+            // PR 4 (H6): ingest_blocked_audit pelo porto (o registro de sempre, antes de qualquer run)
+            await c.ingest.ingestBlockedAudit({ actorId: null, action: 'market.ingest_blocked', entityType: 'market_source', entityId: ids.srcH2, data: { code: 'tcov-h2', terms: 'pending', enabled: true } });
             expect(await c.ingest.tx0(ids.srcH2)).toMatchObject({ kind: 'committed', stale: 1 });
             const r1 = await c.ingest.tx1({ sourceId: ids.srcH2, uploadId: null });
             if (r1.kind !== 'created') throw new Error(r1.kind);
@@ -129,6 +131,9 @@ describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role
             // PR 4 (H3): tx3 pelo porto (desfecho de negócio sem upload, ausências nem retry)
             expect(await c.ingest.tx3({ runId: r1.run.id, status: 'succeeded', complete: false, errorCode: null, errorMessage: null,
               counters: { seen: 0, created: 0, updated: 0, priceChanges: 0, rejected: 0 }, upload: null, absences: null, retry: null })).toEqual({ kind: 'confirmed', via: 'committed' });
+            // PR 4 (H6): run_metrics pelo porto, depois da TX3 confirmada e fora dela (§3.3): grava com a posse do job
+            expect(await c.ingest.runMetrics({ runId: r1.run.id, coverage: 'incomplete', observedBefore: 0, matched: 0, reappeared: 0, created: 0, duplicates: 0,
+              gapBuckets: JSON.stringify({ counts: Array(16).fill(0), negative: 0, invalid: 0 }), pages: 0, intervalSeconds: null, finishedCleanly: false, schemeVersion: 1 })).toBe(true);
           } : undefined),
         driver,
       });
@@ -180,6 +185,9 @@ describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role
     expect((await admin.query('SELECT error_code FROM market_ingestion_runs WHERE id = $1', [ids.runH2])).rows[0].error_code).toBe('stale');
     expect((await admin.query('SELECT status, error_code, job_id FROM market_ingestion_runs WHERE source_id = $1 AND id <> $2', [ids.srcH2, ids.runH2])).rows)
       .toEqual([{ status: 'succeeded', error_code: null, job_id: ids['_ingest_tx0_tx1____'] }]);
+    // PR 4 (H6): a auditoria do bloqueio e as métricas da run do estímulo ficaram gravadas pelas unidades
+    expect((await admin.query("SELECT count(*)::int AS n FROM audit_events WHERE action = 'market.ingest_blocked' AND entity_id = $1", [ids.srcH2])).rows[0].n).toBe(1);
+    expect((await admin.query('SELECT count(*)::int AS n FROM market_run_metrics m JOIN market_ingestion_runs r ON r.id = m.run_id WHERE r.source_id = $1', [ids.srcH2])).rows[0].n).toBe(1);
     expect((await admin.query("SELECT count(*)::int AS n FROM jobs WHERE dedup_key = 'schedule:tcov-g3'")).rows[0].n).toBe(1);
     expect((await admin.query("SELECT count(*)::int AS n FROM worker_commit_probe WHERE worker_id = 'tcovold'")).rows[0].n).toBe(0);
 
@@ -194,7 +202,7 @@ describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role
     expect(new Set(ctx.log.flatMap((q) => (q.ctx?.kind === 'unit' ? [q.ctx.unitKind] : [])))).toEqual(new Set(UNIT_KINDS));
     // R4 negativo: sem o estímulo da recuperação, o tipo falta
     expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === 'recovery')))).toEqual(['recovery']);
-    for (const k of ['orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1', 'tx2', 'tx3', 'txf'] as const) {
+    for (const k of ['orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1', 'tx2', 'tx3', 'txf', 'run_metrics', 'ingest_blocked_audit'] as const) {
       expect(r4Missing(ctx.log.filter((q) => !(q.ctx?.kind === 'unit' && q.ctx.unitKind === k)))).toEqual([k]);
     }
     // R3
@@ -206,7 +214,7 @@ describe('TCOV (PR 2c, ampliado nos PRs 3 e 4) — os tipos entregues com a role
         transaction_isolation: 'read committed', transaction_read_only: 'off', client_min_messages: 'warning' });
       expect(row.idle_in_transaction_session_timeout).not.toBe('0');
     }
-    expect(new Set(rows.map((x) => x.table_name))).toEqual(new Set(['jobs', 'worker_commit_probe', 'market_ingestion_runs', 'job_schedules']));
+    expect(new Set(rows.map((x) => x.table_name))).toEqual(new Set(['jobs', 'worker_commit_probe', 'market_ingestion_runs', 'job_schedules', 'market_run_metrics', 'audit_events']));
     await admin.query("DELETE FROM market_sources WHERE code IN ('tcov-g3', 'tcov-h2'); DELETE FROM job_schedules WHERE name = 'tcov-g3'; UPDATE job_schedules SET enabled = true");
   }, 90_000);
 });

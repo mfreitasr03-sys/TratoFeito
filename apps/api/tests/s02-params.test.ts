@@ -294,8 +294,8 @@ describe('Inspeção do SQL das unidades (critério 7 do RM: sem now() nas decis
     expect(unitLimits('prestart_return_graceful', p).channel).toBe('graceful');
     expect(unitLimits('revoke_graceful', p).channel).toBe('graceful');
     expect(unitLimits('claim_release', p, 'deferred_release').channel).toBe('deferred_release');
-    // PR 4 (H2–H5): tx0, tx1, tx2, tx3 e txf com LT, ST, IT e CC (D4-6), QT = ST + LT, CA = LT, canal job_unit
-    for (const k of ['tx0', 'tx1', 'tx2', 'tx3', 'txf'] as const) {
+    // PR 4 (H2–H6): tx0, tx1, tx2, tx3, txf, run_metrics e ingest_blocked_audit com LT, ST, IT e CC (D4-6), QT = ST + LT, CA = LT, canal job_unit
+    for (const k of ['tx0', 'tx1', 'tx2', 'tx3', 'txf', 'run_metrics', 'ingest_blocked_audit'] as const) {
       expect(unitLimits(k, p)).toEqual({ queryTimeoutMs: 35000, acquireTimeoutMs: 5000, channel: 'job_unit',
         timeouts: { lockTimeoutMs: 5000, statementTimeoutMs: 30000, idleInTxTimeoutMs: 30000, connectionCheckMs: 5000 } });
     }

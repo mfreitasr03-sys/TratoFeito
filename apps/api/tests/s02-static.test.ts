@@ -18,7 +18,7 @@ const PROTOCOL_DIR = 'src/worker/protocol/';
 const CURRENT_PR = '3'; // PR 3 (G3): 13 tipos
 // PR 4 (H2, decisão "incremental"): o inventário do PR ≤ 3 mais a lista explícita dos tipos do PR 4 já entregues; cada
 // um deles precisa estar no inventário com PR 4. Ao fim do PR 4 (H6), os 20 tipos e CURRENT_PR = '4'.
-const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1', 'tx2', 'tx3', 'txf']; // H2: tx0, tx1; H3: tx3; H4: tx2; H5: txf
+const PR4_EXPECTED_DELIVERED = ['tx0', 'tx1', 'tx2', 'tx3', 'txf', 'run_metrics', 'ingest_blocked_audit']; // H2: tx0, tx1; H3: tx3; H4: tx2; H5: txf; H6: run_metrics, ingest_blocked_audit (inventário fechado)
 
 const SELF = 'tests/s02-static.test.ts';
 type Files = Record<string, string>; // caminho relativo a apps/api → conteúdo
@@ -622,9 +622,9 @@ describe('S4 — lista de unitKind igual aos tipos do inventário com PR ≤ 3 m
     expect(inventoryKinds(arch, '3')).not.toContain('tx0');
     expect([...UNIT_KINDS].filter((k) => k !== 'orphan_release').sort()).not.toEqual(expected());
     expect([...UNIT_KINDS].filter((k) => k !== 'tx1').sort()).not.toEqual(expected());
-    const notDelivered = inventoryKinds(arch, '4').find((k) => !(UNIT_KINDS as readonly string[]).includes(k))!;
-    expect(notDelivered).toBeDefined();
-    expect([...UNIT_KINDS, notDelivered].sort()).not.toEqual(expected());
+    // PR 4 (H6): o inventário fecha — não resta tipo do PR 4 por entregar; um tipo fora do inventário reprova
+    expect(inventoryKinds(arch, '4').filter((k) => !(UNIT_KINDS as readonly string[]).includes(k))).toEqual([]);
+    expect([...UNIT_KINDS, 'unidade_inexistente'].sort()).not.toEqual(expected());
     expect([...UNIT_KINDS].filter((k) => k !== 'tx2').sort()).not.toEqual(expected());
     expect(['probe', 'claim'].sort()).not.toEqual(expected());
   });
