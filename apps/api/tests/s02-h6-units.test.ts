@@ -203,9 +203,9 @@ describe('módulo — caminho J pelas unidades; caminho D pelos mesmos corpos', 
     expect(await metricsRow(r.runId)).toEqual([{ coverage: 'full', observed_before: 0, matched: 0, created: 1, finished_cleanly: true }]);
   });
   it('D: fonte bloqueada → auditoria gravada pelo corpo, TermsNotApprovedError, nenhuma run', async () => {
-    const s = await sourceRow({ terms: 'pending' });
+    const s = await sourceRow({ terms: 'unverified' });
     await expect(runSource(s.code)).rejects.toBeInstanceOf(TermsNotApprovedError);
-    expect(await auditRows(s.id)).toEqual([{ action: 'market.ingest_blocked', entity_type: 'market_source', data: { code: s.code, terms: 'pending', enabled: true } }]);
+    expect(await auditRows(s.id)).toEqual([{ action: 'market.ingest_blocked', entity_type: 'market_source', data: { code: s.code, terms: 'unverified', enabled: true } }]);
     expect((await admin.query('SELECT count(*)::int AS n FROM market_ingestion_runs WHERE source_id = $1', [s.id])).rows[0].n).toBe(0);
   });
   it('D: runMetrics sem job grava; ingestBlockedAudit grava o registro', async () => {

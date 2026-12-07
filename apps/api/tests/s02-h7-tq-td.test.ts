@@ -58,10 +58,12 @@ beforeAll(async () => {
   admin = await adminClient();
   await admin.query(`CREATE TABLE IF NOT EXISTS public.tf_test_h7b_ctl (source_id uuid NOT NULL, external_id text NOT NULL,
     sleep_s float8 NOT NULL DEFAULT 0, hold boolean NOT NULL DEFAULT false, fail_code text, fail_first_n int NOT NULL DEFAULT 0,
-    fires int NOT NULL DEFAULT 0, PRIMARY KEY (source_id, external_id))`);
+    seq_name text, PRIMARY KEY (source_id, external_id))`);
   await admin.query('GRANT SELECT, UPDATE ON public.tf_test_h7b_ctl TO PUBLIC');
+  // A contagem das falhas é por SEQUÊNCIA (nextval não é transacional): um contador em coluna seria desfeito pelo
+  // rollback do lote e a falha se repetiria para sempre — foi o defeito da primeira versão deste gatilho.
   await admin.query(`CREATE OR REPLACE FUNCTION public.tf_test_h7b_ctl() RETURNS trigger LANGUAGE plpgsql AS $$
-    DECLARE c record; f int;
+    DECLARE c record; f bigint;
     BEGIN
       SELECT * INTO c FROM public.tf_test_h7b_ctl WHERE source_id = NEW.source_id AND external_id = NEW.external_id;
       IF NOT FOUND THEN RETURN NEW; END IF;
@@ -71,7 +73,7 @@ beforeAll(async () => {
         SELECT * INTO c FROM public.tf_test_h7b_ctl WHERE source_id = NEW.source_id AND external_id = NEW.external_id;
       END IF;
       IF c.fail_code IS NOT NULL THEN
-        UPDATE public.tf_test_h7b_ctl SET fires = fires + 1 WHERE source_id = NEW.source_id AND external_id = NEW.external_id RETURNING fires INTO f;
+        f := nextval(c.seq_name);
         IF f <= c.fail_first_n THEN RAISE EXCEPTION 'falha injetada no lote (teste H7)' USING ERRCODE = c.fail_code; END IF;
       END IF;
       RETURN NEW;
@@ -83,6 +85,7 @@ afterAll(async () => {
   await admin.query('DROP TRIGGER IF EXISTS tf_test_h7b_ctl ON public.market_listings');
   await admin.query('DROP FUNCTION IF EXISTS public.tf_test_h7b_ctl()');
   await admin.query('DROP TABLE IF EXISTS public.tf_test_h7b_ctl');
+  await admin.query(`DO $$ DECLARE s text; BEGIN FOR s IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' AND sequencename LIKE 'tf_test_h7b_seq_%' LOOP EXECUTE format('DROP SEQUENCE IF EXISTS public.%I', s); END LOOP; END $$`);
   await admin.query("UPDATE market_ingestion_runs SET status = 'failed', error_code = 'error', finished_at = clock_timestamp() WHERE status = 'running' AND source_id = ANY($1::uuid[])", [touched]);
   await admin.query('UPDATE market_ingestion_runs SET job_id = NULL, job_lease_token = NULL WHERE source_id = ANY($1::uuid[])', [touched]);
   await admin.query('DELETE FROM market_sources s WHERE s.id = ANY($1::uuid[]) AND NOT EXISTS (SELECT 1 FROM market_listings l WHERE l.source_id = s.id)', [touched]);
@@ -128,10 +131,15 @@ const req2 = (runId: string, src: string, items: Tx2Item[]) => ({ runId, sourceI
 const runRow = async (id: string) => (await admin.query('SELECT status, error_code, error_message, seen_count, created_count, updated_count FROM market_ingestion_runs WHERE id = $1', [id])).rows[0];
 const listingsOf = async (src: string) => (await admin.query('SELECT id, external_id, fingerprint, duplicate_group_id, price_cents, missed_runs FROM market_listings WHERE source_id = $1 ORDER BY external_id', [src])).rows;
 const changesOf = async (src: string) => (await admin.query("SELECT c.type FROM market_listing_changes c JOIN market_listings l ON l.id = c.listing_id WHERE l.source_id = $1 ORDER BY c.type, l.external_id", [src])).rows.map((r) => r.type as string);
-const ctl = (src: string, ext: string, o: { hold?: boolean; sleepS?: number; failCode?: string; failFirstN?: number }) =>
-  admin.query(`INSERT INTO public.tf_test_h7b_ctl (source_id, external_id, hold, sleep_s, fail_code, fail_first_n) VALUES ($1, $2, $3, $4, $5, $6)
-    ON CONFLICT (source_id, external_id) DO UPDATE SET hold = EXCLUDED.hold, sleep_s = EXCLUDED.sleep_s, fail_code = EXCLUDED.fail_code, fail_first_n = EXCLUDED.fail_first_n, fires = 0`,
-  [src, ext, o.hold ?? false, o.sleepS ?? 0, o.failCode ?? null, o.failFirstN ?? 0]);
+const ctl = async (src: string, ext: string, o: { hold?: boolean; sleepS?: number; failCode?: string; failFirstN?: number }) => {
+  const seqName = (await admin.query(`SELECT 'tf_test_h7b_seq_' || substr(md5($1), 1, 16) AS n`, [`${src}:${ext}`])).rows[0].n as string;
+  await admin.query(`CREATE SEQUENCE IF NOT EXISTS public."${seqName}"`);
+  await admin.query(`GRANT USAGE ON SEQUENCE public."${seqName}" TO PUBLIC`);
+  await admin.query(`SELECT setval('public."${seqName}"', 1, false)`);
+  await admin.query(`INSERT INTO public.tf_test_h7b_ctl (source_id, external_id, hold, sleep_s, fail_code, fail_first_n, seq_name) VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (source_id, external_id) DO UPDATE SET hold = EXCLUDED.hold, sleep_s = EXCLUDED.sleep_s, fail_code = EXCLUDED.fail_code, fail_first_n = EXCLUDED.fail_first_n, seq_name = EXCLUDED.seq_name`,
+  [src, ext, o.hold ?? false, o.sleepS ?? 0, o.failCode ?? null, o.failFirstN ?? 0, `public."${seqName}"`]);
+};
 const releaseHold = (src: string) => admin.query('UPDATE public.tf_test_h7b_ctl SET hold = false WHERE source_id = $1', [src]);
 const lockClient = async () => { const c = await adminClient('tf_test_lock'); extra.push(c); return c; };
 /** Espera `n` sessões dos apps dados pausadas no gatilho (`PgSleep`). */
@@ -161,14 +169,18 @@ describe('TQ4 — política de novas tentativas (§3.4)', () => {
     const src = (await sourceRow()).id;
     const { job, run } = await jRun(h, src);
     // falha 40P01 injetada no UPDATE da run (o CAS da TX3), nas primeiras 2 vezes em que ele acontecer
-    await admin.query('CREATE TABLE IF NOT EXISTS public.tf_test_h7b_runctl (run_id uuid PRIMARY KEY, fail_first_n int NOT NULL, fires int NOT NULL DEFAULT 0)');
-    await admin.query('GRANT SELECT, UPDATE ON public.tf_test_h7b_runctl TO PUBLIC');
+    await admin.query('CREATE TABLE IF NOT EXISTS public.tf_test_h7b_runctl (run_id uuid PRIMARY KEY, fail_first_n int NOT NULL)');
+    await admin.query('GRANT SELECT ON public.tf_test_h7b_runctl TO PUBLIC');
+    await admin.query('CREATE SEQUENCE IF NOT EXISTS public.tf_test_h7b_run_seq');
+    await admin.query('GRANT USAGE ON SEQUENCE public.tf_test_h7b_run_seq TO PUBLIC');
+    await admin.query(`SELECT setval('public.tf_test_h7b_run_seq', 1, false)`);
+    // contagem por sequência (nextval não é transacional): contador em coluna seria desfeito pelo rollback da TX3
     await admin.query(`CREATE OR REPLACE FUNCTION public.tf_test_h7b_runctl() RETURNS trigger LANGUAGE plpgsql AS $$
-      DECLARE c record; f int;
+      DECLARE c record; f bigint;
       BEGIN
         SELECT * INTO c FROM public.tf_test_h7b_runctl WHERE run_id = OLD.id;
         IF FOUND THEN
-          UPDATE public.tf_test_h7b_runctl SET fires = fires + 1 WHERE run_id = OLD.id RETURNING fires INTO f;
+          f := nextval('public.tf_test_h7b_run_seq');
           IF f <= c.fail_first_n THEN RAISE EXCEPTION 'deadlock injetado na TX3 (teste H7)' USING ERRCODE = '40P01'; END IF;
         END IF;
         RETURN NEW;
@@ -199,6 +211,7 @@ describe('TQ4 — política de novas tentativas (§3.4)', () => {
       await admin.query('DROP TRIGGER IF EXISTS tf_test_h7b_runctl ON public.market_ingestion_runs');
       await admin.query('DROP FUNCTION IF EXISTS public.tf_test_h7b_runctl()');
       await admin.query('DROP TABLE IF EXISTS public.tf_test_h7b_runctl');
+      await admin.query('DROP SEQUENCE IF EXISTS public.tf_test_h7b_run_seq');
     }
   }, 60_000);
 
@@ -272,13 +285,17 @@ describe('TQ4 — política de novas tentativas (§3.4)', () => {
 });
 
 /* ------------------------------------------------------------------------------------------------ TD1/TD2 */
-/** Par de fontes com um anúncio cada, mesma external_id e impressões DIFERENTES (coleta D inicial). */
-async function crossPair() {
+/** Par de fontes com um anúncio cada, mesma external_id e impressões DIFERENTES (coleta D inicial).
+ * As quilometragens são parâmetro porque a busca de duplicados é GLOBAL entre fontes: dois testes com as
+ * mesmas impressões se agrupariam entre si (foi o que quebrou o TD2 quando o TD1 passou a criar o X2).
+ * E a impressão usa FAIXAS de 5.000 km (normalize.ts): 40.000 e 41.000 caem na mesma faixa — os pares de
+ * testes diferentes precisam de faixas diferentes, não só de valores diferentes. */
+async function crossPair(mileageA = 40000, mileageB = 90000) {
   const a = await sourceRow(); const b = await sourceRow();
   // 1ª coleta (D): atributos diferentes por fonte → fingerprints diferentes, nenhum grupo
   const pa = new Pages(a.code, [['X1']]); const pb = new Pages(b.code, [['X1']]);
-  pa.normalize = (raw) => candidate(raw as string, { mileage: 40000 });
-  pb.normalize = (raw) => candidate(raw as string, { mileage: 90000 });
+  pa.normalize = (raw) => candidate(raw as string, { mileage: mileageA });
+  pb.normalize = (raw) => candidate(raw as string, { mileage: mileageB });
   adapterFor(a.code, pa); adapterFor(b.code, pb);
   await runSource(a.code); await runSource(b.code);
   const la = (await listingsOf(a.id))[0]; const lb = (await listingsOf(b.id))[0];
@@ -287,15 +304,19 @@ async function crossPair() {
   return { a, b, la, lb };
 }
 describe('TD1 — deadlock entre fontes (assignGroup) com retry: dados, contadores e telemetria exatos', () => {
-  it('duas coletas concorrentes com o grupo cruzado em ordem inversa: 40P01 numa, retry da unidade, tudo confirmado uma vez', async () => {
-    const { a, b, la, lb } = await crossPair();
-    // 2ª coleta: os MESMOS atributos nas duas fontes (preço novo) → a impressão muda nas duas e o assignGroup cruza
-    const pa = new Pages(a.code, [['X1']]); const pb = new Pages(b.code, [['X1']]);
-    pa.normalize = (raw) => candidate(raw as string, { mileage: 50000, priceCents: 6_000_000 });
-    pb.normalize = (raw) => candidate(raw as string, { mileage: 50000, priceCents: 6_000_000 });
+  it('duas coletas concorrentes: cada lote trava o próprio X1 e o assignGroup do X2 novo alcança o X1 da outra — 40P01, retry, tudo confirmado uma vez', async () => {
+    const { a, b, la, lb } = await crossPair(20000, 120000);
+    // Desenho do ciclo (SA §5.4): o lote de A atualiza o seu X1 (trava LA1) e insere X2 com a impressão de LB1
+    // (assignGroup alcança LB1); o de B faz o simétrico (trava LB1, alcança LA1) → deadlock detectado (40P01).
+    // (A primeira versão tentava cruzar pela MUDANÇA de impressão dos dois X1: o assignGroup só enxerga a
+    // impressão nova da outra fonte depois do COMMIT dela, então o ciclo nunca se formava — as duas confirmavam
+    // em 1 execução. O X2 novo com a impressão JÁ COMMITADA da outra fonte é o que forma o ciclo.)
+    const pa = new Pages(a.code, [['X1', 'X2']]); const pb = new Pages(b.code, [['X1', 'X2']]);
+    pa.normalize = (raw) => raw === 'X1' ? candidate('X1', { mileage: 20000, priceCents: 6_000_000 }) : candidate('X2', { model: 'Modelo X1', mileage: 120000, priceCents: 6_000_000 });
+    pb.normalize = (raw) => raw === 'X1' ? candidate('X1', { mileage: 120000, priceCents: 6_000_000 }) : candidate('X2', { model: 'Modelo X1', mileage: 20000, priceCents: 6_000_000 });
     adapterFor(a.code, pa); adapterFor(b.code, pb);
-    // sincroniza os dois lotes dentro do UPDATE do próprio anúncio, para os assignGroup se cruzarem
-    await ctl(a.id, 'X1', { hold: true }); await ctl(b.id, 'X1', { hold: true });
+    // sincroniza os dois lotes DENTRO do INSERT do X2 (o X1 próprio já está travado pelo UPDATE anterior do lote)
+    await ctl(a.id, 'X2', { hold: true }); await ctl(b.id, 'X2', { hold: true });
     const hA = units(); const hB = units();
     const jobA = await ownedJob(); const jobB = await ownedJob();
     const rec = installPgRecorder();
@@ -305,28 +326,31 @@ describe('TD1 — deadlock entre fontes (assignGroup) com retry: dados, contador
       expect(await waitsPgSleep([hA.app, hB.app], 2)).toBe(true);
       await releaseHold(a.id); await releaseHold(b.id);
       const [rA, rB] = await Promise.all([pA, pB]);
-      expect(rA).toMatchObject({ status: 'succeeded', counters: { seen: 1, created: 0, updated: 1, priceChanges: 1, rejected: 0 } });
-      expect(rB).toMatchObject({ status: 'succeeded', counters: { seen: 1, created: 0, updated: 1, priceChanges: 1, rejected: 0 } });
+      expect(rA).toMatchObject({ status: 'succeeded', counters: { seen: 2, created: 1, updated: 1, priceChanges: 1, rejected: 0 } });
+      expect(rB).toMatchObject({ status: 'succeeded', counters: { seen: 2, created: 1, updated: 1, priceChanges: 1, rejected: 0 } });
       // evidência do retry: as duas TX2 somam ≥ 3 execuções (a vítima do 40P01 refez o lote)
       const fences = rec.queries.filter((q) => q.text === TX2_RUN_FENCE_J_SQL && (q.client.applicationName === hA.app || q.client.applicationName === hB.app));
       expect(fences.length).toBeGreaterThanOrEqual(3);
     } finally { rec.uninstall(); }
-    // dados exatos, sem contagem dupla: um grupo só, uma mudança de preço por anúncio, missed_runs zerado
-    const la2 = (await listingsOf(a.id))[0]; const lb2 = (await listingsOf(b.id))[0];
-    expect(la2.fingerprint).toBe(lb2.fingerprint);
-    expect(la2.duplicate_group_id).not.toBeNull();
-    expect(la2.duplicate_group_id).toBe(lb2.duplicate_group_id);
-    expect([la2.price_cents, lb2.price_cents]).toEqual([6_000_000, 6_000_000]);
-    expect(await changesOf(a.id)).toEqual(['attributes', 'first_seen', 'price']);
-    expect(await changesOf(b.id)).toEqual(['attributes', 'first_seen', 'price']);
+    // dados exatos, sem contagem dupla: por impressão, UM grupo — {LA2, LB1} na impressão de B, {LB2, LA1} na de A
+    const laAll = await listingsOf(a.id); const lbAll = await listingsOf(b.id);
+    const la1 = laAll.find((l) => l.external_id === 'X1')!; const la2 = laAll.find((l) => l.external_id === 'X2')!;
+    const lb1 = lbAll.find((l) => l.external_id === 'X1')!; const lb2 = lbAll.find((l) => l.external_id === 'X2')!;
+    expect(la1.id).toBe(la.id); expect(lb1.id).toBe(lb.id);
+    expect(la2.fingerprint).toBe(lb1.fingerprint); expect(lb2.fingerprint).toBe(la1.fingerprint);
+    expect(la2.duplicate_group_id).not.toBeNull(); expect(la2.duplicate_group_id).toBe(lb1.duplicate_group_id);
+    expect(lb2.duplicate_group_id).not.toBeNull(); expect(lb2.duplicate_group_id).toBe(la1.duplicate_group_id);
+    expect(la2.duplicate_group_id).not.toBe(lb2.duplicate_group_id);
+    expect([la1.price_cents, lb1.price_cents]).toEqual([6_000_000, 6_000_000]);
+    expect(await changesOf(a.id)).toEqual(['first_seen', 'first_seen', 'price']);
+    expect(await changesOf(b.id)).toEqual(['first_seen', 'first_seen', 'price']);
     // telemetria (RunProbe → market_run_metrics) exata nas duas runs da 2ª coleta
     for (const job of [jobA, jobB]) {
       const run = (await admin.query('SELECT id FROM market_ingestion_runs WHERE job_id = $1', [job.jobId])).rows[0];
-      expect(await runRow(run.id)).toMatchObject({ status: 'succeeded', seen_count: 1, created_count: 0, updated_count: 1 });
+      expect(await runRow(run.id)).toMatchObject({ status: 'succeeded', seen_count: 2, created_count: 1, updated_count: 1 });
       expect((await admin.query('SELECT observed_before, matched, created FROM market_run_metrics WHERE run_id = $1', [run.id])).rows)
-        .toEqual([{ observed_before: 1, matched: 1, created: 0 }]);
+        .toEqual([{ observed_before: 1, matched: 1, created: 1 }]);
     }
-    expect(la.id).toBe(la2.id); expect(lb.id).toBe(lb2.id);
   }, 60_000);
 });
 

@@ -35,7 +35,7 @@ import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/
 import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules/market-radar/sources/types.js';
 import { RunConflictError, type Tx3Request } from '../src/shared/ingest-port.js';
 import { clearHandlers } from '../src/shared/jobs.js';
-import { runTx1, runTx3 } from '../src/worker/protocol/units/ingest.js';
+import { runTx0, runTx1, runTx3 } from '../src/worker/protocol/units/ingest.js';
 import { makeFeedSource, send } from './feed-helpers.js';
 import { makePlatformAdmin, register, type Session } from './helpers.js';
 import { smallParams } from './support/protocol-env.js';
@@ -128,11 +128,14 @@ async function sourceWithListing() {
 const listings = async (src: string) => (await admin.query('SELECT external_id, observed_status, missed_runs, last_seen_at, updated_at FROM market_listings WHERE source_id = $1 ORDER BY external_id', [src])).rows;
 const runsOf = async (src: string) => (await admin.query('SELECT id, status, error_code, job_id, job_lease_token, started_at FROM market_ingestion_runs WHERE source_id = $1 ORDER BY started_at, id', [src])).rows;
 const jobState = async (id: string) => (await admin.query('SELECT status, attempts, max_attempts, lease_token, claimed_at, finished_at, last_error, run_at FROM jobs WHERE id = $1', [id])).rows[0];
-/** Job de coleta com posse válida (running, token, lease no futuro), como uma tentativa já reivindicada. */
+/** Job de coleta com posse válida (running, token, lease no futuro), como uma tentativa já reivindicada.
+ * `locked_at > claimed_at`: é a evidência de início confirmado (o batimento inicial move `locked_at`); sem ela,
+ * a recuperação trataria o job como devolução antes do início (prestart) e devolveria a tentativa. */
 async function ownedIngestJob(code: string, o: { attempts?: number; maxAttempts?: number; leaseS?: number } = {}): Promise<{ jobId: string; token: string }> {
   const r = (await admin.query(
     `INSERT INTO jobs (type, payload, status, attempts, max_attempts, lease_token, lease_expires_at, claimed_at, locked_at, locked_by)
-     VALUES ('market.ingest', $1, 'running', $2, $3, gen_random_uuid(), clock_timestamp() + make_interval(secs => $4), clock_timestamp(), clock_timestamp(), 'h7')
+     VALUES ('market.ingest', $1, 'running', $2, $3, gen_random_uuid(), clock_timestamp() + make_interval(secs => $4),
+             clock_timestamp() - interval '2 seconds', clock_timestamp() - interval '1 second', 'h7')
      RETURNING id, lease_token`,
     [JSON.stringify({ source: code }), o.attempts ?? 1, o.maxAttempts ?? 5, o.leaseS ?? 60])).rows[0];
   return { jobId: r.id, token: r.lease_token };
@@ -203,7 +206,8 @@ describe('TG7 — recuperação sem conclusão efetiva: a tentativa seguinte res
     const jobId = (await admin.query("SELECT id FROM jobs WHERE type = 'market.ingest' AND payload->>'source' = $1", [f.code])).rows[0].id as string;
     // a tentativa 1 reivindica e confirma pela unidade, como o handler faria, e morre antes da conclusão
     const t = (await admin.query(`UPDATE jobs SET status = 'running', attempts = 1, lease_token = gen_random_uuid(),
-      lease_expires_at = clock_timestamp() + interval '60 seconds', claimed_at = clock_timestamp(), locked_at = clock_timestamp(), locked_by = 'h7'
+      lease_expires_at = clock_timestamp() + interval '60 seconds', claimed_at = clock_timestamp() - interval '2 seconds',
+      locked_at = clock_timestamp() - interval '1 second', locked_by = 'h7'
       WHERE id = $1 RETURNING lease_token`, [jobId])).rows[0].lease_token as string;
     const h = units();
     const r1 = await runTx1(h.deps, { jobId, token: t }, { sourceId: f.id, uploadId: up });
@@ -225,12 +229,13 @@ describe('TG7 — recuperação sem conclusão efetiva: a tentativa seguinte res
 /* ------------------------------------------------------------------------------------------------ TZ7 */
 describe('TZ7 — concorrência: TX3 antiga × revogação (troca de posse) × nova TX1; nunca duas confirmadas do job (TZ6)', () => {
   it('(A) TX3 antiga além do fence (2) quando a posse troca: confirma; a nova TX1 vê a guarda (already_confirmed)', async () => {
-    const h = units();
+    // timeouts folgados: a TX3 fica ~2 s suspensa no gatilho (o default de 1 s a abortaria com 57014)
+    const h = units(P({ statementTimeoutMs: 10_000, idleInTxTimeoutMs: 15_000 }));
     const s = await sourceRow();
     const job = await ownedIngestJob(s.code, { attempts: 1 });
     const r1 = await runTx1(h.deps, job, { sourceId: s.id, uploadId: null });
     if (r1.kind !== 'created') throw new Error(r1.kind);
-    await admin.query('INSERT INTO public.tf_test_h7_ctl (run_id, sleep_s) VALUES ($1, 3)', [r1.run.id]);
+    await admin.query('INSERT INTO public.tf_test_h7_ctl (run_id, sleep_s) VALUES ($1, 2)', [r1.run.id]);
     const p = runTx3(h.deps, job, req(r1.run.id));
     p.catch(() => undefined);
     expect(await waitsOn(h.app, 'PgSleep')).toBe(true); // a TX3 está no UPDATE da run, além dos fences
@@ -244,7 +249,7 @@ describe('TZ7 — concorrência: TX3 antiga × revogação (troca de posse) × n
     expect(await maxConfirmedPerJob()).toBeLessThanOrEqual(1);
   }, 60_000);
 
-  it('(B) posse troca antes do fence (2): a TX3 antiga perde (lost); a nova TX1 cria e confirma a sua run; a antiga segue running', async () => {
+  it('(B) posse troca antes do fence (2): a TX3 antiga perde (lost); a TX0 da nova tentativa libera a antiga e a TX1 cria e confirma a sua', async () => {
     const h = units();
     const s = await sourceRow();
     const job = await ownedIngestJob(s.code, { attempts: 1 });
@@ -258,12 +263,15 @@ describe('TZ7 — concorrência: TX3 antiga × revogação (troca de posse) × n
     const t2 = (await admin.query(`UPDATE jobs SET lease_token = gen_random_uuid(), claimed_at = clock_timestamp(), attempts = 2 WHERE id = $1 RETURNING lease_token`, [job.jobId])).rows[0].lease_token as string;
     await lock.query('ROLLBACK');
     expect(await p).toMatchObject({ state: 'lost', detail: 'job_fence' });
+    // fluxo real da nova tentativa: a TX0 libera a run antiga pela regra (a) ANTES da TX1
+    // (sem ela, a TX1 receberia o 409 da run ainda running — é o cenário do TZ8)
+    expect(await runTx0(h.deps, { jobId: job.jobId, token: t2 }, s.id)).toMatchObject({ kind: 'committed', leaseLost: 1 });
     // a nova tentativa coleta normalmente (a guarda não dispara: nada confirmado) e confirma
     const r2 = await runTx1(h.deps, { jobId: job.jobId, token: t2 }, { sourceId: s.id, uploadId: null });
     if (r2.kind !== 'created') throw new Error(r2.kind);
     expect(await runTx3(h.deps, { jobId: job.jobId, token: t2 }, req(r2.run.id))).toMatchObject({ state: 'confirmed' });
     const rows = await runsOf(s.id);
-    expect(rows.map((x) => [x.id === r1.run.id ? 'antiga' : 'nova', x.status])).toEqual([['antiga', 'running'], ['nova', 'succeeded']]);
+    expect(rows.map((x) => [x.id === r1.run.id ? 'antiga' : 'nova', x.status, x.error_code])).toEqual([['antiga', 'failed', 'lease_lost'], ['nova', 'succeeded', null]]);
     expect(await maxConfirmedPerJob()).toBeLessThanOrEqual(1);
   }, 60_000);
 });
