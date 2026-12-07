@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  checkPr2Rules, DEFAULT_PR3_PROCESS_PARAMS, PR2_ENV, PR3_ENV, readPr2Params, readPr3Params, readWorkerParams, PR4_ENV, DEFAULT_WORKER_PROCESS_PARAMS, type Pr2Rule, type Pr3Rule, type Pr4Rule,
+  checkPr2Rules, DEFAULT_PR3_PROCESS_PARAMS, PR2_ENV, PR3_ENV, readPr2Params, readPr3Params, readWorkerParams, PR4_ENV, PR6_ENV, KNOWN_JOB_TYPES, DEFAULT_WORKER_PROCESS_PARAMS, type Pr2Rule, type Pr3Rule, type Pr4Rule, type Pr6Rule,
 } from '../src/worker/params-env.js';
 import { DEFAULT_PROTOCOL_PARAMS, deriveParams } from '../src/worker/protocol/params.js';
 import * as SQL from '../src/worker/protocol/units/sql.js';
@@ -180,7 +180,7 @@ describe('TP2-PR3 — matriz V1–V13 do DEPLOYMENT, coluna "No PR 3" (conjunto 
   for (const [name, o, want] of V) it(name, () => { expect(rules3(env(o))).toEqual([...want].sort()); });
 });
 
-const rules4 = (env: Record<string, string>): Pr4Rule[] => {
+const rules4 = (env: Record<string, string>): Pr6Rule[] => {
   const r = readWorkerParams(env);
   return r.ok ? [] : [...new Set(r.violations.map((v) => v.rule))].sort();
 };
@@ -189,7 +189,7 @@ describe('TP1 (PR 4) — R-BT e C2 nos limites; defaults do PR 4', () => {
   const bt = (n: number | string, other: Record<string, string> = {}) => ({ ...other, [PR4_ENV.batchTxMaxSeconds]: String(n) });
   it('defaults: válidos, BT 45; protocolo e processo do PR 3 iguais', () => {
     expect(readWorkerParams({})).toEqual({ ok: true, params: D, process: DEFAULT_WORKER_PROCESS_PARAMS });
-    expect(DEFAULT_WORKER_PROCESS_PARAMS).toEqual({ ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 45 });
+    expect(DEFAULT_WORKER_PROCESS_PARAMS).toEqual({ ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 45, slowSeconds: null });
     expect(PR4_ENV).toEqual({ batchTxMaxSeconds: 'BATCH_TX_MAX_SECONDS' });
   });
   const cases: [string, Record<string, string>, Pr4Rule[]][] = [
@@ -212,7 +212,37 @@ describe('TP1 (PR 4) — R-BT e C2 nos limites; defaults do PR 4', () => {
   });
 
   it('BT válido é devolvido com o valor lido', () => {
-    expect(readWorkerParams(bt(60))).toEqual({ ok: true, params: D, process: { ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 60 } });
+    expect(readWorkerParams(bt(60))).toEqual({ ok: true, params: D, process: { ...DEFAULT_PR3_PROCESS_PARAMS, batchTxMaxSeconds: 60, slowSeconds: null } });
+  });
+});
+
+describe('TP2-PR6 — R-SLOW (JOB_SLOW_SECONDS; DEPLOYMENT, "Parâmetros")', () => {
+  const slow = (raw: string) => ({ [PR6_ENV.slowSeconds]: raw });
+  it('ausente ou vazio = sem alertas (slowSeconds null); JSON válido é devolvido congelado', () => {
+    expect(readWorkerParams({}).ok).toBe(true);
+    expect(readWorkerParams(slow(' ')).ok).toBe(true);
+    const r = readWorkerParams(slow('{"market.ingest": 120, "jobs.cleanup": 30}'));
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.process.slowSeconds).toEqual({ 'market.ingest': 120, 'jobs.cleanup': 30 });
+    expect(PR6_ENV).toEqual({ slowSeconds: 'JOB_SLOW_SECONDS' });
+    expect(KNOWN_JOB_TYPES).toContain('market.ingest');
+  });
+  const cases: [string, string, Pr6Rule[]][] = [
+    ['JSON inválido → só R-SLOW', '{"market.ingest":', ['R-SLOW']],
+    ['não-objeto (array) → R-SLOW', '[]', ['R-SLOW']],
+    ['não-objeto (número) → R-SLOW', '42', ['R-SLOW']],
+    ['tipo desconhecido → R-SLOW', '{"market.unknown": 60}', ['R-SLOW']],
+    ['valor 0 → R-SLOW', '{"market.ingest": 0}', ['R-SLOW']],
+    ['valor negativo → R-SLOW', '{"market.ingest": -5}', ['R-SLOW']],
+    ['valor não-inteiro → R-SLOW', '{"market.ingest": 1.5}', ['R-SLOW']],
+    ['valor não-numérico → R-SLOW', '{"market.ingest": "60"}', ['R-SLOW']],
+    ['uma entrada ruim contamina só a R-SLOW (a outra é válida)', '{"market.ingest": 60, "x": 1}', ['R-SLOW']],
+    ['objeto vazio é válido (sem limiares)', '{}', []],
+    ['todas as chaves conhecidas são válidas', '{"market.ingest": 60, "jobs.cleanup": 10}', []],
+  ];
+  for (const [name, raw, want] of cases) it(name, () => { expect(rules4(slow(raw))).toEqual([...want].sort()); });
+  it('R-SLOW inválida não impede as demais regras nem é mascarada por elas (conjunto exato)', () => {
+    expect(rules4({ ...slow('nope'), [PR3_ENV.shutdownGraceSeconds]: '30' })).toEqual(['R-SG', 'R-SLOW']);
   });
 });
 
