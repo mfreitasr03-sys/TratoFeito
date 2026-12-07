@@ -24,13 +24,23 @@ describe('S0.2 PR 2b — parâmetros derivados', () => {
 
 describe('S0.2 PR 2c-1 — lista fechada de unitKind', () => {
   // PR 3 (G3, D3-7): os três tipos da manutenção entram; o tipo "de PR seguinte" passa a ser um do PR 4
-  it('probe (2b), os nove tipos do 2c e os três do PR 3; tipo de PR seguinte recusado', () => {
+  // PR 4 (H2, incremental): tx0 e tx1 entram; o tipo "de etapa seguinte" passa a ser tx2
+  // PR 4 (H4): tx2 entra; o tipo "de etapa seguinte" passa a ser ingest_blocked_audit (inventário com PR 4, ainda não entregue)
+  // PR 4 (H5): txf entra
+  // PR 4 (H6): run_metrics e ingest_blocked_audit entram — o inventário fecha (20/20); o tipo recusado passa a ser um fora do inventário
+  it('probe (2b), os nove tipos do 2c, os três do PR 3 e os sete do PR 4 (H2: tx0, tx1; H3: tx3; H4: tx2; H5: txf; H6: run_metrics, ingest_blocked_audit); tipo fora do inventário recusado', () => {
     expect([...UNIT_KINDS]).toEqual(['probe', 'claim', 'claim_release', 'prestart_return_graceful', 'heartbeat_initial', 'heartbeat',
-      'revoke_complete', 'revoke_fail', 'revoke_graceful', 'recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup']);
+      'revoke_complete', 'revoke_fail', 'revoke_graceful', 'recovery', 'orphan_release', 'schedules_enqueue', 'probe_cleanup', 'tx0', 'tx1', 'tx2', 'tx3', 'txf',
+      'run_metrics', 'ingest_blocked_audit']);
     expect(isUnitKind('probe')).toBe(true);
     expect(isUnitKind('claim')).toBe(true);
     expect(isUnitKind('orphan_release')).toBe(true); // PR 3
-    expect(isUnitKind('tx0')).toBe(false); // PR 4
+    expect(isUnitKind('tx0')).toBe(true); // PR 4 (H2)
+    expect(isUnitKind('tx2')).toBe(true); // PR 4 (H4)
+    expect(isUnitKind('txf')).toBe(true); // PR 4 (H5)
+    expect(isUnitKind('run_metrics')).toBe(true); // PR 4 (H6)
+    expect(isUnitKind('ingest_blocked_audit')).toBe(true); // PR 4 (H6)
+    expect(isUnitKind('unidade_inexistente')).toBe(false); // fora do inventário da §3.4
     expect(isUnitKind(1)).toBe(false);
   });
 });

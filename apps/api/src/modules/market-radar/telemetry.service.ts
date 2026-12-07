@@ -1,5 +1,7 @@
 import { one, query } from '../../db/pool.js';
+import type { RunMetricsRequest } from '../../shared/ingest-port.js';
 import { logger } from '../../shared/logger.js';
+import { RUN_METRICS_INSERT_SQL, runMetricsParams } from '../../worker/bodies/run-metrics.js';
 import { getSettings } from './settings.js';
 import { getAdapterFor } from './sources/registry.js';
 import { BUCKET_COUNT, BUCKET_EDGES_HOURS, SCHEME_VERSION, bucketLabel, type RunCoverage, type RunProbe } from './telemetry.js';
@@ -20,17 +22,17 @@ export interface RunMetricsInput {
 /**
  * Grava as métricas de UMA execução, fora de qualquer transação da ingestão. NUNCA lança: falha vira log e a coleta segue válida.
  * Idempotente por run_id (a primeira gravação vence). Devolve se gravou.
+ * PR 4, H6: o SQL e os parâmetros são os do corpo compartilhado (`worker/bodies/run-metrics.ts`), o mesmo que a
+ * unidade `run_metrics` do caminho J executa com o fence do job; aqui, em autocommit pelo `db/pool.ts` (usado pelos
+ * testes da telemetria e fora do caminho J).
  */
 export async function saveRunMetrics(i: RunMetricsInput): Promise<boolean> {
   try {
     const p = i.probe;
-    const rows = await query(
-      `INSERT INTO market_run_metrics (run_id, coverage, observed_before, matched, reappeared_after_absence, created, duplicates_in_run, gap_buckets, pages,
-                                       ingest_interval_seconds, finished_cleanly, scheme_version)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-       ON CONFLICT (run_id) DO NOTHING RETURNING run_id`,
-      [i.runId, i.coverage, p.observedBefore, p.matched, p.reappeared, p.created, p.duplicates, JSON.stringify(p.gapBuckets()), i.pages,
-        i.intervalSeconds, i.succeeded && !p.degraded, SCHEME_VERSION]);
+    const v: RunMetricsRequest = { runId: i.runId, coverage: i.coverage, observedBefore: p.observedBefore, matched: p.matched, reappeared: p.reappeared,
+      created: p.created, duplicates: p.duplicates, gapBuckets: JSON.stringify(p.gapBuckets()), pages: i.pages, intervalSeconds: i.intervalSeconds,
+      finishedCleanly: i.succeeded && !p.degraded, schemeVersion: SCHEME_VERSION };
+    const rows = await query(RUN_METRICS_INSERT_SQL, runMetricsParams(v));
     return rows.length > 0;
   } catch (e) {
     logger.warn({ runId: i.runId, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha ao gravar métricas da coleta (a coleta não foi afetada)');

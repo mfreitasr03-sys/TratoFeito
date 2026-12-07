@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { claimFeedRun, feedWatermark, runSource } from '../src/modules/market-radar/ingestion.service.js';
-import { ingestPartnerFeed } from '../src/modules/market-radar/partner-feed.service.js';
+import { feedWatermark } from '../src/modules/market-radar/ingestion.service.js';
+import { claimFeedRun, ingestPartnerFeed, runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import type { CandidateListing, MarketSourceAdapter, Page } from '../src/modules/market-radar/sources/types.js';
 import { D, counts, listingsOf, makeFeedSource, poison, row, runsOf, send, sendHttp, uploadsOf } from './feed-helpers.js';
@@ -291,15 +291,17 @@ describe('S0.1 — referência da fonte (as_of) separada do recebimento', () => 
     expect((await uploadsOf(s.id)).map((u) => u.status)).toEqual(['superseded', 'ready']); // B pendente, sem job (fontes de arquivo não têm agendamento)
   });
 
-  it('JANELA DE FINALIZAÇÃO (não corrigida): execução concluída com o upload ainda `ready` aceita novo upload; F e marca d\'água não são afetados', async () => {
+  it('JANELA DE FINALIZAÇÃO (fechada pela TX3, S0.2 PR 4): execução concluída e upload `ingested` na mesma transação; novo upload aceito; F e marca d\'água não são afetados', async () => {
     const s = await makeFeedSource(admin);
     const a = await send(admin, s.id, [row('Z1')], D(2));
-    const r = await runSource(s.code, { upload: { id: a.uploadId } });  // a execução termina; o upload ainda não foi marcado `ingested` (isso é feito por ingestPartnerFeed)
+    const r = await runSource(s.code, { upload: { id: a.uploadId } });  // TX3: run, upload e linhas brutas fecham juntos (não existe run `succeeded` com upload `ready`)
     expect(r.status).toBe('succeeded');
-    expect((await uploadsOf(s.id))[0].status).toBe('ready');
+    expect((await uploadsOf(s.id))[0]).toMatchObject({ status: 'ingested', run_id: r.runId });
+    expect((await pool.query('SELECT ingested_at IS NOT NULL AS ok FROM market_feed_uploads WHERE id = $1', [a.uploadId])).rows[0].ok).toBe(true);
+    expect(Number((await pool.query('SELECT count(*) AS n FROM market_feed_rows WHERE upload_id = $1', [a.uploadId])).rows[0].n)).toBe(0);
     const b = await send(admin, s.id, [row('Z2')], D(1));                // não há coleta running: aceito
     expect(b).toMatchObject({ regressive: false, priorReference: D(2) }); // a marca d'água já considera a execução concluída
-    expect((await uploadsOf(s.id)).map((u) => u.status)).toEqual(['superseded', 'ready']);
+    expect((await uploadsOf(s.id)).map((u) => u.status)).toEqual(['ingested', 'ready']); // A não é mais `ready`: nada a substituir
     expect((await listingsOf(s.id))[0]).toMatchObject({ sa: D(2), fsa: D(2) });
   });
 

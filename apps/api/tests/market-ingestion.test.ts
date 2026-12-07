@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { normalizeKey, fingerprintOf } from '../src/modules/market-radar/normalize.js';
 import { registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import { RateLimitedError, SourceUnavailableError, TermsNotApprovedError, type CandidateListing, type MarketSourceAdapter, type Page } from '../src/modules/market-radar/sources/types.js';

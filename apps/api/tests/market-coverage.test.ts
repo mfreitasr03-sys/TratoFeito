@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
 import { listRuns } from '../src/modules/market-radar/admin.service.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { getAdapterFor, registerAdapter, unregisterAdapter } from '../src/modules/market-radar/sources/registry.js';
 import { RateLimitedError, SourceUnavailableError, type CandidateListing, type MarketSourceAdapter, type Page, type SourceCoverage } from '../src/modules/market-radar/sources/types.js';
 import { uniq } from './helpers.js';

@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
 import { parseCsv, detectDelimiter, decodeBytes } from '../src/modules/market-radar/csv.js';
 import { syncMarketSchedules } from '../src/modules/market-radar/jobs.js';
-import { ingestPartnerFeed, parseDecimal } from '../src/modules/market-radar/partner-feed.service.js';
+import { parseDecimal } from '../src/modules/market-radar/partner-feed.service.js';
+import { ingestPartnerFeed } from '../src/modules/market-radar/ingestion.direct.js';
 import { api, auth, makePlatformAdmin, register, uniq, type Session } from './helpers.js';
 
 // Parceiros e arquivos SINTÉTICOS: existem só nestes testes. Dois layouts diferentes provam que a camada é genérica.

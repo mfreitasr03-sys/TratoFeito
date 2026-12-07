@@ -67,6 +67,8 @@ export interface ProtocolRuntimeDeps {
   readonly maintenanceRandom?: () => number;
   /** SG em ms: espera do handler no SIGTERM (padrão 40 s; R-SG). */
   readonly shutdownGraceMs?: number;
+  /** BT em ms: prazo total de cada TX2 (PR 4, H4; do ambiente, `BATCH_TX_MAX_SECONDS`). Ausente: 45 s. */
+  readonly batchTxMaxMs?: number;
   readonly envelopeFactory?: (deps: EnvelopeDeps) => UnitEnvelope;
   readonly sweepFactory?: (deps: SweepDeps) => OrphanSweep;
   readonly controllerFactory?: (deps: PauseControllerDeps) => PauseController;
@@ -141,6 +143,7 @@ export class ProtocolRuntime {
       stopping: () => this.stopping,
       shutdown: { signal: this.shutdownAc.signal, graceMs: d.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS },
       pollMs: d.pollMs,
+      batchTxMaxMs: d.batchTxMaxMs,
     };
     this.loop = new JobLoop(this.loopDeps);
     this.maintenanceDeps = {

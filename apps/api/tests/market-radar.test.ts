@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db/pool.js';
-import { runSource } from '../src/modules/market-radar/ingestion.service.js';
+import { runSource } from '../src/modules/market-radar/ingestion.direct.js';
 import { segmentStats } from '../src/modules/market-radar/queries.js';
 import { SETTING_DEFAULTS, type MarketSettings } from '../src/modules/market-radar/settings.js';
 import { snapshotAggregates } from '../src/modules/market-radar/snapshot.js';

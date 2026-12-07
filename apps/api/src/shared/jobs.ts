@@ -1,5 +1,7 @@
 import { one, query, pool } from '../db/pool.js';
 import type { Queryable } from '../db/pool.js';
+import type { JobIngestPort } from './ingest-port.js';
+import { ENQUEUE_JOB_SQL, enqueueJobParams, type EnqueueOptions } from './job-enqueue-sql.js';
 
 /**
  * Fila de jobs: enfileiramento, registro de handlers e agendas. A posse dos jobs (claim com token e lease, heartbeat,
@@ -8,8 +10,11 @@ import type { Queryable } from '../db/pool.js';
  * `UPDATE … WHERE id` sem CAS e recuperação por `locked_at` + 15 min), foi retirada no PR 2c-2.
  *
  * `ctx.signal` é abortado quando o worker perde a posse do job; até o PR 4 nenhum handler o verifica (SA §9, janela).
+ * `ctx.ingest` (PR 4, H2; D4-8) é o porto das unidades de dados do caminho J, implementado pelo runtime do protocolo:
+ * o `market.ingest` o usa, e nenhum handler importa o protocolo.
  */
-export type JobHandler = (payload: any, ctx: { jobId: string; attempt: number; signal: AbortSignal }) => Promise<void>;
+export interface JobContext { jobId: string; attempt: number; signal: AbortSignal; ingest: JobIngestPort }
+export type JobHandler = (payload: any, ctx: JobContext) => Promise<void>;
 
 const handlers = new Map<string, JobHandler>();
 export const registerHandler = (type: string, h: JobHandler) => { handlers.set(type, h); };
@@ -18,12 +23,8 @@ export const clearHandlers = () => handlers.clear();
 export const handlerFor = (type: string): JobHandler | undefined => handlers.get(type);
 
 /** Enfileira um job. Com `dedupKey`, se já houver um ativo (queued/running) igual, nada é criado (devolve null). */
-export async function enqueue(type: string, payload: unknown = {}, opts: { runAt?: Date; dedupKey?: string; maxAttempts?: number } = {}, db: Queryable = pool) {
-  const row = await one<{ id: string }>(
-    `INSERT INTO jobs (type, payload, run_at, dedup_key, max_attempts)
-     VALUES ($1, $2, COALESCE($3, now()), $4, COALESCE($5, 5))
-     ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL AND status IN ('queued','running') DO NOTHING
-     RETURNING id`, [type, JSON.stringify(payload), opts.runAt ?? null, opts.dedupKey ?? null, opts.maxAttempts ?? null], db);
+export async function enqueue(type: string, payload: unknown = {}, opts: EnqueueOptions = {}, db: Queryable = pool) {
+  const row = await one<{ id: string }>(ENQUEUE_JOB_SQL, enqueueJobParams(type, payload, opts), db);
   return row?.id ?? null;
 }
 
