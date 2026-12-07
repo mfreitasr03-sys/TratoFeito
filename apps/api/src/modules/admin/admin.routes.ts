@@ -4,6 +4,7 @@ import { authenticate, requirePlatformAdmin } from '../../shared/auth.js';
 import { ah, parse } from '../../shared/http.js';
 import { planSchema } from '../billing/billing.service.js';
 import * as svc from './admin.service.js';
+import * as jobsHealth from './jobs-health.service.js';
 
 // Camada exclusiva da plataforma: independente de qualquer vínculo de loja.
 export const adminRouter = Router();
@@ -53,4 +54,14 @@ adminRouter.post('/admin/reports/:id/resolve', ah(async (req, res) => {
 adminRouter.get('/admin/audit', ah(async (req, res) => {
   const f = parse(svc.pageSchema.extend({ action: z.string().max(60).optional(), storeId: z.string().uuid().optional() }), req.query);
   res.json({ events: await svc.listAudit(f) });
+}));
+
+// Saúde dos jobs (S0.2, PR 6): observabilidade da reconciliação e da detecção de trabalho não feito.
+// Somente leitura sobre jobs, runs e uploads; as ações abaixo mudam só o estado do registro/evidência, por CAS.
+adminRouter.get('/admin/jobs/health', ah(async (_req, res) => { res.json(await jobsHealth.getJobsHealth()); }));
+adminRouter.patch('/admin/jobs/reconciliations/:jobId', ah(async (req, res) => {
+  res.json(await jobsHealth.updateReconciliation(req.user!.id, String(req.params.jobId), parse(jobsHealth.reconciliationUpdateSchema, req.body)));
+}));
+adminRouter.patch('/admin/jobs/prestart-evidence/:id', ah(async (req, res) => {
+  res.json(await jobsHealth.updatePrestartEvidence(req.user!.id, String(req.params.id), parse(jobsHealth.prestartEvidenceUpdateSchema, req.body)));
 }));
