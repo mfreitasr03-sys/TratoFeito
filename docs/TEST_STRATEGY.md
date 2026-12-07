@@ -4,11 +4,12 @@
 
 | Camada | Ferramenta | Cobertura real | Comando |
 |---|---|---|---|
-| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 217 testes em 20 arquivos (`main` em `8875c8d`) | `npm test` |
+| API — integração (HTTP + PostgreSQL real) | Vitest + Supertest | 1028 testes em 79 arquivos (`main` em `66e08c8`, TREG da E5) | `npm test` |
 | Autorização / isolamento | idem | uma loja não lê nem altera dados de outra; papéis vendedor/gerente/proprietário; admin da plataforma ≠ admin de loja | `tests/auth-and-isolation.test.ts` |
 | Fluxos de negócio | idem | marketplace só lista publicados; favoritos + mudança de preço; comparação; feed explicável; contato → lead → pipeline → venda sem duplicar; chat com IA que só sugere; LGPD (exportar/excluir); planos, moderação e auditoria | `tests/business-flow.test.ts` |
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
 | Responsividade | Playwright (script) | 37 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
+| Front — unitários | Vitest + jsdom + Testing Library | 31 testes em 3 arquivos: `lib/format` (moeda, distância, datas, rótulos), cliente `lib/api` (query, headers, 401/refresh, `ApiError`), componentes `Indicator` (selo de confiabilidade, meta e faixa de preço) | `npm run test:web` |
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 
@@ -27,7 +28,7 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 
 ## Lacunas (honestas)
 - Checkout/Portal nunca foram exercitados contra o Stripe real (sem chaves no ambiente de desenvolvimento): validar em modo teste antes de produção.
-- Sem testes E2E automatizados nem unitários no front.
+- Sem testes E2E automatizados no front.
 - Sem testes de carga/performance, sem teste de segurança dinâmico (ZAP etc.).
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.
 - Não testado em aparelhos físicos nem em Safari/Firefox (apenas Chromium).

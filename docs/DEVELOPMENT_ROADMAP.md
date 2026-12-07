@@ -171,10 +171,12 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 | P12 | **v3.5, proposta (aguarda revisão independente).** Reconciliação centrada na run: trabalho confirmado = estado do conjunto fechado da TX3; tentativa identificada por `job_lease_token` e `claimed_at`; guarda de retenção no `jobs.cleanup` (PR 4) e registro persistente `job_reconciliations` (PR 6); a reconciliação nunca altera jobs, runs nem uploads; reexecução só por job novo pela ação existente | `jobs` retém casos não registrados entre o PR 4 e o PR 6; sem detecção no produto nesse intervalo; classificação informativa (relógio do servidor) |
 
 ## Fase 6 — QA e produção 🟡
-- ✅ Testes de API (integração + autorização + isolamento entre lojas): 25 testes.
-- ✅ Smoke de responsividade (30 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.
-- 🔜 Testes E2E automatizados do front (hoje a verificação de fluxo no navegador é manual/scriptada fora do repositório).
-- 🔜 Testes unitários do front, testes de carga, CI.
+- ✅ Testes de API (integração + autorização + isolamento entre lojas): 1028 testes (TREG, E5).
+- ✅ Smoke de responsividade (37 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.
+- ✅ Testes unitários do front (E6a: Vitest + jsdom + Testing Library, 31 testes — `npm run test:web`, job `web-tests` no CI).
+- 🔜 Testes E2E automatizados do front (E6b, Playwright — hoje a verificação de fluxo no navegador é manual/scriptada fora do repositório).
+- 🔜 Testes de carga (E6c).
+- ✅ CI (jobs `verify`, `web-tests`, `responsive`).
 - 🟡 Segurança: ver [SECURITY.md](SECURITY.md) e dívidas abaixo.
 
 ## Dívidas técnicas conhecidas
