@@ -5,14 +5,12 @@ import {
   IngestAbortedError, IngestPortClosedError, LeaseLostError, RunConflictError, SourceMissingError, Tx3NotConfirmedError, TxDeadlineExceededError, abortCode,
   type IngestClaimPort, type JobIngestPort, type Tx1Request, type Tx1Result, type Tx2Result, type Tx3Request, type TxfCode, type TxfResult,
 } from '../../shared/ingest-port.js';
-import { audit } from '../../shared/audit.js';
 import { conflict, notFound } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import { normalizeCandidate, type Aliases, type NormalizedListing } from './normalize.js';
 import { getAdapterFor, isFileFeed } from './sources/registry.js';
 import { RateLimitedError, TermsNotApprovedError, type SourceCoverage } from './sources/types.js';
-import { saveRunMetrics } from './telemetry.service.js';
-import { RunProbe, coverageOf, type RunOutcome } from './telemetry.js';
+import { RunProbe, SCHEME_VERSION, coverageOf, type RunOutcome } from './telemetry.js';
 
 export interface SourceRow {
   id: string; code: string; name: string; kind: string; terms_status: string; enabled: boolean;
@@ -146,7 +144,9 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
   let confirmed: Counters = { ...c };
 
   if (!isRunnable(source)) {
-    await audit({ actorId: opts.actorId, action: 'market.ingest_blocked', entityType: 'market_source', entityId: source.id, data: { code, terms: source.terms_status, enabled: source.enabled } });
+    // Auditoria do bloqueio (SA §3.4; PR 4, H6): no caminho J, a unidade `ingest_blocked_audit` do porto, antes de
+    // qualquer run; no D, o mesmo registro pelo corpo compartilhado. Um desfecho não confirmado chega como erro.
+    await port.ingestBlockedAudit({ actorId: opts.actorId, action: 'market.ingest_blocked', entityType: 'market_source', entityId: source.id, data: { code, terms: source.terms_status, enabled: source.enabled } });
     throw new TermsNotApprovedError(`A fonte "${code}" não está habilitada com termos aprovados para armazenamento.`);
   }
   const adapter = getAdapterFor(source);
@@ -177,10 +177,16 @@ export async function runSourceWith(code: string, opts: RunOptions, port: Ingest
   // Telemetria (S0): observação pura. Desligável por `telemetry: false` (usado para provar equivalência); nunca altera a coleta.
   const probe = opts.telemetry === false ? undefined : new RunProbe(run.started_at);
   let pagesDone = 0;
-  // Grava as métricas ao final de qualquer desfecho confirmado; nunca lança (saveRunMetrics trata o próprio erro).
+  // Grava as métricas ao final de qualquer desfecho confirmado; nunca lança (o porto trata o próprio erro).
+  // PR 4, H6: no caminho J é a unidade `run_metrics` (transação própria, fora da TX3, com a posse do job — §3.3);
+  // no D, o INSERT do mesmo corpo. Os valores são os que o `saveRunMetrics` sempre calculou da sonda.
   const record = async (outcome: RunOutcome, succeeded: boolean) => {
     if (!probe) return;
-    try { await saveRunMetrics({ runId: run.id, coverage: coverageOf(outcome, coverage), probe, pages: pagesDone, intervalSeconds: isFileFeed(source) ? null : source.ingest_interval_seconds, succeeded }); }
+    try {
+      await port.runMetrics({ runId: run.id, coverage: coverageOf(outcome, coverage), observedBefore: probe.observedBefore, matched: probe.matched,
+        reappeared: probe.reappeared, created: probe.created, duplicates: probe.duplicates, gapBuckets: JSON.stringify(probe.gapBuckets()),
+        pages: pagesDone, intervalSeconds: isFileFeed(source) ? null : source.ingest_interval_seconds, finishedCleanly: succeeded && !probe.degraded, schemeVersion: SCHEME_VERSION });
+    }
     catch (e) { logger.warn({ runId: run.id, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha inesperada (a coleta não foi afetada)'); }
   };
   // Etapa corrente: entra na mensagem da TX-F como sinal auxiliar de diagnóstico (TO10; texto livre, F-02 pendente)
