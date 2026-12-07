@@ -1,10 +1,11 @@
 /**
- * TMIG15, TMIG16 e TMIG17 (S0.2; TEST_STRATEGY, configuração MIG): migrations 015, 016 e 017 num banco descartável PRÓPRIO,
- * `tratofeito_s02_mig_test`, com guard por nome exato. Nunca toca em `tratofeito_test` nem em `tratofeito_rollback_test`.
+ * TMIG15, TMIG16, TMIG17 e TMIG18 (S0.2; TEST_STRATEGY, configuração MIG): migrations 015, 016, 017 e 018 num banco
+ * descartável PRÓPRIO, `tratofeito_s02_mig_test`, com guard por nome exato. Nunca toca em `tratofeito_test` nem em
+ * `tratofeito_rollback_test`.
  *
  * Estado "após a 014" (setup da configuração MIG): o `migrate` não tem "até a NNN", então o setup aplica tudo e desfaz as
- * posteriores (017, 016 e 015; a 017 é do PR 4) com o próprio `migrate:down`, conferindo em `schema_migrations` que a de maior
- * nome é a 014.
+ * posteriores (018, 017, 016 e 015; a 017 é do PR 4, a 018 do PR 6) com o próprio `migrate:down`, conferindo em
+ * `schema_migrations` que a de maior nome é a 014.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,7 +17,7 @@ const MIG_DB = 'tratofeito_s02_mig_test';
 const base = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL!;
 const url = (() => { const u = new URL(base); u.pathname = `/${MIG_DB}`; return u.toString(); })();
 // Guard por nome exato (TEST_STRATEGY, MIG): só este banco é criado, alterado e apagado por este arquivo.
-if (new URL(url).pathname !== `/${MIG_DB}`) throw new Error(`TMIG15/16: banco inesperado ${new URL(url).pathname}`);
+if (new URL(url).pathname !== `/${MIG_DB}`) throw new Error(`TMIG15/16/17/18: banco inesperado ${new URL(url).pathname}`);
 const api = path.resolve(__dirname, '..');
 /**
  * Prazo do processo do migrate (MIG-02): uma execução normal leva poucos segundos e a desistência por lock_timeout ~5 s; uma
@@ -70,10 +71,10 @@ const jobsCols = async () => (await colDefs('jobs')).map((r) => r[0] as string);
 /** Foto das linhas de teste SEM as colunas da 016 (o operador `-` ignora chaves ausentes): serve antes e depois. */
 const snapJobs = async () => (await q(
   `SELECT to_jsonb(j) - 'prestart_returns' - 'prestart_error' AS r FROM jobs j WHERE j.type LIKE 't.mig%' ORDER BY j.type, j.id`)).map((r) => r.r);
-// PR 4 (H1, D4-3): com a 017 posterior, o estado "após a 014" exige desfazer três migrations (017, 016, 015).
+// PR 4 (H1, D4-3) e PR 6: com as posteriores, o estado "após a 014" exige desfazer quatro migrations (018, 017, 016, 015).
 const toAfter014 = async () => {
   run();
-  run('--down', '--steps=3');
+  run('--down', '--steps=4');
   expect(await latest()).toBe('014_job_leases.sql');
 };
 
@@ -202,7 +203,7 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     expect(snap0).toHaveLength(4);
 
     run();
-    expect((await migrations()).slice(-4)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql']);
+    expect((await migrations()).slice(-5)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql']);
     await check015();
     await check016();
     expect(await snapJobs()).toEqual(snap0);
@@ -212,8 +213,8 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     await q(`UPDATE jobs SET status = 'queued', lease_token = NULL WHERE type = 't.mig-e'`);
     await q(`DELETE FROM jobs WHERE type IN ('t.mig-e','t.mig-f')`);
 
-    // down de TRÊS etapas (017, 016 e 015; a 017 é do PR 4): volta ao estado após a 014
-    run('--down', '--steps=3');
+    // down de QUATRO etapas (018, 017, 016 e 015; a 017 é do PR 4, a 018 do PR 6): volta ao estado após a 014
+    run('--down', '--steps=4');
     expect(await latest()).toBe('014_job_leases.sql');
     await absent015();
     await absent016();
@@ -270,7 +271,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('up/down/up; definições, defaults, NOT NULL, CHECK, unicidade e índice; linhas existentes com 0; down remove tabelas e colunas', async () => {
     await toAfter014();
     run();
-    run('--down', '--steps=2'); // estado após a 015 (desfaz a 017 e a 016; PR 4, D4-3)
+    run('--down', '--steps=3'); // estado após a 015 (desfaz a 018, a 017 e a 016; PR 4, D4-3)
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     await q(`DELETE FROM jobs WHERE type LIKE 't.mig%'`);
@@ -279,7 +280,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     const colsBefore = await jobsCols();
 
     run();
-    expect((await migrations()).slice(-2)).toEqual(['016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql']); // a 017 (PR 4) vem junto
+    expect((await migrations()).slice(-3)).toEqual(['016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql']); // a 017 (PR 4) e a 018 (PR 6) vêm junto
     await check016();
     // linhas existentes: prestart_returns = 0 e prestart_error nulo (sem backfill); demais colunas intactas
     expect(await q(`SELECT type, prestart_returns, prestart_error FROM jobs WHERE type LIKE 't.mig-old%' ORDER BY type`))
@@ -313,9 +314,9 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w2', now(), NULL)`)).rejects.toMatchObject({ code: '23502' });
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w1', now(), 1)`)).rejects.toMatchObject({ code: '23505' });
 
-    // down da 016 (com a 017 posterior, duas etapas; PR 4, D4-3): remove as duas tabelas e as duas colunas; a 015 permanece;
-    // registros anteriores intactos
-    run('--down', '--steps=2');
+    // down da 016 (com a 017 e a 018 posteriores, três etapas; PR 4, D4-3): remove as duas tabelas e as duas colunas;
+    // a 015 permanece; registros anteriores intactos
+    run('--down', '--steps=3');
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     expect(await jobsCols()).toEqual(colsBefore);
@@ -333,7 +334,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('55P03: com FOR KEY SHARE aberto em jobs, a 016 desiste em ~5 s, desfaz tudo e não registra nada; depois aplica', async () => {
     await toAfter014();
     run();
-    run('--down', '--steps=2'); // estado após a 015 (desfaz a 017 e a 016; PR 4, D4-3)
+    run('--down', '--steps=3'); // estado após a 015 (desfaz a 018, a 017 e a 016; PR 4, D4-3)
     const [job] = await q(`INSERT INTO jobs (type) VALUES ('t.mig-lock16') RETURNING id`);
     const holder = new pg.Client({ connectionString: url, application_name: 'tf_test_mig_holder' });
     await holder.connect();
@@ -381,11 +382,17 @@ const absent017 = async () => {
 /** Foto das runs de teste (todas as colunas): a 017 não muda dados. */
 const snapRuns = async () => (await q(
   `SELECT to_jsonb(r) AS r FROM market_ingestion_runs r JOIN market_sources s ON s.id = r.source_id WHERE s.code LIKE 'mig17%' ORDER BY r.started_at, r.id`)).map((x) => x.r);
-/** Estado "após a 016": tudo aplicado e a 017 desfeita. */
+/** Estado "após a 016": tudo aplicado e a 017 e a 018 desfeitas. */
 const toAfter016 = async () => {
   run();
-  run('--down');
+  run('--down', '--steps=2');
   expect(await latest()).toBe('016_job_prestart_evidence.sql');
+};
+/** Estado "após a 017": tudo aplicado e só a 018 desfeita. */
+const toAfter017 = async () => {
+  run();
+  run('--down');
+  expect(await latest()).toBe('017_market_runs_job_idx.sql');
 };
 
 describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () => {
@@ -404,7 +411,7 @@ describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () 
     expect(snap0).toHaveLength(3);
 
     run();
-    expect(await latest()).toBe('017_market_runs_job_idx.sql');
+    expect(await latest()).toBe('018_job_reconciliations.sql'); // a 018 (PR 6) vem junto com a 017
     await check017();
     expect(await snapRuns()).toEqual(snap0);
     // nunca rejeita: mais uma run do mesmo job e outra com job_id nulo
@@ -414,8 +421,8 @@ describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () 
     await q(`DELETE FROM market_ingestion_runs WHERE id = ANY($1::uuid[])`, [extra.map((x) => x.id)]);
     expect(await snapRuns()).toEqual(snap0);
 
-    // down de UMA etapa: remove só o índice; a 016 permanece; dados intactos
-    run('--down');
+    // down de DUAS etapas (018 e 017): remove a 018 e só o índice; a 016 permanece; dados intactos
+    run('--down', '--steps=2');
     expect(await latest()).toBe('016_job_prestart_evidence.sql');
     await absent017();
     await check016();
@@ -465,5 +472,100 @@ describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () 
     await q(`DROP INDEX market_runs_job_idx`);
     run();
     await check017();
+  }, 120_000);
+});
+
+/** Conferência da 018 (TEST_STRATEGY, TMIG18): colunas, defaults, PK sem FK e índice (estado, detected_at). */
+const REC_COLS = [
+  ['job_id', 'uuid', 'NO', null],
+  ['job_type', 'text', 'NO', null],
+  ['source_code', 'text', 'YES', null],
+  ['attempts', 'integer', 'NO', null],
+  ['max_attempts', 'integer', 'NO', null],
+  ['claimed_at', 'timestamp with time zone', 'YES', null],
+  ['finished_at', 'timestamp with time zone', 'YES', null],
+  ['last_error', 'text', 'YES', null],
+  ['categoria', 'text', 'NO', null],
+  ['confirmed_run_ids', 'ARRAY', 'NO', "'{}'::uuid[]"],
+  ['final_run_id', 'uuid', 'YES', null],
+  ['upload_coerente', 'boolean', 'NO', null],
+  ['detected_at', 'timestamp with time zone', 'NO', 'clock_timestamp()'],
+  ['estado', 'text', 'NO', "'pendente'::text"],
+  ['resolucao', 'text', 'YES', null],
+  ['resolvido_por', 'uuid', 'YES', null],
+  ['resolvido_em', 'timestamp with time zone', 'YES', null],
+  ['nota', 'text', 'YES', null],
+];
+const check018 = async () => {
+  expect(await colDefs('job_reconciliations')).toEqual(REC_COLS);
+  const pk = await q(`SELECT conname FROM pg_constraint WHERE conrelid = 'public.job_reconciliations'::regclass AND contype = 'p'`);
+  expect(pk).toEqual([{ conname: 'job_reconciliations_pkey' }]);
+  // sem FK para jobs: o registro sobrevive ao job apagado (a 018 não cria nenhuma FK)
+  expect(await q(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'public.job_reconciliations'::regclass AND contype = 'f'`)).toEqual([{ n: 0 }]);
+  const ix = await q(`SELECT x.indisunique,
+      (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+         JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum) AS cols,
+      am.amname
+    FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_am am ON am.oid = i.relam
+    WHERE i.relname = 'job_reconciliations_estado_detected_idx' AND x.indrelid = 'public.job_reconciliations'::regclass`);
+  expect(ix).toEqual([{ indisunique: false, cols: ['estado', 'detected_at'], amname: 'btree' }]);
+};
+const absent018 = async () => {
+  expect(await tableExists('job_reconciliations')).toBe(false);
+};
+
+describe('TMIG18 — migration 018 (registro persistente job_reconciliations; PR 6)', () => {
+  it('up/down/up; definições, defaults, NOT NULL, CHECKs, PK sem FK e índice; down destrutivo (apaga os registros)', async () => {
+    await toAfter017();
+    await absent018();
+    run();
+    expect(await latest()).toBe('018_job_reconciliations.sql');
+    await check018();
+
+    // inserção válida com defaults; CHECKs de estado/resolução; NOT NULL; unicidade e idempotência
+    const job = '44444444-4444-4444-8444-444444444444';
+    const ins = `INSERT INTO job_reconciliations (job_id, job_type, source_code, attempts, max_attempts, claimed_at, finished_at, last_error, categoria, confirmed_run_ids, final_run_id, upload_coerente)
+      VALUES ($1, 'market.ingest', 'fonte-mig18', 5, 5, now(), now(), 'lease_lost', 'RC-1', ARRAY['55555555-5555-4555-8555-555555555555'::uuid], '55555555-5555-4555-8555-555555555555', true)`;
+    await c.query(ins, [job]);
+    const [rec] = await q(`SELECT estado, detected_at IS NOT NULL AS det, confirmed_run_ids, resolucao, resolvido_em, nota FROM job_reconciliations`);
+    expect(rec).toEqual({ estado: 'pendente', det: true, confirmed_run_ids: ['55555555-5555-4555-8555-555555555555'], resolucao: null, resolvido_em: null, nota: null });
+    await expect(c.query(ins, [job])).rejects.toMatchObject({ code: '23505' }); // PK por job: um registro por job
+    expect((await c.query(`${ins} ON CONFLICT (job_id) DO NOTHING`, [job])).rowCount).toBe(0);
+    const bad = async (sql: string, params: unknown[]) => { await expect(c.query(sql, params)).rejects.toMatchObject({ code: '23514' }); };
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-3', true)`, []);
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, estado) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, 'fechado')`, []);
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, resolucao) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, 'encerrado')`, []); // resolução sem resolvido
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, resolvido_em) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, now())`, []);
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, nota) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, 'n')`, []);
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, resolvido_por) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, '66666666-6666-4666-8666-666666666666')`, []); // autor sem resolvido
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, estado) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, 'resolvido')`, []); // resolvido sem os quatro
+    await bad(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente, resolucao) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', true, 'outra')`, []);
+    await expect(c.query(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente) VALUES (gen_random_uuid(), NULL, 5, 5, 'RC-1', true)`)).rejects.toMatchObject({ code: '23502' });
+    await expect(c.query(`INSERT INTO job_reconciliations (job_id, job_type, attempts, max_attempts, categoria, upload_coerente) VALUES (gen_random_uuid(), 'market.ingest', 5, 5, 'RC-1', NULL)`)).rejects.toMatchObject({ code: '23502' });
+    // resolução completa válida (os quatro campos juntos)
+    await c.query(`UPDATE job_reconciliations SET estado = 'resolvido', resolucao = 'encerrado', resolvido_por = '66666666-6666-4666-8666-666666666666', resolvido_em = now(), nota = 'trabalho confirmado' WHERE job_id = $1`, [job]);
+    expect((await q(`SELECT estado FROM job_reconciliations`))).toEqual([{ estado: 'resolvido' }]);
+
+    // down de UMA etapa: remove a tabela (e os registros — destrutivo, exportar antes, ver DEPLOYMENT); a 017 permanece
+    run('--down');
+    expect(await latest()).toBe('017_market_runs_job_idx.sql');
+    await absent018();
+
+    run();
+    await check018();
+    expect(await q(`SELECT count(*)::int AS n FROM job_reconciliations`)).toEqual([{ n: 0 }]); // tabela vazia: o down apagou o registro
+  }, 180_000);
+
+  it('tabela avulsa com o mesmo nome e sem registro: a 018 falha com 42P07 e não registra nada (sem IF NOT EXISTS)', async () => {
+    await toAfter017();
+    await q(`CREATE TABLE job_reconciliations (id int)`); // definição errada, criada à mão
+    const r = runFail();
+    expect(r.failed).toBe(true);
+    expect(r.out).toMatch(/Falha na migration 018_job_reconciliations\.sql: .*job_reconciliations/);
+    expect(await sqlStateOf('018_job_reconciliations.sql')).toBe('42P07');
+    expect(await latest()).toBe('017_market_runs_job_idx.sql');
+    await q(`DROP TABLE job_reconciliations`);
+    run();
+    await check018();
   }, 120_000);
 });
