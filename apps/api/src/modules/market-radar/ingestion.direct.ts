@@ -10,12 +10,15 @@
  * unidade, sem orçamento, sem releitura e sem prazo BT (são do protocolo), inclusive a TX-F.
  */
 import { withTransaction } from '../../db/pool.js';
+import { blockedAuditBody } from '../../worker/bodies/blocked-audit.js';
 import { tx1Body } from '../../worker/bodies/run-claim.js';
 import { tx2Body } from '../../worker/bodies/run-batch.js';
 import { tx3Body } from '../../worker/bodies/run-finalize.js';
 import { txfBody } from '../../worker/bodies/run-close.js';
+import { runMetricsBody } from '../../worker/bodies/run-metrics.js';
 import { releaseOrphanRunsForSource } from '../../worker/bodies/run-orphans.js';
-import type { IngestClaimPort, Tx0Outcome, Tx1Request, Tx1Result, Tx2Request, Tx2Result, Tx3Request, Tx3Result, TxfRequest, TxfResult } from '../../shared/ingest-port.js';
+import type { BlockedAuditRequest, IngestClaimPort, RunMetricsRequest, Tx0Outcome, Tx1Request, Tx1Result, Tx2Request, Tx2Result, Tx3Request, Tx3Result, TxfRequest, TxfResult } from '../../shared/ingest-port.js';
+import { logger } from '../../shared/logger.js';
 import { claimRun, runSourceWith, type FeedClaim, type RunOptions, type RunResult, type SourceRow } from './ingestion.service.js';
 import { ingestPartnerFeedWith } from './partner-feed.service.js';
 
@@ -25,7 +28,7 @@ import { ingestPartnerFeedWith } from './partner-feed.service.js';
  */
 export const DIRECT_PATH_ORPHAN_GRACE_SECONDS = 30;
 
-/** Porto do caminho D (SA §1, D-4): TX0–TX3 pelo `withTransaction`, com os corpos compartilhados e o `PoolClient` como `TxHandle`. */
+/** Porto do caminho D (SA §1, D-4): TX0–TX3, TX-F, métricas e auditoria do bloqueio pelo `withTransaction`, com os corpos compartilhados e o `PoolClient` como `TxHandle`. */
 export const DIRECT_PATH: IngestClaimPort = Object.freeze({
   tx0: async (sourceId: string): Promise<Tx0Outcome> =>
     ({ kind: 'committed' as const, ...(await withTransaction((db) => releaseOrphanRunsForSource(db, sourceId, DIRECT_PATH_ORPHAN_GRACE_SECONDS))) }),
@@ -47,6 +50,15 @@ export const DIRECT_PATH: IngestClaimPort = Object.freeze({
       return { kind: 'gave_up', detail: typeof code === 'string' ? code : (e as Error)?.name ?? 'erro' };
     }
   },
+  // Métricas do caminho D (SA §3.3; PR 4, H6): só o INSERT do corpo, sem fence (não há job); nunca lança, como o
+  // `saveRunMetrics` de sempre — falha vira log e devolve `false`.
+  runMetrics: async (req: RunMetricsRequest): Promise<boolean> => {
+    try { return await withTransaction((db) => runMetricsBody(db, { ...req, job: null })); }
+    catch (e) { logger.warn({ runId: req.runId, err: (e as Error).message.slice(0, 300) }, 'telemetria: falha ao gravar métricas da coleta (a coleta não foi afetada)'); return false; }
+  },
+  // Auditoria do bloqueio no caminho D (SA §3.4; PR 4, H6): o mesmo INSERT do `audit()` de sempre, pelo corpo
+  // compartilhado; o erro propaga, como o `audit()` propaga hoje.
+  ingestBlockedAudit: async (req: BlockedAuditRequest): Promise<void> => { await withTransaction((db) => blockedAuditBody(db, req)); },
   report: () => undefined, // sem ciclo no caminho D
 });
 

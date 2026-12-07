@@ -31,6 +31,9 @@ export const UNIT_KINDS = Object.freeze([
   'tx3',
   // PR 4 (H5): TX-F, fechamento por exceção, abort, shutdown ou lease_lost
   'txf',
+  // PR 4 (H6): métricas da run (transação própria, fora da TX3) e auditoria do bloqueio da fonte — inventário completo, 20/20
+  'run_metrics',
+  'ingest_blocked_audit',
 ] as const);
 export type UnitKind = (typeof UNIT_KINDS)[number];
 
@@ -38,5 +41,5 @@ export function isUnitKind(v: unknown): v is UnitKind {
   return typeof v === 'string' && (UNIT_KINDS as readonly string[]).includes(v);
 }
 
-/** Tipos do PR 4 já entregues (H2: TX0 e TX1; H3: TX3; H4: TX2; H5: TX-F). A S4 confere cada um contra o inventário com PR 4. */
-export const PR4_DELIVERED_KINDS: readonly UnitKind[] = Object.freeze(['tx0', 'tx1', 'tx2', 'tx3', 'txf'] as const);
+/** Tipos do PR 4 já entregues (H2: TX0 e TX1; H3: TX3; H4: TX2; H5: TX-F; H6: run_metrics e ingest_blocked_audit — o PR 4 fecha o inventário). A S4 confere cada um contra o inventário com PR 4. */
+export const PR4_DELIVERED_KINDS: readonly UnitKind[] = Object.freeze(['tx0', 'tx1', 'tx2', 'tx3', 'txf', 'run_metrics', 'ingest_blocked_audit'] as const);

@@ -1,11 +1,13 @@
+import { blockedAuditBody } from '../../bodies/blocked-audit.js';
 import { releaseOrphanRunsForSource } from '../../bodies/run-orphans.js';
 import { tx1Body } from '../../bodies/run-claim.js';
 import { tx2Body } from '../../bodies/run-batch.js';
 import { txfBody } from '../../bodies/run-close.js';
 import { TX3_REREAD_SQL, isTx3Outcome, tx3Body } from '../../bodies/run-finalize.js';
+import { runMetricsBody } from '../../bodies/run-metrics.js';
 import {
   IngestAbortedError, IngestPortClosedError, IngestUnitError, LeaseLostError, RunFenceMissError, Tx3NotConfirmedError, TxDeadlineExceededError,
-  abortCode, type JobIngestPort, type RunCounters, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx2Request, type Tx2Result, type Tx3Request,
+  abortCode, type BlockedAuditRequest, type JobIngestPort, type RunCounters, type RunMetricsRequest, type Tx0Outcome, type Tx1Request, type Tx1Result, type Tx2Request, type Tx2Result, type Tx3Request,
   type Tx3Result, type Tx3State, type TxfCode, type TxfRequest, type TxfResult,
 } from '../../../shared/ingest-port.js';
 import type { TimerHandle } from '../../../shared/clock.js';
@@ -27,6 +29,9 @@ import { unitLimits } from './timeouts.js';
  *   de cada item (§3.2, §6.2; D-H4-4).
  * - TX3: orçamento próprio de **1 + 3** execuções (§3.4; D-H3-1), releitura NV9 no resultado desconhecido e no fence
  *   da run com 0 linhas (§3.3; errata D-H3-3), pausa provisória da D4-7 (até o H6).
+ * - Métricas da run e auditoria do bloqueio (H6): **uma execução cada** (§3.4: não são unidades de nova tentativa).
+ *   As métricas nunca lançam (§3.3: sem posse ou sem confirmação, nada é gravado); a auditoria segue a regra da TX1
+ *   (o erro original do corpo, ou `IngestUnitError` nos demais desfechos não confirmados).
  *
  * O porto (`createIngestPort`) é o que o runtime injeta no `ctx` do handler (D4-8). Além das unidades, ele guarda o
  * **estado da TX3** e a unidade em voo, e pode ser **fechado** pelo ciclo antes da escrita final do job (D-H3-4).
@@ -63,6 +68,33 @@ export async function runTx1(d: UnitDeps, t: BeatTarget, req: Tx1Request): Promi
   if (o.status === 'body_failed' && !o.unknown) throw o.error;
   const ex = execution(o);
   throw new IngestUnitError('tx1', ex.kind, 'cause' in ex ? String(ex.cause) : undefined);
+}
+
+/* ------------------------------------------------------- métricas da run e auditoria do bloqueio (H6) */
+
+/**
+ * Métricas da run (SA §3.3): transação própria, fora da TX3; o corpo primeiro executa o fence (2) do job e só então
+ * o `INSERT`. Uma execução (§3.4) e **nunca lança**: qualquer desfecho que não seja `committed` — inclusive sem
+ * posse (o corpo devolve `false`, com o `COMMIT` confirmando nada) — deixa a run sem métrica, como a §3.3 manda.
+ */
+export async function runRunMetrics(d: UnitDeps, t: BeatTarget, req: RunMetricsRequest): Promise<boolean> {
+  const o = await d.envelope.run(spec(d, 'run_metrics', (tx) => runMetricsBody(tx, { ...req, job: { id: t.jobId, token: t.token } })));
+  if (o.status === 'committed') return o.value;
+  const ex = execution(o);
+  d.events('job.run_metrics_not_recorded', 'warn', { job_id: t.jobId, run_id: req.runId, outcome: ex.kind, cause: 'cause' in ex ? String(ex.cause) : undefined });
+  return false;
+}
+
+/**
+ * Auditoria `market.ingest_blocked` (SA §3.4): uma execução (§3.4), antes de qualquer run. Como a TX1: confirmado →
+ * devolve; erro conhecido do corpo → o erro original; demais desfechos não confirmados → `IngestUnitError`.
+ */
+export async function runIngestBlockedAudit(d: UnitDeps, t: BeatTarget, req: BlockedAuditRequest): Promise<void> {
+  const o = await d.envelope.run(spec(d, 'ingest_blocked_audit', (tx) => blockedAuditBody(tx, req)));
+  if (o.status === 'committed') return;
+  if (o.status === 'body_failed' && !o.unknown) throw o.error;
+  const ex = execution(o);
+  throw new IngestUnitError('ingest_blocked_audit', ex.kind, 'cause' in ex ? String(ex.cause) : undefined);
 }
 
 /* ------------------------------------------------------------------------------------------------------ TX3 */
@@ -401,6 +433,16 @@ export function createIngestPort(d: UnitDeps, t: BeatTarget, o: IngestPortOption
       if (tx3 === 'indeterminate' || tx3 === 'lost') return Promise.reject(new IngestPortClosedError('tx3_unresolved'));
       return guarded(() => runTxfOnce(req, req.code === 'shutdown' || shuttingDown()));
     },
+    // Métricas (H6): fora da TX3 por desenho (§3.3), portanto NÃO passam pelo `guarded` — que recusaria depois da
+    // TX3 confirmada, que é exatamente quando elas são gravadas; a unidade em voo é registrada como nas demais,
+    // para o `settled()` do ciclo a aguardar.
+    runMetrics: (req: RunMetricsRequest) => {
+      const p = runRunMetrics(d, t, req);
+      inFlight = p.then(() => undefined, () => undefined);
+      return p;
+    },
+    // Auditoria do bloqueio (H6): antes de qualquer run, com o porto aberto — pelo `guarded`, como a TX0 e a TX1.
+    ingestBlockedAudit: (req: BlockedAuditRequest) => guarded(() => runIngestBlockedAudit(d, t, req)),
     report: (c: RunCounters) => { counters = { ...c }; },
   });
   return {

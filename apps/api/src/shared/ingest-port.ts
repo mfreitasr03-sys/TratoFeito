@@ -51,6 +51,37 @@ export type Tx1Result =
   | { readonly kind: 'already_confirmed' }
   | { readonly kind: 'upload_not_claimable' };
 
+/**
+ * Pedido das métricas da run (SA §3.3): os valores já calculados da telemetria (S0), na forma plana que o corpo grava.
+ * `gapBuckets` é o JSON de sempre (`{counts, negative, invalid}`); `coverage` é o `RunCoverage` da telemetria.
+ */
+export interface RunMetricsRequest {
+  readonly runId: string;
+  readonly coverage: string;
+  readonly observedBefore: number | null;
+  readonly matched: number;
+  readonly reappeared: number;
+  readonly created: number;
+  readonly duplicates: number;
+  readonly gapBuckets: string;
+  readonly pages: number | null;
+  readonly intervalSeconds: number | null;
+  readonly finishedCleanly: boolean;
+  readonly schemeVersion: number;
+}
+
+/**
+ * Pedido da auditoria de bloqueio da fonte (SA §3.4): o registro `market.ingest_blocked` de sempre, gravado antes de
+ * qualquer run quando a fonte não é executável. Mesmos campos do `audit()` (`shared/audit-sql.ts`).
+ */
+export interface BlockedAuditRequest {
+  readonly actorId?: string | null;
+  readonly action: string;
+  readonly entityType?: string;
+  readonly entityId?: string;
+  readonly data?: Record<string, unknown>;
+}
+
 /** Contadores da run gravados pela TX3 (os mesmos de sempre). */
 export interface RunCounters {
   readonly seen: number;
@@ -206,6 +237,17 @@ export interface IngestClaimPort {
    */
   txf(req: TxfRequest): Promise<TxfResult>;
   /**
+   * Métricas da run (SA §3.3; PR 4, H6): transação própria, **fora** da TX3, que no caminho J primeiro confere a posse
+   * do job (instrução (2) da §3.3, sem prazo do lease); sem posse, nada é gravado. **Nunca lança**: devolve se gravou.
+   */
+  runMetrics(req: RunMetricsRequest): Promise<boolean>;
+  /**
+   * Auditoria `market.ingest_blocked` (SA §3.4; PR 4, H6): uma execução, antes de qualquer run. No caminho J, um
+   * desfecho não confirmado chega como erro (o erro original do corpo, ou `IngestUnitError` nos demais casos), como
+   * na TX1; no caminho D, o erro original do `audit()` de sempre.
+   */
+  ingestBlockedAudit(req: BlockedAuditRequest): Promise<void>;
+  /**
    * Contadores confirmados até aqui (D-H5-2), publicados pelo módulo depois de cada lote confirmado: o ciclo os usa se precisar
    * fechar a run sem o handler (SG vencido). No caminho D, sem efeito.
    */
@@ -287,7 +329,7 @@ export class Tx3CasError extends Error {
 
 /** A unidade não confirmou por um desfecho do envoltório sem erro do corpo (resultado desconhecido, aquisição, abertura). */
 export class IngestUnitError extends Error {
-  constructor(readonly unit: 'tx1' | 'tx2', readonly outcome: string, readonly detail?: string) {
+  constructor(readonly unit: 'tx1' | 'tx2' | 'ingest_blocked_audit', readonly outcome: string, readonly detail?: string) {
     super(`unidade ${unit} não confirmada (${outcome}${detail ? `: ${detail}` : ''})`);
     this.name = 'IngestUnitError';
   }
