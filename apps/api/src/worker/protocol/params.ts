@@ -2,7 +2,7 @@
  * Parâmetros do protocolo S0.2 (PR 2b; decisão L10; ampliados no PR 2c-1).
  *
  * Os módulos recebem estes valores por injeção, num objeto congelado. A leitura das variáveis de ambiente e as regras
- * R-* (TP1–TP3) ficam fora do protocolo, em `src/worker/params-env.ts` (PR 2c-1). Os defaults são os da tabela de
+ * R-* (TP1–TP3) ficam fora do protocolo, em `src/shared/worker-params.ts` (PR 2c-1; antes `src/worker/params-env.ts`, movido no PR 6, D6-8). Os defaults são os da tabela de
  * parâmetros do DEPLOYMENT. Unidades: LT, ST, IT, HBL, HBQ e CC em milissegundos; HB, TTL, G e SF em segundos.
  */
 export type SyncCommitLevel = 'on' | 'remote_apply';
