@@ -10,6 +10,7 @@
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
 | Responsividade | Playwright (script) | 37 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
 | Front — unitários | Vitest + jsdom + Testing Library | 31 testes em 3 arquivos: `lib/format` (moeda, distância, datas, rótulos), cliente `lib/api` (query, headers, 401/refresh, `ApiError`), componentes `Indicator` (selo de confiabilidade, meta e faixa de preço) | `npm run test:web` |
+| Front — E2E | Playwright Test | 1 teste, 4 passos (`apps/web/e2e/acceptance.spec.ts`): cadastro → contato → lead → venda, com dados DEMO do seed; comprador único por execução; job `e2e` no CI pendente de publicação pela interface web (403 do GitHub App em `.github/workflows/`, como na E6a) — ver CHANGELOG | `npm run test:e2e` (requer banco migrado + seed e `DATABASE_URL`/`JWT_SECRET`; Chromium via `npx playwright install --with-deps chromium`) |
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 
@@ -28,7 +29,6 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 
 ## Lacunas (honestas)
 - Checkout/Portal nunca foram exercitados contra o Stripe real (sem chaves no ambiente de desenvolvimento): validar em modo teste antes de produção.
-- Sem testes E2E automatizados no front.
 - Sem testes de carga/performance, sem teste de segurança dinâmico (ZAP etc.).
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.
 - Não testado em aparelhos físicos nem em Safari/Firefox (apenas Chromium).
@@ -316,5 +316,5 @@ Cenários A–H da auditoria complementar. Comportamento do PostgreSQL relatado 
 
 ## Próximos passos recomendados
 1. Pipeline de CI: `typecheck` → `npm test` → `build` → smoke com banco efêmero.
-2. Playwright Test no repositório cobrindo os critérios de aceite (cadastro → contato → lead → venda).
+2. Testes E2E do front (E6b): Playwright Test cobrindo o critério de aceite (cadastro → contato → lead → venda) — entregue neste repo (`apps/web/e2e/acceptance.spec.ts`); falta publicar o job `e2e` no CI (interface web, 403 do GitHub App).
 3. `npm audit` já falha o CI para severidade alta; hoje 0 vulnerabilidades em produção.
