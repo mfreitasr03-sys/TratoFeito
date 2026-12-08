@@ -1,0 +1,11 @@
+{
+  // Portão de tipos do E2E (M2): o tsconfig do web inclui só `src`, então o Playwright
+  // transpila `playwright.config.ts` e `e2e/` sem checar tipos. Este tsconfig dedicado
+  // é verificado por `npm run typecheck:e2e` no web (e pelo job `e2e` do CI).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "vitest/globals", "node"],
+    "noEmit": true
+  },
+  "include": ["playwright.config.ts", "e2e"]
+}
