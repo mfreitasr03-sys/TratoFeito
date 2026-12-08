@@ -180,6 +180,9 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 - ✅ Fechamento documental do MVP (E7, 2026-12-08): textos defasados corrigidos (matriz PostgreSQL 14/16, D-5 liberada, S0.2 implementada); homologações externas e decisões do responsável separadas no CHANGELOG e no relatório de fechamento da meta.
 - 🟡 Segurança: ver [SECURITY.md](SECURITY.md) e dívidas abaixo.
 
+## B0 — proteção da `main` e inventário de rotas (em andamento)
+- 🟡 B0-D2 (PR aberto, sem merge): teste estático de inventário de rotas B2B (`npm run test:b0-inventory`, 13 testes, sem banco — `apps/api/tests/b0-inventory.test.ts`) + job `inventory` no CI (7º check; especificado no arquivo de referência `hidden_files/B0-D2-ci-yml-inventory.yml` na meta, a publicar pela interface web — o GitHub App não tem permissão Workflows); guarda `RequireEnv env="seller"` em `/lojista/notificacoes`. O item 13 do checklist B0-D9 (proteção da `main`) segue FAIL até o ruleset existir com os 7 checks obrigatórios — ver `docs/B2B_B0_SECURITY_DELIBERATION.md` §13 e o plano em `hidden_files/B0-gate-protecao-main-preparacao.md` (meta).
+
 ## Dívidas técnicas conhecidas
 | Item | Risco | Ação sugerida |
 |---|---|---|
