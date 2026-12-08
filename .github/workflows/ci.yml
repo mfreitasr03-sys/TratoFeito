@@ -98,3 +98,47 @@ jobs:
       - name: Logs (em caso de falha)
         if: failure()
         run: tail -n 60 api.log web.log
+
+  e2e:
+    # Fase 6 (E6b): testes E2E Playwright — fluxo de aceite (cadastro → contato → lead → venda).
+    # Mesmo padrão do job `responsive` (banco efêmero, migrate + seed, API + web no ar).
+    runs-on: ubuntu-latest
+    needs: verify
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: tratofeito, POSTGRES_PASSWORD: ci_only_password, POSTGRES_DB: tratofeito_e2e }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tratofeito" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: development
+      DATABASE_URL: postgres://tratofeito:ci_only_password@localhost:5432/tratofeito_e2e
+      JWT_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run migrate
+      - run: npm run seed            # dados DEMO: somente neste banco efêmero de CI
+      - name: Subir API e web
+        run: |
+          nohup npm run dev:api > api.log 2>&1 &
+          nohup npm run dev:web > web.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:4000/api/health >/dev/null && curl -fs http://localhost:5173 >/dev/null && exit 0
+            sleep 1
+          done
+          echo "servidores não subiram"; cat api.log web.log; exit 1
+      - name: Instalar Playwright
+        run: npx playwright install --with-deps chromium
+      - run: npm run typecheck:e2e -w @tratofeito/web
+      - run: npm run test:e2e
+      - name: Relatório do Playwright (em caso de falha)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: playwright-report, path: apps/web/playwright-report/ }
+      - name: Logs (em caso de falha)
+        if: failure()
+        run: tail -n 60 api.log web.log
