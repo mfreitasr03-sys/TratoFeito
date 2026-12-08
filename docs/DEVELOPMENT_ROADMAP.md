@@ -175,8 +175,8 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 - ✅ Smoke de responsividade (37 telas × 7 breakpoints, também no CI) — `scripts/responsive-smoke.cjs`.
 - ✅ Testes unitários do front (E6a: Vitest + jsdom + Testing Library, 31 testes — `npm run test:web`, job `web-tests` no CI).
 - ✅ Testes E2E automatizados do front (E6b, Playwright — fluxo cadastro → contato → lead → venda, `npm run test:e2e`; job `e2e` no CI, verde no head do PR — ver CHANGELOG).
-- 🔜 Testes de carga (E6c).
-- ✅ CI (jobs `verify`, `web-tests`, `responsive`, `e2e` — 5 checks verdes no head do PR).
+- ✅ Testes de carga da API (E6c, autocannon — feed, busca, contato e lista de leads, patamares definidos antes de rodar, `npm run test:load`; job `load` no CI, verde no head do PR — ver CHANGELOG).
+- ✅ CI (jobs `verify`, `web-tests`, `responsive`, `e2e`, `load` — 6 checks verdes no head do PR).
 - 🟡 Segurança: ver [SECURITY.md](SECURITY.md) e dívidas abaixo.
 
 ## Dívidas técnicas conhecidas
@@ -197,3 +197,4 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 | Lojista gerencia o lead no pipeline e acompanha resultados | ✅ API testada; ✅ Kanban verificado no navegador (mover → recarregar → persistido) |
 | Dados persistidos; permissões funcionando; B2C e B2B integrados | ✅ |
 | Funciona em dispositivos móveis | ✅ sem overflow horizontal de 375 a 1920 px; |
+
