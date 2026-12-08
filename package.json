@@ -11,6 +11,7 @@
     "seed": "npm run seed -w @tratofeito/api",
     "build": "npm run build -w @tratofeito/api && npm run build -w @tratofeito/web",
     "test": "npm run test -w @tratofeito/api",
+    "test:web": "npm run test -w @tratofeito/web",
     "typecheck": "npm run typecheck -w @tratofeito/api && npm run typecheck -w @tratofeito/web"
   },
   "engines": { "node": ">=20" }

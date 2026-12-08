@@ -46,6 +46,18 @@ jobs:
         run: npx vitest run tests/s02-envelope.test.ts -t "reload do padrão de isolamento"
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+  web-tests:
+    # Fase 6 (E6a): testes unitários do front (Vitest + jsdom + Testing Library).
+    # Sem banco e sem navegador: só Node. Não depende de `verify`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck -w @tratofeito/web
+      - run: npm run test:web
+      - run: npm run build -w @tratofeito/web
 
   responsive:
     # Garante que nenhuma tela tenha scroll horizontal de 375 a 1920 px (docs/DESIGN_SYSTEM.md).

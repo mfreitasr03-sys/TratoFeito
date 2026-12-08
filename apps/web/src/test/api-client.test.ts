@@ -1,0 +1,112 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { ApiError, api, storeSel, tokens } from '../lib/api';
+
+type Call = { url: string; init: RequestInit };
+const calls: Call[] = [];
+let handler: (url: string) => Response = () =>
+  new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+function mockFetch() {
+  return vi.fn(async (url: string, init: RequestInit = {}) => {
+    calls.push({ url, init });
+    return handler(url);
+  });
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+beforeEach(() => {
+  calls.length = 0;
+  localStorage.clear();
+  vi.stubGlobal('fetch', mockFetch());
+  handler = () => json({ ok: true });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('api() — montagem da requisição', () => {
+  it('monta a query descartando undefined, vazio e nulo', async () => {
+    await api('/vehicles', { query: { q: 'gol', page: 2, empty: '', nil: null, undef: undefined } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('/api/vehicles?q=gol&page=2');
+    expect(calls[0].init.method).toBe('GET');
+  });
+
+  it('envia o token de acesso e o X-Store-Id quando há loja selecionada', async () => {
+    tokens.set('acc-1', 'ref-1');
+    storeSel.set('loja-7');
+    await api('/inventory');
+    const headers = calls[0].init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer acc-1');
+    expect(headers['X-Store-Id']).toBe('loja-7');
+  });
+
+  it('não envia X-Store-Id em rota pública sem loja', async () => {
+    await api('/vehicles');
+    const headers = calls[0].init.headers as Record<string, string>;
+    expect(headers['X-Store-Id']).toBeUndefined();
+  });
+
+  it('serializa o corpo como JSON e usa POST', async () => {
+    await api('/leads', { body: { name: 'Ana' } });
+    const headers = calls[0].init.headers as Record<string, string>;
+    expect(calls[0].init.method).toBe('POST');
+    expect(headers['Content-Type']).toBe('application/json');
+    expect(calls[0].init.body).toBe(JSON.stringify({ name: 'Ana' }));
+  });
+
+  it('204 devolve undefined sem tentar ler JSON', async () => {
+    handler = () => new Response(null, { status: 204 });
+    await expect(api('/vehicles/1', { method: 'DELETE' })).resolves.toBeUndefined();
+  });
+});
+
+describe('api() — 401 e refresh rotativo', () => {
+  it('tenta o refresh uma vez e repete a chamada original', async () => {
+    tokens.set('acc-antigo', 'ref-1');
+    let n = 0;
+    handler = (url) => {
+      n += 1;
+      if (url === '/api/auth/refresh') return json({ accessToken: 'acc-novo', refreshToken: 'ref-2' });
+      if (n === 1) return json({ error: { message: 'expirado' } }, 401);
+      return json({ ok: true });
+    };
+    const out = await api<{ ok: boolean }>('/vehicles');
+    expect(out).toEqual({ ok: true });
+    expect(tokens.access).toBe('acc-novo');
+    expect(calls.map((c) => c.url)).toEqual(['/api/vehicles', '/api/auth/refresh', '/api/vehicles']);
+  });
+
+  it('sem refresh token, lança ApiError 401 e dispara tf:unauthorized', async () => {
+    const onUnauthorized = vi.fn();
+    window.addEventListener('tf:unauthorized', onUnauthorized);
+    handler = () => json({ error: { message: 'não autorizado', code: 'unauthorized' } }, 401);
+    await expect(api('/vehicles')).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    window.removeEventListener('tf:unauthorized', onUnauthorized);
+  });
+});
+
+describe('api() — erros', () => {
+  it('usa a primeira mensagem de campo do corpo de erro', async () => {
+    handler = () =>
+      json({ error: { message: 'validação', code: 'validation', details: { price: ['obrigatório'] } } }, 422);
+    const err = await api('/vehicles', { body: {} }).catch((e) => e as ApiError);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(422);
+    expect(err.code).toBe('validation');
+    expect(err.message).toBe('obrigatório');
+  });
+
+  it('cai para a mensagem genérica quando o corpo não tem erro', async () => {
+    handler = () => new Response('não-json', { status: 500 });
+    const err = await api('/vehicles').catch((e) => e as ApiError);
+    expect(err.status).toBe(500);
+    expect(err.message).toBe('Algo deu errado');
+  });
+});
