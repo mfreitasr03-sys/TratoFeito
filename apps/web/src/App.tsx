@@ -128,7 +128,7 @@ export function App() {
           <Route path="/lojista/indicadores" element={<RequireEnv env="seller"><Indicators /></RequireEnv>} />
           <Route path="/lojista/assinatura" element={<RequireEnv env="seller"><Billing /></RequireEnv>} />
           <Route path="/lojista/configuracoes" element={<RequireEnv env="seller"><StoreSettings /></RequireEnv>} />
-          <Route path="/lojista/notificacoes" element={<Notifications />} />
+          <Route path="/lojista/notificacoes" element={<RequireEnv env="seller"><Notifications /></RequireEnv>} />
         </Route>
 
         {/* Administração da plataforma (camada separada do admin de loja) */}

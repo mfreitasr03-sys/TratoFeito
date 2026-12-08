@@ -32,7 +32,7 @@ jobs:
       - run: npm run typecheck
       # D3-6 / D4-5 (opção A): os s02-* rodam uma vez só, no passo de cobertura (R5) abaixo; aqui roda o restante da suíte.
       # O TREG da CI = este passo + o test:s02-coverage (juntos, todos os arquivos de teste, sem repetição).
-      - run: npm test -w @tratofeito/api -- --exclude 'tests/s02-*'
+      - run: npm test -w @tratofeito/api -- --exclude 'tests/s02-*' --exclude 'tests/b0-*'
       # S0.2 K14 (TEST_STRATEGY): TJ* e TY3 (e) sem o índice da 015, banco tratofeito_s02_k14_test, processo próprio,
       # depois da suíte principal (os passos de um job são sequenciais; a trava por cluster também impede sobreposição).
       - run: npm run test:k14 -w apps/api
@@ -179,3 +179,14 @@ jobs:
       - name: Logs (em caso de falha)
         if: failure()
         run: tail -n 60 api.log
+
+  inventory:
+    # B0-D2: teste estático de inventário de rotas B2B (sem banco, sem navegador).
+    # Não depende de `verify`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run test:b0-inventory -w @tratofeito/api
