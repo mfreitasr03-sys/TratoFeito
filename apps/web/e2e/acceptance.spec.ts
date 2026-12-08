@@ -11,6 +11,11 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
  * envolver o controle, então `getByLabel` NÃO funciona nesses campos — usa-se
  * `.field:has-text("<rótulo>") input|select|textarea`. Os seletores com `aria-label`
  * (`Buscar leads`, `Buscar no pipeline`, `Mover para…`, `Conta e ambientes`) usam `getByLabel`.
+ *
+ * Nota sobre re-execuções no mesmo banco (M1): cada execução vende 1 veículo do pool DEMO
+ * da Demo Motors Rio (10 veículos); após 10 execuções o filtro não retorna cards. Em CI o
+ * banco é efêmero (migrate + seed por run); localmente, recrie o banco (migrate + seed)
+ * quando o pool se esgotar.
  */
 
 const SELLER_EMAIL = 'dono.rio@demo.tratofeito.dev';
@@ -50,7 +55,10 @@ test('fluxo de aceite: cadastro → contato → lead → venda', async ({ browse
   await test.step('contato', async () => {
     await buyer.goto('/explorar');
     await buyer.locator('.field:has-text("Loja anunciante") select').selectOption({ label: 'Demo Motors Rio' });
-    await expect(buyer.locator('article.vcard').first()).toBeVisible();
+    // O filtro tem debounce de 400 ms e o grid mantém os dados antigos durante o refetch:
+    // só clicar depois que a URL e a contagem confirmarem o filtro (10 veículos da Rio).
+    await expect(buyer).toHaveURL(/storeId=/);
+    await expect(buyer.locator('article.vcard')).toHaveCount(10);
     await buyer.locator('a.vcard-title').first().click();
     await expect(buyer).toHaveURL(/\/veiculo\//);
     await buyer.getByRole('button', { name: 'Solicitar contato' }).click();
@@ -59,7 +67,8 @@ test('fluxo de aceite: cadastro → contato → lead → venda', async ({ browse
     await dialog.locator('.field:has-text("Mensagem") textarea').fill(message);
     await dialog.getByRole('button', { name: 'Enviar' }).click();
     await expect(buyer).toHaveURL(/\/conversas\//);
-    await expect(buyer.getByText(message)).toBeVisible();
+    // A mensagem aparece também na prévia da lista de conversas: restringir ao thread.
+    await expect(buyer.locator('.msgs').getByText(message)).toBeVisible();
   });
 
   // 3 — Lead: o lojista vê o lead na lista e no pipeline (etapa "Novo lead").

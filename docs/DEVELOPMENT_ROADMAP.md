@@ -176,7 +176,7 @@ Plano em PRs: ✅ PR 0 fundação (jobs, migrations reversíveis) · ✅ PR 1 ca
 - ✅ Testes unitários do front (E6a: Vitest + jsdom + Testing Library, 31 testes — `npm run test:web`, job `web-tests` no CI).
 - 🟡 Testes E2E automatizados do front (E6b, Playwright — fluxo cadastro → contato → lead → venda, `npm run test:e2e`; job `e2e` no CI preparado, pendente de publicação pela interface web — ver CHANGELOG).
 - 🔜 Testes de carga (E6c).
-- ✅ CI (jobs `verify`, `web-tests`, `responsive`; job `e2e` a entrar).
+- 🟡 CI (jobs `verify`, `web-tests`, `responsive`; job `e2e` a entrar).
 - 🟡 Segurança: ver [SECURITY.md](SECURITY.md) e dívidas abaixo.
 
 ## Dívidas técnicas conhecidas
