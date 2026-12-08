@@ -8,3 +8,7 @@ apps/api/storage
 apps/api/storage-test
 storage-test
 apps/api/coverage-s02/
+playwright-report/
+test-results/
+apps/web/test-results/
+apps/web/playwright-report/
