@@ -13,7 +13,12 @@
     "test": "npm run test -w @tratofeito/api",
     "test:web": "npm run test -w @tratofeito/web",
     "test:e2e": "npm run test:e2e -w @tratofeito/web",
+    "test:load": "node scripts/load-test.cjs",
     "typecheck": "npm run typecheck -w @tratofeito/api && npm run typecheck -w @tratofeito/web"
   },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=20" },
+  "devDependencies": {
+    "autocannon": "^8.0.0"
+  }
 }
+

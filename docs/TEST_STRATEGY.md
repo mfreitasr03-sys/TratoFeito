@@ -10,7 +10,8 @@
 | Tipos | TypeScript | api e web sem erros | `npm run typecheck` |
 | Responsividade | Playwright (script) | 37 telas × 7 larguras (375, 390, 414, 768, 1280, 1440, 1920): falha se a página tiver scroll horizontal | `node scripts/responsive-smoke.cjs` |
 | Front — unitários | Vitest + jsdom + Testing Library | 31 testes em 3 arquivos: `lib/format` (moeda, distância, datas, rótulos), cliente `lib/api` (query, headers, 401/refresh, `ApiError`), componentes `Indicator` (selo de confiabilidade, meta e faixa de preço) | `npm run test:web` |
-| Front — E2E | Playwright Test | 1 teste, 4 passos (`apps/web/e2e/acceptance.spec.ts`): cadastro → contato → lead → venda, com dados DEMO do seed; comprador único por execução; job `e2e` no CI pendente de publicação pela interface web (403 do GitHub App em `.github/workflows/`, como na E6a) — ver CHANGELOG | `npm run test:e2e` (requer banco migrado + seed e `DATABASE_URL`/`JWT_SECRET`; Chromium via `npx playwright install --with-deps chromium`) |
+| Front — E2E | Playwright Test | 1 teste, 4 passos (`apps/web/e2e/acceptance.spec.ts`): cadastro → contato → lead → venda, com dados DEMO do seed; comprador único por execução; job `e2e` no CI (verde) | `npm run test:e2e` (requer banco migrado + seed e `DATABASE_URL`/`JWT_SECRET`; Chromium via `npx playwright install --with-deps chromium`) |
+| Carga (API) | autocannon | 4 cenários (`scripts/load-test.cjs`): S1 feed, S2 busca, S3 contato (escrita), S4 lista de leads do lojista; patamares definidos antes de rodar (p95 < 800/1500 ms via porta p97,5 do autocannon, p99 < 2000/3000 ms, erros < 1%, vazão mínima) — teste de fumaça (guarda de regressão), não aferição de capacidade de produção; job `load` no CI (verde) | `npm run test:load` (requer API no ar com banco migrado + seed; `LOAD_DURATION_S`, padrão 30; o CI usa 15) |
 
 Os testes de API usam o banco `TEST_DATABASE_URL`, **recriado a cada execução**; nunca apontem para dados reais.
 
@@ -29,10 +30,10 @@ Pipeline: arrastar lead entre colunas → recarregar → posição persistida; m
 
 ## Lacunas (honestas)
 - Checkout/Portal nunca foram exercitados contra o Stripe real (sem chaves no ambiente de desenvolvimento): validar em modo teste antes de produção.
-- Sem testes de carga/performance, sem teste de segurança dinâmico (ZAP etc.).
+- Teste de carga é de fumaça (4 cenários, 5–20 conexões, 15–30 s por cenário): sem soak/endurance, sem pico de centenas de conexões e sem aferição de capacidade de produção. Sem teste de segurança dinâmico (ZAP etc.).
 - O smoke de responsividade mede overflow horizontal; **não** valida contraste, foco por teclado nem leitores de tela.
 - Não testado em aparelhos físicos nem em Safari/Firefox (apenas Chromium).
-- CI (`.github/workflows/ci.yml`) roda typecheck, testes, build, audit e o smoke de responsividade (job `responsive`, com Playwright e banco efêmero).
+- CI (`.github/workflows/ci.yml`) roda typecheck, testes de API (jobs `verify (14)`/`verify (16)`), testes do front (job `web-tests`), build, audit, o smoke de responsividade (job `responsive`, com Playwright e banco efêmero), o E2E (job `e2e`) e a carga (job `load`) — 6 checks.
 
 ## S0.2: confiabilidade do worker
 Plano da especificação v3.5 (desenho de segurança aprovado com ressalvas na auditoria da v3.4; a v3.6.3, com a decisão F-03 aprovada, está na `main` pelo PR #19; a v3.6.4 registra a decisão F-08, a v3.6.5 corrige os achados da auditoria independente da v3.6.4, a v3.6.6, os da auditoria da v3.6.5, a v3.6.7, os da auditoria da v3.6.6, a v3.6.8, os da auditoria da v3.6.7, a v3.6.9, os da auditoria da v3.6.8, a v3.6.10, os da auditoria da v3.6.9, a v3.6.11, os da auditoria da v3.6.10, a v3.6.12, os da auditoria da v3.6.11, a v3.6.13, os da auditoria da v3.6.12, a v3.6.14, os da auditoria da v3.6.13, a v3.6.15, os da auditoria da v3.6.14, a v3.6.16, os da auditoria da v3.6.15, e a v3.6.17, os da auditoria da v3.6.16; as catorze estão na `main` pelo PR #20; a v3.6.18, que trata os cinco P3 da auditoria da v3.6.17 e os achados F1–F6 da revisão final, foi reprovada na auditoria independente (um P2 e quinze P3); a v3.6.19, que corrige esses achados, foi aprovada com ressalvas (doze P3); a v3.6.20, que corrige esses P3, foi aprovada com ressalvas (nove P3); a v3.6.21, que corrige esses nove P3, foi reprovada (um P2 e cinco P3); a v3.6.22, que corrige esses achados, foi aprovada com ressalvas (seis P3) e congelada como base da implementação, com errata no PR 2a); **testes não executados não são apresentados como aprovados** **nenhum destes testes existe ainda** (exceto os de schema da migration 014, integrados no PR #18). Desenho em [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md#jobs-e-worker--especificação-s02-v35-não-implementada). Os testes S0.2 planejados têm prefixo de **duas letras** (TL, TR, TB, TT, TP, TW, TJ, TF, TD, TA, TO, TQ, TK, TU, TV, TG, TH, TC, TMT, TY, TZ) ou nome próprio (TMIG15, TREG); o sufixo **-L** indica a variante contra o lote real (PR 4). Testes S0.1 **existentes** são citados como `S0.1-T<n>`. AF, E/EXP, P, R-* e C1–C3 são achados, experimentos, decisões e regras de parâmetros; V1–V13 são linhas da matriz de parâmetros.
@@ -316,5 +317,7 @@ Cenários A–H da auditoria complementar. Comportamento do PostgreSQL relatado 
 
 ## Próximos passos recomendados
 1. Pipeline de CI: `typecheck` → `npm test` → `build` → smoke com banco efêmero.
-2. Testes E2E do front (E6b): Playwright Test cobrindo o critério de aceite (cadastro → contato → lead → venda) — entregue neste repo (`apps/web/e2e/acceptance.spec.ts`); falta publicar o job `e2e` no CI (interface web, 403 do GitHub App).
+2. Testes E2E do front (E6b): Playwright Test cobrindo o critério de aceite (cadastro → contato → lead → venda) — entregue neste repo (`apps/web/e2e/acceptance.spec.ts`); job `e2e` publicado no CI via interface web (403 do GitHub App) e verde.
+3. Testes de carga da API (E6c): autocannon (`scripts/load-test.cjs`, `npm run test:load`), 4 cenários com patamares definidos antes de rodar; job `load` publicado no CI via interface web e verde.
 3. `npm audit` já falha o CI para severidade alta; hoje 0 vulnerabilidades em produção.
+
