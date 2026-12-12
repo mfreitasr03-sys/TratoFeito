@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
 /**
- * B0-D2 — configuração do Vitest sem banco para o teste estático de inventário de rotas B2B.
+ * B0-D2 — configuração do Vitest sem banco para os testes estáticos de inventário de rotas B2B e guardas F-5.
  *
  * A configuração padrão (`vitest.config.ts`) tem `globalSetup` e avalia `resolveTestDatabases(...)` no
  * carregamento, exigindo PostgreSQL vivo — inclusive para um único arquivo estático. Esta variante não tem
@@ -12,6 +12,6 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['tests/b0-inventory.test.ts'],
+    include: ['tests/b0-inventory.test.ts', 'tests/f5-guards.test.ts'],
   },
 });

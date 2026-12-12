@@ -1,11 +1,10 @@
 import { Badge, Empty, ErrorBox, PageLoading, useFetch } from '../../components/ui';
 import { dateTime, num } from '../../lib/format';
 
-const STORE = { store: true } as const; // /credits não está entre os prefixos que enviam X-Store-Id por padrão
 const KIND: Record<string, string> = { grant: 'Concessão', adjustment: 'Ajuste', consume: 'Uso', refund: 'Estorno', metered: 'Uso registrado' };
 
 export default function Credits() {
-  const d = useFetch<any>('/credits', undefined, STORE);
+  const d = useFetch<any>('/credits', undefined);
   if (d.error) return <ErrorBox msg={d.error} retry={d.reload} />;
   if (d.loading && !d.data) return <PageLoading />;
   const w = d.data;

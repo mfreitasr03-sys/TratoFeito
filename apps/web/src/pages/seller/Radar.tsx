@@ -6,7 +6,7 @@ import { brl, dateShort, num, reaisToCents } from '../../lib/format';
 import { Alerts, Opportunities } from './RadarOpportunities';
 import { Analyses } from './RadarAnalysis';
 import { Stock } from './RadarStock';
-import { ModelPicker, STORE, UFS, type Selected } from './radar-common';
+import { ModelPicker, UFS, type Selected } from './radar-common';
 
 type Tab = 'overview' | 'opportunities' | 'alerts' | 'analyses' | 'stock' | 'compare' | 'regions';
 const POSITION = { below_band: 'abaixo da faixa observada', within_band: 'dentro da faixa observada', above_band: 'acima da faixa observada' } as const;
@@ -38,7 +38,7 @@ export default function Radar() {
 function Overview({ onOpen }: { onOpen: (s: Selected, t: Tab) => void }) {
   const [category, setCategory] = useState('');
   const [state, setState] = useState('');
-  const d = useFetch<any>('/radar/overview', { category: category || undefined, state: state || undefined }, STORE);
+  const d = useFetch<any>('/radar/overview', { category: category || undefined, state: state || undefined });
   return (
     <>
       <section className="card"><div className="form-grid two">
@@ -91,7 +91,7 @@ function Compare({ sel, setSel }: { sel: Selected | null; setSel: (s: Selected |
   const d = useFetch<any>(sel ? '/radar/compare' : null, sel ? {
     category: sel.category, brandKey: sel.brandKey, modelKey: sel.modelKey, modelYear: f.modelYear || undefined, transmission: f.transmission || undefined,
     fuel: f.fuel || undefined, state: f.state || undefined, mileageMin: f.mileageMin || undefined, mileageMax: f.mileageMax || undefined, price: Number.isFinite(price) && price > 0 ? price : undefined,
-  } : undefined, STORE);
+  } : undefined);
   return (
     <>
       <section className="card col" style={{ gap: 12 }}>
@@ -146,7 +146,7 @@ function Compare({ sel, setSel }: { sel: Selected | null; setSel: (s: Selected |
 }
 
 function Regions({ sel, setSel }: { sel: Selected | null; setSel: (s: Selected | null) => void }) {
-  const d = useFetch<any>(sel ? '/radar/regions' : null, sel ? { category: sel.category, brandKey: sel.brandKey, modelKey: sel.modelKey } : undefined, STORE);
+  const d = useFetch<any>(sel ? '/radar/regions' : null, sel ? { category: sel.category, brandKey: sel.brandKey, modelKey: sel.modelKey } : undefined);
   return (
     <>
       <section className="card"><ModelPicker sel={sel} setSel={setSel} /></section>

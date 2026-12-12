@@ -11,7 +11,7 @@
  * - A cadeia efetiva de middlewares é uma LISTA ORDENADA: middlewares dos `use`s declarados ANTES da rota
  *   (na ordem de declaração) + middlewares da própria rota, na ordem dos argumentos. Um `use` declarado
  *   depois da rota não a guarda; a montagem de um sub-router só herda os `use`s declarados antes dela.
- * - Classe B2B (`/crm`, `/inventory`, `/billing`, `/radar`, `/credits`, `/stores/current`): `authenticate`
+ * - Classe B2B (`/crm`, `/inventory`, `/billing`, `/radar`, `/credits`, `/research`, `/stores/current`): `authenticate`
  *   ANTES de `requireStore` (qualquer papel mínimo: `seller`, `manager` ou `owner`).
  * - Classe admin (`/admin`, incluindo `/admin/credits` e `/admin/market`): `authenticate` +
  *   `requirePlatformAdmin`, e NÃO `requireStore`.
@@ -606,7 +606,7 @@ function checkOutsideFile(f: string, text: string): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------- classificação por classe (backend)
-const B2B_PREFIXES = ['/crm', '/inventory', '/billing', '/radar', '/credits', '/stores/current'];
+const B2B_PREFIXES = ['/crm', '/inventory', '/billing', '/radar', '/credits', '/research', '/stores/current'];
 
 /** Classe `/auth/*`: guarda real por rota (classe pública com rate limit — ver §5.3 item 11).
  * Caminhos COMPLETOS (com o prefixo de montagem `/auth` de `app.ts` — ver FILE_MOUNT_PREFIX). */
@@ -893,6 +893,20 @@ describe('B0-D2 — inventário de rotas B2B (backend)', () => {
     // requireStore só em comentário não conta
     expect(checkBackend(withFile('src/modules/leads/x.routes.ts',
       `${head}export const xRouter = Router();\n// requireStore('seller') protege esta rota\nxRouter.get('/crm/leads', ${handler});\n`))).not.toEqual([]);
+  });
+
+  it('F-5 Fase 1: /research é classe B2B antes da primeira rota (mutação sem guarda reprova)', () => {
+    const head = "import { Router } from 'express';\nimport { authenticate, requireStore } from '../../shared/auth.js';\nimport { ah } from '../../shared/http.js';\n";
+    const handler = "ah(async (req, res) => { res.json({}); })";
+    // rota B1 sintética sem guardas
+    expect(checkBackend(withFile('src/modules/research/research.routes.ts',
+      `${head}export const researchRouter = Router();\nresearchRouter.get('/research/projects', ${handler});\n`))).not.toEqual([]);
+    // só authenticate não basta
+    expect(checkBackend(withFile('src/modules/research/research.routes.ts',
+      `${head}export const researchRouter = Router();\nresearchRouter.use('/research', authenticate);\nresearchRouter.post('/research/projects', ${handler});\n`))).not.toEqual([]);
+    // cadeia correta passa; /researchx não é a classe B1
+    expect(checkBackend(withFile('src/modules/research/research.routes.ts',
+      `${head}export const researchRouter = Router();\nresearchRouter.use('/research', authenticate, requireStore('seller'));\nresearchRouter.get('/research/projects', ${handler});\n`))).toEqual([]);
   });
 
   it('negativos: referência nua a requireStore; guarda após o handler; guarda de outro arquivo; alias', () => {

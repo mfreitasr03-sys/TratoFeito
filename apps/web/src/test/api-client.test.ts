@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { ApiError, api, storeSel, tokens } from '../lib/api';
+import { ApiError, api, isStoreScopedPath, storeSel, tokens } from '../lib/api';
 
 type Call = { url: string; init: RequestInit };
 const calls: Call[] = [];
@@ -44,6 +44,31 @@ describe('api() — montagem da requisição', () => {
     const headers = calls[0].init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer acc-1');
     expect(headers['X-Store-Id']).toBe('loja-7');
+  });
+
+  it('centraliza X-Store-Id nos prefixos B2B, incluindo radar/credits/research (nº 10)', async () => {
+    storeSel.set('loja-7');
+    for (const path of ['/inventory/vehicles', '/crm/leads', '/billing/subscription', '/radar/overview', '/credits', '/research/projects', '/stores/current']) {
+      calls.length = 0;
+      await api(path);
+      expect((calls[0].init.headers as Record<string, string>)['X-Store-Id'], path).toBe('loja-7');
+    }
+    for (const path of ['/vehicles', '/market', '/radarx', '/researchx', '/stores', '/auth/login']) {
+      calls.length = 0;
+      await api(path);
+      expect((calls[0].init.headers as Record<string, string>)['X-Store-Id'], path).toBeUndefined();
+    }
+    expect(isStoreScopedPath('/research')).toBe(true);
+    expect(isStoreScopedPath('/researchx')).toBe(false);
+  });
+
+  it('store:false suprime e store:<id> força uma loja específica', async () => {
+    storeSel.set('loja-7');
+    await api('/radar/overview', { store: false });
+    expect((calls[0].init.headers as Record<string, string>)['X-Store-Id']).toBeUndefined();
+    calls.length = 0;
+    await api('/vehicles', { store: 'loja-9' });
+    expect((calls[0].init.headers as Record<string, string>)['X-Store-Id']).toBe('loja-9');
   });
 
   it('não envia X-Store-Id em rota pública sem loja', async () => {
