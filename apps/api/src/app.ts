@@ -8,6 +8,7 @@ import { adminRouter } from './modules/admin/admin.routes.js';
 import { creditsRouter } from './modules/credits/credits.routes.js';
 import { marketAdminRouter } from './modules/market-radar/admin.routes.js';
 import { radarRouter } from './modules/market-radar/radar.routes.js';
+import { researchRouter } from './modules/research/research.routes.js';
 import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { billingRouter } from './modules/billing/billing.routes.js';
@@ -51,6 +52,10 @@ export function createApp() {
       res.status(500).json({ error: { code: 'webhook_failed', message: 'Falha ao processar o evento' } });
     }
   });
+
+  // B1 (F-5 Fase 2): parser próprio de 64 KiB depois das guardas de cada rota;
+  // montar antes do parser global preserva 401 -> 403 -> 404 -> validação.
+  app.use('/api', researchRouter);
 
   app.use(express.json({ limit: '1mb' }));
 

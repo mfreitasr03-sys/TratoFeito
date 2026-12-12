@@ -30,7 +30,7 @@ function roleUrl(role: string, password: string): string {
   return u.toString();
 }
 
-const appPool = new pg.Pool({ connectionString: roleUrl('trf_app', 'rls-test-app'), max: 4 });
+const appPool = new pg.Pool({ connectionString: roleUrl('trf_app', 'f5-test-app'), max: 4 });
 const migratorPool = new pg.Pool({ connectionString: roleUrl('trf_migrator', 'rls-test-migrator'), max: 2 });
 
 interface TenantSeed {
@@ -127,7 +127,7 @@ async function inAppTxRollback(fn: (c: pg.PoolClient) => Promise<void>) {
 
 beforeAll(async () => {
   // Senhas temporárias dos papéis no banco descartável (provisionamento de CI/dev, §2.8).
-  await pool.query(`ALTER ROLE trf_app PASSWORD 'rls-test-app'`);
+  await pool.query(`ALTER ROLE trf_app PASSWORD 'f5-test-app'`);
   await pool.query(`ALTER ROLE trf_migrator PASSWORD 'rls-test-migrator'`);
   // O provisionamento S0.2 instala trigger de auditoria de escrita nas tabelas auditadas
   // (inclusive audit_events) gravando em test_write_audit; sem este grant no banco descartável,
@@ -296,7 +296,7 @@ describe('T2a/T2b — sem contexto, ninguém vê nada (fail-closed)', () => {
 
 describe('T7 — higiene do pool (max 1, mesma conexão)', () => {
   it('contexto morre no COMMIT e no ROLLBACK; segunda transação só vê seu tenant', async () => {
-    const single = new pg.Pool({ connectionString: roleUrl('trf_app', 'rls-test-app'), max: 1 });
+    const single = new pg.Pool({ connectionString: roleUrl('trf_app', 'f5-test-app'), max: 1 });
     try {
       const seenA = await withTenantOnPool(single, A.storeId, A.userId, async (c) => {
         const ctx = await c.query(`SELECT current_setting('app.current_store_id', true) AS s`);

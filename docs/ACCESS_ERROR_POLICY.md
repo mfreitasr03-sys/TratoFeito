@@ -1,6 +1,6 @@
 # Política de erros de acesso — 403 vs 404
 
-Este documento fixa o padrão de resposta para autenticação, loja, papel e existência de recurso. Ele descreve o comportamento existente das rotas B2B e o contrato das futuras rotas `/research/*`, ainda não expostas.
+Este documento fixa o padrão de resposta para autenticação, loja, papel e existência de recurso. Ele descreve o comportamento existente das rotas B2B e o contrato das rotas `/research/*`; projetos/alvos da Fase 2 seguem sem exposição em homologação/produção.
 
 ## Ordem de decisão
 

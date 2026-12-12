@@ -109,11 +109,36 @@ describe('higiene do callback withTenant', () => {
       .rejects.toThrow(/liberar o client/);
   });
 
-  it('trocar o contexto com set_config local desfaz a transação', async () => {
+  it('trocar o contexto com set_config local é recusado antes do banco', async () => {
     await expect(withTenantOnPool(appPool, storeId, userId, async (c) => {
       await c.query("SELECT set_config('app.current_store_id', $1, true)", [crypto.randomUUID()]);
-    })).rejects.toThrow(/alterou o contexto/);
+    })).rejects.toThrow(/callback não pode/);
+    await expect(withTenantOnPool(appPool, storeId, userId, async (c) => {
+      await c.query('/* comentário */ COMMIT');
+    })).rejects.toThrow(/callback não pode/);
+    await expect(withTenantOnPool(appPool, storeId, userId, async (c) => {
+      await c.query('SET LOCAL row_security TO off');
+    })).rejects.toThrow(/callback não pode/);
     // Pool continua utilizável e sem contexto vazado.
+    const seen = await withTenantOnPool(appPool, storeId, userId, async (c) =>
+      (await c.query("SELECT current_setting('app.current_store_id', true) AS s")).rows[0].s);
+    expect(seen).toBe(storeId);
+  });
+
+  it('client retido após withTenant é revogado (inclusive query/release retidos)', async () => {
+    let retained: Parameters<Parameters<typeof withTenantOnPool>[3]>[0] | undefined;
+    let retainedQuery: ((...args: unknown[]) => unknown) | undefined;
+    let retainedRelease: (() => void) | undefined;
+    await withTenantOnPool(appPool, storeId, userId, async (c) => {
+      retained = c;
+      retainedQuery = c.query as (...args: unknown[]) => unknown;
+      retainedRelease = c.release as () => void;
+      await c.query('SELECT 1');
+    });
+    expect(() => retained!.query('SELECT 1')).toThrow(/revogado/);
+    expect(() => retainedQuery!('SELECT 1')).toThrow(/revogado/);
+    expect(() => retainedRelease!()).toThrow(/revogado/);
+    // A conexão voltou ao pool utilizável para uma nova transação com contexto.
     const seen = await withTenantOnPool(appPool, storeId, userId, async (c) =>
       (await c.query("SELECT current_setting('app.current_store_id', true) AS s")).rows[0].s);
     expect(seen).toBe(storeId);

@@ -121,43 +121,92 @@ const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 /**
  * Higiene do callback de withTenant: ele recebe um client já dentro da transação e com o
  * contexto setado. Controle transacional próprio (BEGIN/COMMIT/ROLLBACK/SAVEPOINT...),
- * SET de sessão e set_config(..., false) são recusados antes de chegar ao banco; liberar
- * o client também. SET LOCAL continua permitido. Ao final, o contexto é conferido antes
- * do COMMIT — trocar app.current_store_id/user_id dentro do callback desfaz tudo.
+ * SET de sessão, set_config(..., false), troca do contexto app.current_* e desligar
+ * row_security são recusados antes de chegar ao banco; liberar o client também.
+ * SET LOCAL de outros parâmetros continua permitido. Ao final, o contexto é conferido
+ * antes do COMMIT. Isto é proteção contra acidente em código confiável, não sandbox SQL:
+ * SQL montado dinamicamente continua proibido pela guarda estática e por revisão.
  */
 const FORBIDDEN_CALLBACK_SQL =
   /^\s*(begin|start\s+transaction|commit|end|rollback|savepoint|release\s+savepoint|discard|reset|set\s+(?!local\b)|prepare\s+transaction)/i;
 const SESSION_SET_CONFIG = /\bset_config\s*\([^)]*,\s*false\s*\)/i;
+const TENANT_CONTEXT_CHANGE =
+  /\bset_config\s*\(\s*['"]app\.current_(store|user)_id['"]/i;
+const ROW_SECURITY_OFF =
+  /\brow_security\s*(?:=|\bto\b)\s*['"]?off\b|\bset_config\s*\(\s*['"]row_security['"]\s*,\s*['"]off['"]/i;
+
+/** Remove comentários só no início, para `/* x *\/ COMMIT` não escapar da higiene. */
+function stripLeadingSqlComments(text: string): string {
+  let rest = text;
+  for (;;) {
+    rest = rest.replace(/^\s+/, '');
+    if (rest.startsWith('--')) {
+      const end = rest.indexOf('\n');
+      rest = end < 0 ? '' : rest.slice(end + 1);
+      continue;
+    }
+    if (rest.startsWith('/*')) {
+      const end = rest.indexOf('*/', 2);
+      if (end < 0) return rest;
+      rest = rest.slice(end + 2);
+      continue;
+    }
+    return rest;
+  }
+}
 
 export function assertTenantCallbackSql(sql: unknown): void {
   const text = typeof sql === 'string'
     ? sql
     : (sql as { text?: unknown } | null)?.text;
   if (typeof text !== 'string') return;
-  if (FORBIDDEN_CALLBACK_SQL.test(text) || SESSION_SET_CONFIG.test(text)
-    || /;\s*(begin|commit|rollback|end|savepoint|discard|reset|set\s+(?!local\b))/i.test(text)) {
+  const head = stripLeadingSqlComments(text);
+  if (FORBIDDEN_CALLBACK_SQL.test(head) || SESSION_SET_CONFIG.test(text)
+    || TENANT_CONTEXT_CHANGE.test(text) || ROW_SECURITY_OFF.test(text)
+    || /^\s*set\s+local\s+(?:app\.current_(store|user)_id|row_security)\b/i.test(head)
+    || /;\s*(?:--.*\n|\/\*[\s\S]*?\*\/\s*)*(begin|commit|rollback|end|savepoint|discard|reset|set\s+(?!local\b))/i.test(text)) {
     throw new Error('withTenant: callback não pode controlar transação nem setar estado de sessão');
   }
 }
 
-function guardTenantClient(client: pg.PoolClient): pg.PoolClient {
-  return new Proxy(client, {
+interface TenantClientGuard {
+  client: pg.PoolClient;
+  revoke: () => void;
+}
+
+function guardTenantClient(client: pg.PoolClient): TenantClientGuard {
+  let active = true;
+  const assertActive = () => {
+    if (!active) throw new Error('withTenant: client revogado ao fim da transação');
+  };
+  const guarded = new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === 'release') {
         return () => {
+          assertActive();
           throw new Error('withTenant: callback não pode liberar o client');
         };
       }
       const value = Reflect.get(target, prop, receiver);
-      if (prop === 'query' && typeof value === 'function') {
+      if (typeof value === 'function') {
         return (...args: unknown[]) => {
-          assertTenantCallbackSql(args[0]);
+          assertActive();
+          if (prop === 'query') assertTenantCallbackSql(args[0]);
           return (value as (...a: unknown[]) => unknown).apply(target, args);
         };
       }
-      return typeof value === 'function' ? value.bind(target) : value;
+      assertActive();
+      return value;
+    },
+    set(_target, _prop, _value) {
+      assertActive();
+      throw new Error('withTenant: callback não pode alterar o client');
     },
   });
+  return {
+    client: guarded,
+    revoke: () => { active = false; },
+  };
 }
 
 /**
@@ -183,7 +232,15 @@ export async function withTenantOnPool<T>(
       "SELECT set_config('app.current_store_id', $1, true), set_config('app.current_user_id', $2, true)",
       [storeId, userId],
     );
-    const out = await fn(guardTenantClient(client));
+    const guard = guardTenantClient(client);
+    let out: T;
+    try {
+      out = await fn(guard.client);
+    } finally {
+      // Revoga inclusive referências retidas ao client ou a client.query: depois da
+      // transação, a conexão pode voltar ao pool para outro tenant.
+      guard.revoke();
+    }
     const ctx = await client.query(
       "SELECT current_setting('app.current_store_id', true) AS store_id, current_setting('app.current_user_id', true) AS user_id",
     );

@@ -6,6 +6,12 @@ import { resolveTestDatabases } from './tests/support/test-databases.js';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 // S0.2 (NV14): URL do K15 validada (nome exato do banco, diferente do K14); lança antes de qualquer teste.
 const testDb = resolveTestDatabases(process.env).k15Url;
+// F-5 Fase 2: rotas B1 reais nos testes HTTP usam o papel trf_app do banco descartável.
+// A senha é temporária de teste e é (re)definida pelos testes que exercitam a fundação.
+const testDbAppUrl = new URL(testDb);
+testDbAppUrl.username = 'trf_app';
+testDbAppUrl.password = 'f5-test-app';
+const testDbApp = testDbAppUrl.toString();
 
 export default defineConfig({
   test: {
@@ -20,6 +26,7 @@ export default defineConfig({
     env: {
       NODE_ENV: 'test',
       DATABASE_URL: testDb,
+      DATABASE_URL_APP: testDbApp,
       JWT_SECRET: 'test-secret-test-secret-test-secret-test-secret',
       STORAGE_LOCAL_DIR: './storage-test',
       LOG_LEVEL: 'silent',

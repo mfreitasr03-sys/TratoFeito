@@ -19,6 +19,8 @@ export const forbidden = (m = 'Sem permissão para esta operação') => new Http
 export const notFound = (m = 'Recurso não encontrado') => new HttpError(404, m, 'not_found');
 export const conflict = (m: string) => new HttpError(409, m, 'conflict');
 export const paymentRequired = (m: string) => new HttpError(402, m, 'plan_limit');
+export const payloadTooLarge = (m = 'Corpo da requisição muito grande') => new HttpError(413, m, 'payload_too_large');
+export const serviceUnavailable = (m = 'Serviço indisponível') => new HttpError(503, m, 'service_unavailable');
 
 export function notFoundHandler(_req: Request, _res: Response, next: NextFunction) {
   next(notFound('Rota não encontrada'));
@@ -43,6 +45,10 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
   if ((err as any)?.type === 'entity.parse.failed') {
     return res.status(400).json({ error: { code: 'bad_request', message: 'JSON inválido' } });
+  }
+  if ((err as any)?.type === 'entity.too.large') {
+    const e = payloadTooLarge();
+    return res.status(e.status).json({ error: { code: e.code, message: e.message } });
   }
   logger.error({ err, path: req.path, method: req.method }, 'erro não tratado');
   return res.status(500).json({ error: { code: 'internal', message: 'Erro interno do servidor' } });
