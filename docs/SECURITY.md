@@ -26,7 +26,7 @@ Estado real da implementação e o que falta para produção.
 
 > Regra de ouro para novos endpoints B2B: montar sempre depois de `authenticate` + `requireStore(...)` e nunca aceitar `storeId` do corpo/URL como fonte de autorização.
 
-A ordem 401 → 403 (loja/papel) → 404 (recurso de outra loja/pai errado) está fixada em [ACCESS_ERROR_POLICY.md](ACCESS_ERROR_POLICY.md). As futuras rotas B1 `/research/*` seguem [RESEARCH_B1_CONTRACT.md](RESEARCH_B1_CONTRACT.md), acessam as tabelas B1 só via `withTenant` com identidade efetiva `trf_app` verificada e auditam pela taxonomia de [AUDIT_TAXONOMY.md](AUDIT_TAXONOMY.md); ainda não estão expostas.
+A ordem 401 → 403 (loja/papel) → 404 (recurso de outra loja/pai errado) está fixada em [ACCESS_ERROR_POLICY.md](ACCESS_ERROR_POLICY.md). As rotas B1 `/research/*` seguem [RESEARCH_B1_CONTRACT.md](RESEARCH_B1_CONTRACT.md), acessam as tabelas B1 só via `withTenant` com identidade efetiva `trf_app` verificada e auditam pela taxonomia de [AUDIT_TAXONOMY.md](AUDIT_TAXONOMY.md); projetos/alvos da Fase 2 não estão expostos em homologação/produção.
 
 ## Validação e erros
 

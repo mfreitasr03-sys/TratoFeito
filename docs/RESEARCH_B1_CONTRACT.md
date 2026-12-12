@@ -1,12 +1,12 @@
 # Contrato B1 — projetos de pesquisa (`/research/*`)
 
-> **Estado:** contrato fechado na Fase 0 do F-5. As rotas ainda **não existem e não estão expostas**; este documento orienta as fases seguintes e não autoriza exposição, homologação ou produção.
+> **Estado:** contrato fechado na Fase 0 do F-5. A Fase 2 implementa projetos e alvos; agentes, catálogo, pedidos e anotações continuam nas Fases 3/4. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
 
 ## 1. Escopo e princípios
 
 O B1 entrega **cadastro e configuração de projetos e agentes, não agentes operacionais**. Um pedido é um registro manual de intenção, com plano declarado; não executa agente nem ferramenta, não cria job, não agenda recorrência, não faz retry e não consome crédito nem registra custo de execução.
 
-Todas as rotas futuras ficam sob `/api/research/*`, atrás de `authenticate` e `requireStore`, e acessam as cinco tabelas B1 somente por `withTenant(storeId, userId, ...)`. Leitura, escrita e auditoria da mesma operação ocorrem na mesma transação. `storeId`, `createdBy`, `requestedBy` e o ator da auditoria são derivados da autenticação/contexto; valores equivalentes no corpo são rejeitados como campos desconhecidos.
+Todas as rotas ficam sob `/api/research/*`, atrás de `authenticate` e `requireStore`, e acessam as cinco tabelas B1 somente por `withTenant(storeId, userId, ...)`. Leitura, escrita e auditoria da mesma operação ocorrem na mesma transação. `storeId`, `createdBy`, `requestedBy` e o ator da auditoria são derivados da autenticação/contexto; valores equivalentes no corpo são rejeitados como campos desconhecidos.
 
 Não há leitura administrativa das cinco tabelas no B1. Não há Muse, conversa, RAG, LLM, fonte externa nova nem execução operacional neste contrato.
 
@@ -63,8 +63,9 @@ Não existem `DELETE` de agente, pedido ou anotação, nem `PATCH` de pedido ou 
 - Ordenação das listas: `createdAt DESC, id DESC`. Anotações seguem a mesma ordem determinística.
 - Filtros permitidos: projetos `status`; alvos `enabled`; agentes `status`; pedidos `status`; anotações `kind`. Filtro inválido retorna 400.
 - Erros seguem `{ error: { code, message, details? } }`, exceto a rejeição de negócio persistida da seção 8, que também inclui `request`.
-- Códigos: 400 validação/formato; 401 sem autenticação válida; 403 loja/papel; 404 recurso ausente, de outra loja ou fora da cadeia pai; 409 duplicidade, conflito de idempotência ou transição/estado incompatível; 422 rejeição de negócio persistida; 429 limite da API; 500 erro interno; 503 credencial B1 ausente/inválida quando a rota existir.
+- Códigos: 400 validação/formato; 401 sem autenticação válida; 403 loja/papel; 404 recurso ausente, de outra loja ou fora da cadeia pai; 409 duplicidade, conflito de idempotência ou transição/estado incompatível; 413 corpo acima de 64 KiB; 422 rejeição de negócio persistida; 429 limite da API; 500 erro interno; 503 credencial B1 ausente/inválida quando a rota existir.
 - Repetir uma transição já alcançada em `record`, `withdraw`, `pause`, `resume` ou `archive` retorna 200 sem novo evento, quando o estado atual é exatamente o destino. Transição incompatível retorna 409.
+- Detalhe/criação/edição/arquivamento respondem `{ project }`, `{ target }`, `{ agent }`, `{ request }` ou `{ annotation }`, conforme o recurso. `PATCH` sem mudança efetiva após canonicalização retorna 200 com o estado atual, sem novo evento e sem alterar `updatedAt`.
 
 ## 5. Projetos
 
@@ -80,7 +81,7 @@ Criação:
 - `PATCH` aceita `name`, `description` e `status` (`draft`, `active` ou `paused`). Pelo menos um campo é obrigatório. `archived` só pelo endpoint de arquivamento.
 - Transições de projeto: `draft ↔ active`, `active → paused`, `paused → active`, qualquer não arquivado → `archived`. Não há retorno de `archived`.
 - Projeto arquivado é terminal e imutável: bloqueia edição, escrita de alvo/agente, novos pedidos e anotações. Pedidos `requested`/`recorded` são retirados na mesma transação do arquivamento, um evento `agent.request_withdrawn` por pedido, antes de `project.archived`.
-- Exclusão só para projeto vazio, sem alvos, agentes, pedidos ou anotações. Com dependentes, 409. A exclusão e `project.deleted` ocorrem na mesma transação.
+- Exclusão só para projeto vazio, sem alvos, agentes, pedidos ou anotações. Com dependentes, 409. Projeto arquivado e vazio também pode ser excluído pelo `owner`: arquivamento bloqueia edição e novas escritas dependentes, não a exclusão do registro vazio. A exclusão e `project.deleted` ocorrem na mesma transação.
 
 Resposta de projeto: `id`, `storeId`, `name`, `description`, `status`, `createdBy`, `createdAt`, `updatedAt`.
 
@@ -95,23 +96,23 @@ Campos de criação/edição:
 | `name` | obrigatório na criação; 1–120 após trim; fora da identidade |
 | `category` | obrigatório; `car` ou `motorcycle` |
 | `brandKey`, `modelKey` | obrigatórios; 1–120; canonicalizados com trim + lowercase |
-| `brand`, `model` | exibição opcional/anulável; até 120; trim; não derivam da chave e não participam da identidade |
+| `brand`, `model` | somente resposta; derivados pelo servidor de `brandKey`/`modelKey` canônicos, não aceitos no corpo e fora da identidade |
 | `versionKey` | opcional/anulável; até 120; vazio vira `null`; trim + lowercase |
 | `modelYearMin`, `modelYearMax` | inteiros opcionais/anuláveis, 1900–2100; mínimo ≤ máximo |
 | `priceMinCents`, `priceMaxCents` | inteiros opcionais/anuláveis, 0–9.007.199.254.740.991; mínimo ≤ máximo |
 | `mileageMin`, `mileageMax` | inteiros opcionais/anuláveis, 0–10.000.000; mínimo ≤ máximo |
 | `fuel` | `gasoline`, `ethanol`, `flex`, `diesel`, `electric`, `hybrid` ou `null` |
-| `transmission` | `manual`, `automatic`, `cvt` ou `null` |
+| `transmission` | `manual`, `automatic`, `cvt`, `automated` ou `null` (mesmo enum do CHECK da 019) |
 | `state` | UF brasileira válida em maiúsculas ou `null` |
 | `city` | opcional/anulável; até 120; trim + lowercase, **acentos preservados** |
-| `sellerType` | `store`, `private` ou `null` |
+| `sellerType` | `dealer`, `private`, `unknown` ou `null` (mesmo enum do CHECK da 019; sem vocabulário paralelo `store`) |
 | `features` | até 50 itens; cada item, após trim + lowercase, casa `^[a-z0-9][a-z0-9_-]{0,79}$`; deduplicado e ordenado |
 | `enabled` | booleano; padrão `true`; fora da identidade |
 | `extra` | objeto opaco; padrão `{}`; fora da identidade |
 
 A identidade lógica são as 16 colunas de filtro canonicalizadas, escopadas pelo projeto. `name`, `enabled`, `extra`, `brand` e `model` ficam fora. Duplicidade lógica em criação ou edição retorna 409, inclusive quando só caixa/espaços diferem. A canonicalização da API deve produzir exatamente os valores aceitos pelos CHECKs da migration 019; em especial, `city` não remove acentos — `são paulo` e `sao paulo` são identidades diferentes neste contrato.
 
-`extra` é limitado na API a 8 KiB serializado, 64 chaves no total e profundidade máxima 2. Não pode conter credencial, PII ou dado operacional que deva ser coluna; promoção para coluna segue decisão de produto/engenharia, não uso silencioso do JSON.
+`extra` é limitado na API a 8 KiB serializado em UTF-8, 64 chaves de objeto no total (contagem recursiva) e profundidade máxima 2, contando o objeto raiz como profundidade 1 e cada objeto/array aninhado como um nível. Não pode conter credencial, PII ou dado operacional que deva ser coluna; promoção para coluna segue decisão de produto/engenharia, não uso silencioso do JSON.
 
 Resposta de alvo: `id`, `storeId`, `projectId`, `name`, os 16 filtros em camelCase, `brand`, `model`, `enabled`, `extra`, `createdBy`, `createdAt`, `updatedAt`. O `fingerprint` interno não é exposto.
 

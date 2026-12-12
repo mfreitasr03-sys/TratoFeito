@@ -38,7 +38,8 @@ const rel = (file: string) => path.relative(apiDir, file).split(path.sep).join('
 const isResearch = (file: string) => rel(file).startsWith('src/modules/research/');
 const isMigration = (file: string) => rel(file).startsWith('src/db/migrations/');
 
-interface ImportInfo { specifier: string; names: string[] }
+interface ImportBinding { imported: string; local: string }
+interface ImportInfo { specifier: string; names: string[]; bindings: ImportBinding[] }
 
 function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -49,14 +50,25 @@ function importsOf(sf: ts.SourceFile): ImportInfo[] {
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const names: string[] = [];
+    const importBindings: ImportBinding[] = [];
     const clause = stmt.importClause;
-    if (clause?.name) names.push('default');
-    const bindings = clause?.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) names.push('*');
-    if (bindings && ts.isNamedImports(bindings)) {
-      for (const el of bindings.elements) names.push((el.propertyName ?? el.name).text);
+    if (clause?.name) {
+      names.push('default');
+      importBindings.push({ imported: 'default', local: clause.name.text });
     }
-    out.push({ specifier: stmt.moduleSpecifier.text, names });
+    const bindings = clause?.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings)) {
+      names.push('*');
+      importBindings.push({ imported: '*', local: bindings.name.text });
+    }
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const el of bindings.elements) {
+        const imported = (el.propertyName ?? el.name).text;
+        names.push(imported);
+        importBindings.push({ imported, local: el.name.text });
+      }
+    }
+    out.push({ specifier: stmt.moduleSpecifier.text, names, bindings: importBindings });
   }
   return out;
 }
@@ -75,7 +87,17 @@ function stringLiterals(sf: ts.SourceFile): string[] {
 }
 
 const B1_TABLES = /\b(projects|project_targets|project_agents|agent_requests|agent_annotations)\b/;
-const FORBIDDEN_RLS = /SECURITY\s+DEFINER|\bBYPASSRLS\b|row_security\s*=\s*off/i;
+const FORBIDDEN_RLS =
+  /SECURITY\s+DEFINER|\bBYPASSRLS\b|row_security\s*(?:=|\bto\b)\s*['"]?off\b|set_config\s*\(\s*['"]row_security['"]\s*,\s*['"]off['"]/i;
+const RESEARCH_ALLOWED_IMPORTS = new Set([
+  'express',
+  'zod',
+  '../../db/pool.js',
+  '../../shared/audit.js',
+  '../../shared/auth.js',
+  '../../shared/errors.js',
+  '../../shared/http.js',
+]);
 const RESEARCH_ALLOWED_POOL_IMPORTS = new Set(['withTenant', 'Queryable']);
 
 export function analyzeTsSource(file: string, text: string): string[] {
@@ -91,10 +113,20 @@ export function analyzeTsSource(file: string, text: string): string[] {
     }
     if (isResearch(path.join(apiDir, file))) {
       if (imp.specifier === 'pg') v.push(`${file}: módulo B1 não importa pg diretamente`);
+      if (!RESEARCH_ALLOWED_IMPORTS.has(imp.specifier) && !imp.specifier.startsWith('./')) {
+        v.push(`${file}: módulo B1 importa ${imp.specifier} fora da allowlist (risco de pool legado transitivo)`);
+      }
       if (fromPool) {
-        for (const name of imp.names) {
-          if (!RESEARCH_ALLOWED_POOL_IMPORTS.has(name)) {
-            v.push(`${file}: módulo B1 importa ${name} de db/pool; só withTenant/Queryable`);
+        for (const binding of imp.bindings) {
+          if (!RESEARCH_ALLOWED_POOL_IMPORTS.has(binding.imported) || binding.local !== binding.imported) {
+            v.push(`${file}: módulo B1 importa ${binding.imported} de db/pool; só withTenant/Queryable sem alias`);
+          }
+        }
+      }
+      if (/(^|\/)shared\/audit\.js$/.test(imp.specifier)) {
+        for (const binding of imp.bindings) {
+          if (binding.imported !== 'audit' || binding.local !== 'audit') {
+            v.push(`${file}: módulo B1 importa audit com alias/default/namespace`);
           }
         }
       }
@@ -102,9 +134,22 @@ export function analyzeTsSource(file: string, text: string): string[] {
   }
   if (isResearch(path.join(apiDir, file))) {
     if (/\bDATABASE_URL(_APP)?\b/.test(text)) v.push(`${file}: módulo B1 não lê DATABASE_URL/DATABASE_URL_APP`);
+    for (const stmt of sf.statements) {
+      if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) {
+        v.push(`${file}: módulo B1 não re-exporta de outro módulo`);
+      }
+    }
     const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'audit') {
-        if (node.arguments.length < 2) v.push(`${file}: audit() em módulo B1 exige o client de withTenant`);
+      if (ts.isCallExpression(node)) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          v.push(`${file}: módulo B1 não usa import dinâmico`);
+        }
+        if (ts.isIdentifier(node.expression) && ['require', 'createRequire'].includes(node.expression.text)) {
+          v.push(`${file}: módulo B1 não usa require/createRequire`);
+        }
+        if (ts.isIdentifier(node.expression) && node.expression.text === 'audit') {
+          if (node.arguments.length < 2) v.push(`${file}: audit() em módulo B1 exige o client de withTenant`);
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -120,6 +165,26 @@ export function analyzeTsSource(file: string, text: string): string[] {
         v.push(`${file}: SQL referencia tabela B1 fora do módulo research: ${lit.slice(0, 80)}`);
       }
     }
+    // SQL concatenado com + não esconde a tabela B1 da guarda.
+    const literalParts = (node: ts.Node): string[] => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        return [...literalParts(node.left), ...literalParts(node.right)];
+      }
+      return [];
+    };
+    const visitConcat = (node: ts.Node) => {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        const parts = literalParts(node);
+        const combined = parts.join('');
+        if (parts.length > 1 && B1_TABLES.test(combined)
+          && /\b(select|insert|update|delete|from|join|into)\b/i.test(combined)) {
+          v.push(`${file}: SQL concatenado referencia tabela B1 fora do módulo research`);
+        }
+      }
+      ts.forEachChild(node, visitConcat);
+    };
+    visitConcat(sf);
   }
   return v;
 }
@@ -156,6 +221,22 @@ export function stripSqlComments(sql: string): string {
       continue;
     }
     const ch = sql[i];
+    if ((ch === 'E' || ch === 'e') && sql[i + 1] === "'"
+      && (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1]))) {
+      let j = i + 2;
+      while (j < sql.length) {
+        if (sql[j] === '\\') { j += 2; continue; }
+        if (sql[j] === "'") {
+          if (sql[j + 1] === "'") { j += 2; continue; }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += sql.slice(i, j);
+      i = j;
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       let j = i + 1;
       while (j < sql.length) {
@@ -196,6 +277,14 @@ describe('F-5 Fase 1 — guarda de módulos B1 e pools', () => {
       "import { poolApp } from '../../db/pool.js';\nexport const x = poolApp;")).not.toEqual([]);
     expect(analyzeTsSource('src/modules/admin/x.service.ts',
       "import { query } from '../../db/pool.js';\nexport const x = () => query('SELECT * FROM projects');")).not.toEqual([]);
+    // Endurecimento pré-Fase 2: contornos indiretos também reprovam.
+    expect(analyzeTsSource(f, "export const x = () => import('../../db/pool.js');")).not.toEqual([]);
+    expect(analyzeTsSource(f, "export { pool } from '../../db/pool.js';")).not.toEqual([]);
+    expect(analyzeTsSource(f, "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nexport const x = require('pg');")).not.toEqual([]);
+    expect(analyzeTsSource(f, "import { audit as record } from '../../shared/audit.js';\nexport const x = (c: unknown) => record({ action: 'project.created' }, c);")).not.toEqual([]);
+    expect(analyzeTsSource(f, "import { list } from '../leads/leads.service.js';\nexport const x = list;")).not.toEqual([]);
+    expect(analyzeTsSource('src/modules/admin/x.service.ts',
+      "export const q = 'SELECT * FROM ' + 'projects';")).not.toEqual([]);
   });
 
   it('positivo: módulo B1 só com withTenant + audit transacional passa', () => {
@@ -228,6 +317,9 @@ describe('F-5 Fase 1 — guarda RLS fortalecida', () => {
     expect(stripSqlComments('-- SECURITY DEFINER em comentário\nSELECT 1;')).not.toMatch(/SECURITY\s+DEFINER/i);
     expect(stripSqlComments('/* BYPASSRLS */ SELECT 1;')).not.toMatch(/\bBYPASSRLS\b/i);
     expect(analyzeTsSource('src/modules/leads/x.ts', "export const q = 'SET row_security=off';")).not.toEqual([]);
+    expect(analyzeTsSource('src/modules/leads/x.ts', "export const q = 'SET LOCAL row_security TO off';")).not.toEqual([]);
+    expect(analyzeTsSource('src/modules/leads/x.ts', `export const q = "SELECT set_config('row_security', 'off', true)";`)).not.toEqual([]);
+    expect(stripSqlComments("SELECT E'\\'; --'; ALTER ROLE x BYPASSRLS;")).toMatch(/\bBYPASSRLS\b/i);
     expect(analyzeTsSource('src/modules/leads/x.ts', '// SECURITY DEFINER em comentário\nexport const q = 1;')).toEqual([]);
   });
 });
@@ -282,7 +374,17 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
     expect(unknownTemplates).toEqual([]);
     expect(documentedExisting.size).toBe(56);
     expect(documentedB1.size).toBe(17);
-    expect([...actions].sort()).toEqual([...documentedExisting].sort());
+    // Fase 2 já emite parte dos eventos B1: existentes continuam todos no código e
+    // nenhum evento fora da taxonomia (56 + 17) pode aparecer.
+    for (const action of documentedExisting) expect(actions.has(action), action).toBe(true);
+    for (const action of actions) {
+      expect(documentedExisting.has(action) || documentedB1.has(action), action).toBe(true);
+    }
+    for (const action of [
+      'project.created', 'project.updated', 'project.archived', 'project.deleted',
+      'project.target_created', 'project.target_updated', 'project.target_deleted',
+      'agent.request_withdrawn',
+    ]) expect(actions.has(action), action).toBe(true);
   });
 
   it('contrato B1 cobre rotas, catálogo, papéis e fechamentos D1–D9', () => {
@@ -296,7 +398,10 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
       'leads.read', 'leads.classify', 'chat.assist_read', 'credits.read',
     ]) expect(contract).toContain(`\`${tool}\``);
     expect(contract).toContain('catalog_only');
-    expect(contract).toContain('não existem e não estão expostas');
+    expect(contract).toContain('A Fase 2 implementa projetos e alvos');
+    expect(contract).toContain('`automated`');
+    expect(contract).toContain('`dealer`, `private`, `unknown`');
+    expect(contract).not.toContain('`store`, `private` ou `null`');
     expect(contract).toContain('idempotency_conflict');
     expect(contract).toContain('request_rejected');
     expect(contract).toContain('acentos preservados');

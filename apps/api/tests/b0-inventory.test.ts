@@ -30,7 +30,7 @@
  *   do módulo contam), caminho não-literal, `router.route(...)`, array de middlewares, chamadas `router.*`
  *   fora de arquivos `*.routes.ts` (exceto `src/app.ts`, cujas montagens são conferidas por inspeção —
  *   ver limitações) e handler por identificador não reconhecido são violações.
- * - Allowlist de não-guardas: `upload.*` (multer), `express.raw(...)`, `limiter`/`recoveryLimiter`
+ * - Allowlist de não-guardas: `upload.*` (multer), `express.raw(...)`, `express.json(...)` (parser B1 de 64 KiB), `limiter`/`recoveryLimiter`
  *   (`rateLimit(...)`) e error-handler de 4 aridades. Fronteira de prefixo por segmento (`/crm` não casa
  *   `/crmx`).
  *
@@ -202,7 +202,8 @@ type ChainToken =
   | { kind: 'guard'; name: GuardName; role?: string }
   | { kind: 'limiter'; label: string }
   | { kind: 'upload' }
-  | { kind: 'raw' };
+  | { kind: 'raw' }
+  | { kind: 'json' };
 
 type Classified =
   | { token: ChainToken }
@@ -231,6 +232,7 @@ interface FileCtx {
   routerVars: Map<string, Scope>;
   rateLimitVars: Set<string>;
   multerVars: Set<string>;
+  jsonParserVars: Set<string>;
   violations: string[];
   processed: Set<ts.Node>;
 }
@@ -282,6 +284,26 @@ function collectFactoryVars(sf: ts.SourceFile, bindings: ImportBinding[], factor
   return out;
 }
 
+/** Variáveis ligadas a `express.json(...)` no nível superior (parser, não guarda). */
+function collectJsonParserVars(sf: ts.SourceFile, bindings: ImportBinding[]): Set<string> {
+  const out = new Set<string>();
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) {
+      if (!ts.isIdentifier(d.name) || !d.initializer) continue;
+      const init = strip(d.initializer);
+      if (!ts.isCallExpression(init)) continue;
+      const callee = init.expression;
+      if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+        && callee.name.text === 'json'
+        && isDefaultImportOf(bindings, callee.expression.text, 'express')) {
+        out.add(d.name.text);
+      }
+    }
+  }
+  return out;
+}
+
 function stripTrailingSlash(p: string): string {
   return p.length > 1 ? p.replace(/\/+$/, '') : p;
 }
@@ -311,6 +333,7 @@ function classifyArg(ctx: FileCtx, arg: ts.Expression): Classified {
     }
     if (g) return { token: { kind: 'guard', name: g } };
     if (ctx.rateLimitVars.has(e.text)) return { token: { kind: 'limiter', label: e.text } };
+    if (ctx.jsonParserVars.has(e.text)) return { token: { kind: 'json' } };
     return { violation: `identificador desconhecido como middleware: ${e.text}` };
   }
   if (ts.isPropertyAccessExpression(e)) {
@@ -359,6 +382,7 @@ function classifyArg(ctx: FileCtx, arg: ts.Expression): Classified {
       }
       if (g) return { violation: `guarda pronta ${g} chamada como fábrica (${obj}.${prop}(...))` };
       if (prop === 'raw' && isDefaultImportOf(ctx.bindings, obj, 'express')) return { token: { kind: 'raw' } };
+      if (prop === 'json' && isDefaultImportOf(ctx.bindings, obj, 'express')) return { token: { kind: 'json' } };
       return { violation: `chamada desconhecida como middleware: ${obj}.${prop}(...)` };
     }
     return { violation: 'chamada desconhecida como middleware' };
@@ -537,6 +561,7 @@ function analyzeRoutesFile(f: string, text: string): { routes: InventoriedRoute[
     routerVars,
     rateLimitVars: collectFactoryVars(sf, bindings, 'rateLimit', 'express-rate-limit'),
     multerVars: collectFactoryVars(sf, bindings, 'multer', 'multer'),
+    jsonParserVars: collectJsonParserVars(sf, bindings),
     violations: [],
     processed: new Set(),
   };
