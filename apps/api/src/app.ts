@@ -53,7 +53,7 @@ export function createApp() {
     }
   });
 
-  // B1 (F-5 Fase 2): parser próprio de 64 KiB depois das guardas de cada rota;
+  // B1 (F-5): parser próprio de 64 KiB depois das guardas de cada rota;
   // montar antes do parser global preserva 401 -> 403 -> 404 -> validação.
   app.use('/api', researchRouter);
 

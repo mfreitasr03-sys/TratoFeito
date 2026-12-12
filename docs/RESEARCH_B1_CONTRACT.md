@@ -1,6 +1,6 @@
 # Contrato B1 — projetos de pesquisa (`/research/*`)
 
-> **Estado:** contrato fechado na Fase 0 do F-5. A Fase 2 implementa projetos e alvos; agentes, catálogo, pedidos e anotações continuam nas Fases 3/4. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
+> **Estado:** contrato fechado na Fase 0 do F-5. As Fases 2/3 implementam projetos, alvos, agentes e catálogo; pedidos e anotações continuam na Fase 4. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
 
 ## 1. Escopo e princípios
 
@@ -59,7 +59,7 @@ Não existem `DELETE` de agente, pedido ou anotação, nem `PATCH` de pedido ou 
 
 - JSON em camelCase; timestamps ISO 8601 UTC; IDs UUID.
 - Schemas de entrada são fechados: campo desconhecido retorna 400 `validation_error`.
-- Listas usam `page` (padrão 1) e `pageSize` (padrão 20, máximo 100) e respondem `{ total, page, pageSize, items }`.
+- Listas usam `page` (padrão 1, máximo 1.000.000) e `pageSize` (padrão 20, máximo 100) e respondem `{ total, page, pageSize, items }`.
 - Ordenação das listas: `createdAt DESC, id DESC`. Anotações seguem a mesma ordem determinística.
 - Filtros permitidos: projetos `status`; alvos `enabled`; agentes `status`; pedidos `status`; anotações `kind`. Filtro inválido retorna 400.
 - Erros seguem `{ error: { code, message, details? } }`, exceto a rejeição de negócio persistida da seção 8, que também inclui `request`.
@@ -130,10 +130,10 @@ Criação:
 }
 ```
 
-- `objective`: obrigatório, 1–2.000 caracteres após trim.
+- `objective`: obrigatório, 1–2.000 caracteres após trim. `tools` e `limits` são opcionais na criação, com padrões `[]` e `{}`.
 - Status inicial `draft`. `resume` leva `draft` ou `paused` a `active`; `pause` leva `active` a `paused`; `archive` é terminal.
 - Agente não muda de projeto. `PATCH` aceita somente `objective`, `tools` e `limits`, com pelo menos um campo; agente arquivado é imutável.
-- Projeto arquivado bloqueia criar/editar/pausar/retomar agente. Arquivar agente já arquivado é repetição idempotente; arquivar agente de projeto arquivado também retorna o estado arquivado sem novo evento.
+- Projeto arquivado bloqueia criar/editar/pausar/retomar agente. Arquivar agente já arquivado é repetição idempotente, sem novo evento. Arquivar agente ainda não arquivado de projeto arquivado conclui o arquivamento do agente e emite `agent.archived` (e retirada de qualquer pedido aberto restante), preservando a regra de auditoria da seção 10; pedidos já retirados no arquivamento do projeto não geram eventos novos.
 - Arquivar agente retira pedidos abertos na mesma transação, com um evento por pedido, antes de `agent.archived`. Bloqueia novos pedidos e anotações; histórico permanece legível.
 
 Catálogo `AGENT_TOOLS`, todas `catalog_only`, sem executor ou cobrança no B1:

@@ -297,6 +297,6 @@ Não existe rota de mercado para lojistas nesta etapa.
 > Esta documentação é manual. Geração OpenAPI automática é roadmap.
 
 
-## Projetos de pesquisa B1 (`/research/*`) — Fase 2, sem exposição em homologação/produção
+## Projetos de pesquisa B1 (`/research/*`) — Fases 2/3, sem exposição em homologação/produção
 
-As rotas B1 de projetos e alvos da Fase 2 estão implementadas conforme [RESEARCH_B1_CONTRACT.md](RESEARCH_B1_CONTRACT.md); agentes `research`, catálogo, pedidos manuais e anotações continuam nas Fases 3/4. A implementação não autoriza exposição em homologação ou produção. O B1 é cadastro/configuração e registro manual de intenção: sem execução de agente/ferramenta, job, crédito ou custo.
+As rotas B1 de projetos, alvos, agentes `research` e catálogo `catalog_only` das Fases 2/3 estão implementadas conforme [RESEARCH_B1_CONTRACT.md](RESEARCH_B1_CONTRACT.md); pedidos manuais e anotações continuam na Fase 4. A implementação não autoriza exposição em homologação ou produção. O B1 é cadastro/configuração e registro manual de intenção: sem execução de agente/ferramenta, job, crédito ou custo.
