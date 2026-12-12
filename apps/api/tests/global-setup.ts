@@ -51,7 +51,7 @@ async function setupWithLock(url: string, provide: GlobalSetupContext['provide']
   await a.connect();
   try {
     provide('s02', await provisionS02(a, owned));
-    // F-5 Fase 2: credencial descartável de trf_app para as rotas B1 reais da suíte
+    // F-5: credencial descartável de trf_app para as rotas B1 reais da suíte
     // HTTP (vitest.config.ts deriva DATABASE_URL_APP do banco K15 validado). O grant
     // em test_write_audit evita que o trigger S0.2 mascare a policy/auditoria B1.
     await a.query(`ALTER ROLE trf_app PASSWORD 'f5-test-app'`);
