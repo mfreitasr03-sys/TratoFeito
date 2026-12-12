@@ -29,7 +29,7 @@ export const APP_IDENTITY_SQL = `
          r.rolsuper,
          r.rolbypassrls,
          r.rolcanlogin,
-         COALESCE(array_agg(m.rolname ORDER BY m.rolname) FILTER (WHERE m.rolname IS NOT NULL), '{}'::text[]) AS memberships
+         COALESCE(array_agg(m.rolname::text ORDER BY m.rolname) FILTER (WHERE m.rolname IS NOT NULL), '{}'::text[]) AS memberships
     FROM pg_roles r
     LEFT JOIN pg_auth_members am ON am.member = r.oid
     LEFT JOIN pg_roles m ON m.oid = am.roleid
@@ -44,7 +44,9 @@ export function evaluateAppIdentity(row: AppIdentityRow | null | undefined): App
   if (row.rolsuper) reasons.push('trf_app é superusuário');
   if (row.rolbypassrls) reasons.push('trf_app tem bypass de RLS');
   if (!row.rolcanlogin) reasons.push('trf_app não pode logar');
-  const memberships = Array.isArray(row.memberships) ? row.memberships : [];
+  const memberships = Array.isArray(row.memberships)
+    ? row.memberships
+    : (typeof row.memberships === 'string' && row.memberships !== '{}' ? [row.memberships] : []);
   if (memberships.length > 0) reasons.push(`trf_app pertence a outros papéis: ${memberships.join(', ')}`);
   return { ok: reasons.length === 0, reasons };
 }
