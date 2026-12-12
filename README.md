@@ -4,7 +4,7 @@
 
 Ecossistema automotivo B2B2C: **marketplace para compradores** (feed, swipe, busca, favoritos, comparação, chat) e **cockpit para lojistas** (estoque, leads, pipeline Kanban, conversas com IA assistiva, equipe, relatórios, assinatura), mais um painel de **administração da plataforma**. Uma única conta pode ser compradora e lojista, alternando de ambiente sem novo login.
 
-Estado: **MVP funcional pronto para homologação** — S0.2 e Fase 6 (testes de API, do front, E2E e carga) concluídas no código; o que ainda falta (homologações externas e decisões do responsável) está em [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
+Estado: **Em produção — 4 lojas usando e pagando** — S0.2 e Fase 6 (testes de API, do front, E2E e carga) concluídas no código; o que ainda falta (homologações externas e decisões do responsável) está em [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Stack
 TypeScript · Node 20+/Express · PostgreSQL · React + Vite (SPA mobile first) · Zod · Pino · Vitest.
