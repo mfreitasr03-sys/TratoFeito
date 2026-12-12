@@ -16,6 +16,17 @@ export const tokens = {
 };
 export const storeSel = { get: () => read(K.store), set: (id: string | null) => write(K.store, id) };
 
+/**
+ * Prefixos B2B que recebem X-Store-Id automaticamente (item nº 10): fonte única, com
+ * fronteira de segmento — /radar casa, /radarx não. Call sites não precisam mais de
+ * flag manual; `store: false` suprime e `store: '<id>'` força uma loja específica.
+ */
+export const STORE_SCOPED_PREFIXES = ['/inventory', '/crm', '/billing', '/radar', '/credits', '/research', '/stores/current'] as const;
+
+export function isStoreScopedPath(path: string): boolean {
+  return STORE_SCOPED_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`));
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code = 'error', public details?: any) { super(message); }
 }
@@ -37,7 +48,7 @@ export async function api<T = any>(path: string, o: Opts = {}, retry = true): Pr
   const qs = o.query ? Object.entries(o.query).filter(([, v]) => v !== undefined && v !== '' && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&') : '';
   const headers: Record<string, string> = {};
   if (tokens.access) headers.Authorization = `Bearer ${tokens.access}`;
-  if (o.store !== false) { const s = typeof o.store === 'string' ? o.store : storeSel.get(); if (s && (o.store || path.match(/^\/(inventory|crm|billing|stores\/current)/))) headers['X-Store-Id'] = s; }
+  if (o.store !== false) { const s = typeof o.store === 'string' ? o.store : storeSel.get(); if (s && (typeof o.store === 'string' || isStoreScopedPath(path))) headers['X-Store-Id'] = s; }
   let body: BodyInit | undefined;
   if (o.form) body = o.form;
   else if (o.file) { headers['Content-Type'] = o.file.type || 'text/csv'; body = o.file; }

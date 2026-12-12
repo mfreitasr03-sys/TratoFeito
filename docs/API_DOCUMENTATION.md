@@ -15,7 +15,7 @@ Legenda da coluna *Acesso*:
 ```json
 { "error": { "code": "validation_error", "message": "Dados inválidos", "details": { "campo": ["mensagem"] } } }
 ```
-Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `plan_limit` 402 · `forbidden` 403 · `not_found` 404 · `conflict` 409 · `rate_limited` 429 · `internal` 500.
+Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `plan_limit` 402 · `forbidden` 403 · `not_found` 404 · `conflict` 409 · `request_rejected` 422 (só B1, ainda não exposto) · `rate_limited` 429 · `internal` 500. A distinção 403/404 segue [ACCESS_ERROR_POLICY.md](ACCESS_ERROR_POLICY.md): loja/papel inválidos = 403; recurso de outra loja ou fora da cadeia pai = 404.
 
 **Paginação:** `page` (≥1) e `pageSize`. Respostas: `{ total, page, pageSize, items }` quando indicado.
 
@@ -23,7 +23,7 @@ Códigos: `bad_request` 400 · `validation_error` 400 · `unauthorized` 401 · `
 
 | Método | Rota | Acesso | Descrição |
 |---|---|---|---|
-| GET | `/health` | público | `{status:"ok"}` ou 503 se o banco não responde |
+| GET | `/health` | público | `{status, env, pools:{pool, poolApp}}`; `poolApp` é `fallback` sem `DATABASE_URL_APP`, `ok` só com identidade efetiva `trf_app` e `error` (503) se configurada errada/inacessível |
 
 ### Health do worker (S0.2 PR 3, G6)
 
@@ -295,3 +295,8 @@ Não existe rota de mercado para lojistas nesta etapa.
 `GET /uploads/<chave>` serve as imagens do driver local (cabeçalhos `nosniff` e CSP restritiva).
 
 > Esta documentação é manual. Geração OpenAPI automática é roadmap.
+
+
+## Projetos de pesquisa B1 (`/research/*`) — contrato, ainda não exposto
+
+As rotas B1 de projetos, alvos, agentes `research`, pedidos manuais e anotações estão especificadas em [RESEARCH_B1_CONTRACT.md](RESEARCH_B1_CONTRACT.md), mas **ainda não existem nesta API**. O B1 é cadastro/configuração e registro manual de intenção: sem execução de agente/ferramenta, job, crédito ou custo.

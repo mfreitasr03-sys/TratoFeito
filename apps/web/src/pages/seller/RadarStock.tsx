@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Badge, Empty, ErrorBox, Field, Kpi, PageLoading, useFetch } from '../../components/ui';
 import { brl, km, num } from '../../lib/format';
-import { STORE } from './radar-common';
 
 const POS: Record<string, { label: string; tone?: 'green' | 'red' | 'gray' }> = {
   below_band: { label: 'Abaixo da faixa', tone: 'gray' }, within_band: { label: 'Dentro da faixa', tone: 'green' }, above_band: { label: 'Acima da faixa', tone: 'red' },
@@ -11,7 +10,7 @@ const LEVEL: Record<string, string> = { high: 'alta', medium: 'média', low: 'ba
 export function Stock() {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState('');
-  const d = useFetch<any>('/radar/stock', { category: category || undefined, status: status || undefined }, STORE);
+  const d = useFetch<any>('/radar/stock', { category: category || undefined, status: status || undefined });
   return (
     <>
       <section className="card"><div className="form-grid two">

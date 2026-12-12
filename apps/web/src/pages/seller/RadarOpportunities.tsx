@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { Badge, Empty, ErrorBox, Field, Modal, PageLoading, Tabs, errMsg, useFetch, useToast } from '../../components/ui';
 import { useSession } from '../../lib/session';
 import { ago, brl, dateTime, km, num } from '../../lib/format';
-import { ModelPicker, STORE, UFS, type Selected } from './radar-common';
+import { ModelPicker, UFS, type Selected } from './radar-common';
 
 const SELLER_TYPE: Record<string, string> = { dealer: 'Loja', private: 'Particular', unknown: 'Vendedor não informado' };
 const LEVEL: Record<string, string> = { high: 'alta', medium: 'média', low: 'baixa' };
@@ -12,7 +12,7 @@ const LEVEL: Record<string, string> = { high: 'alta', medium: 'média', low: 'ba
 export function Opportunities() {
   const [category, setCategory] = useState('');
   const [state, setState] = useState('');
-  const d = useFetch<any>('/radar/opportunities', { category: category || undefined, state: state || undefined }, STORE);
+  const d = useFetch<any>('/radar/opportunities', { category: category || undefined, state: state || undefined });
   return (
     <>
       <section className="card"><div className="form-grid two">
@@ -97,18 +97,18 @@ export function Alerts() {
   const toast = useToast();
   const canManage = (store?.role ?? 'seller') !== 'seller';
   const [view, setView] = useState<'feed' | 'rules'>('feed');
-  const alerts = useFetch<any>('/radar/alerts', { limit: 50 }, STORE);
-  const rules = useFetch<any>('/radar/alert-rules', undefined, STORE);
+  const alerts = useFetch<any>('/radar/alerts', { limit: 50 });
+  const rules = useFetch<any>('/radar/alert-rules', undefined);
   const [form, setForm] = useState<{ open: boolean; sel: Selected | null; type: string; state: string; threshold: string; busy: boolean; err: string }>({ open: false, sel: null, type: 'price_variation', state: '', threshold: '', busy: false, err: '' });
   const [del, setDel] = useState<any>(null);
 
-  const markRead = async (id: string) => { try { await api(`/radar/alerts/${id}/read`, { method: 'POST', store: true }); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); } };
-  const markAll = async () => { try { await api('/radar/alerts/read-all', { method: 'POST', store: true }); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); } };
+  const markRead = async (id: string) => { try { await api(`/radar/alerts/${id}/read`, { method: 'POST' }); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); } };
+  const markAll = async () => { try { await api('/radar/alerts/read-all', { method: 'POST' }); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); } };
   const toggle = async (r: any) => {
-    try { await api(`/radar/alert-rules/${r.id}`, { method: 'PATCH', body: { enabled: !r.enabled }, store: true }); rules.reload(); } catch (e) { toast(errMsg(e), 'error'); }
+    try { await api(`/radar/alert-rules/${r.id}`, { method: 'PATCH', body: { enabled: !r.enabled } }); rules.reload(); } catch (e) { toast(errMsg(e), 'error'); }
   };
   const remove = async () => {
-    try { await api(`/radar/alert-rules/${del.id}`, { method: 'DELETE', store: true }); toast('Regra removida', 'success'); setDel(null); rules.reload(); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); }
+    try { await api(`/radar/alert-rules/${del.id}`, { method: 'DELETE' }); toast('Regra removida', 'success'); setDel(null); rules.reload(); alerts.reload(); } catch (e) { toast(errMsg(e), 'error'); }
   };
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,7 +117,7 @@ export function Alerts() {
     if (t !== undefined && (!Number.isFinite(t) || t <= 0)) { setForm({ ...form, err: 'Informe um percentual maior que zero' }); return; }
     setForm({ ...form, busy: true, err: '' });
     try {
-      await api('/radar/alert-rules', { body: { type: form.type, category: form.sel.category, brandKey: form.sel.brandKey, modelKey: form.sel.modelKey, state: form.state || undefined, thresholdPct: form.type === 'new_opportunities' ? undefined : t }, store: true });
+      await api('/radar/alert-rules', { body: { type: form.type, category: form.sel.category, brandKey: form.sel.brandKey, modelKey: form.sel.modelKey, state: form.state || undefined, thresholdPct: form.type === 'new_opportunities' ? undefined : t } });
       toast('Regra criada', 'success'); setForm({ open: false, sel: null, type: 'price_variation', state: '', threshold: '', busy: false, err: '' }); rules.reload();
     } catch (er) { setForm((f) => ({ ...f, busy: false, err: errMsg(er) })); }
   };

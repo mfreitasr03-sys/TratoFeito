@@ -3,11 +3,9 @@ import { Empty, ErrorBox, Field, PageLoading, useFetch } from '../../components/
 
 export interface Selected { category: 'car' | 'motorcycle'; brandKey: string; modelKey: string; label: string }
 export const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
-// Rotas /radar valem para a loja selecionada: envia X-Store-Id (o cliente só o inclui por padrão em alguns prefixos).
-export const STORE = { store: true } as const;
 
 export function ModelPicker({ sel, setSel }: { sel: Selected | null; setSel: (s: Selected | null) => void }) {
-  const cat = useFetch<{ brands: { brand: string; brandKey: string; category: 'car' | 'motorcycle'; models: { model: string; modelKey: string; listings: number }[] }[] }>('/radar/catalog', undefined, STORE);
+  const cat = useFetch<{ brands: { brand: string; brandKey: string; category: 'car' | 'motorcycle'; models: { model: string; modelKey: string; listings: number }[] }[] }>('/radar/catalog', undefined);
   const brands = cat.data?.brands ?? [];
   const brand = useMemo(() => brands.find((b) => sel && b.brandKey === sel.brandKey && b.category === sel.category), [brands, sel]);
   const [brandId, setBrandId] = useState('');

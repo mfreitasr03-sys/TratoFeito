@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { env } from '../config/env.js';
+import { assertAppIdentity, queryAppIdentity } from './app-identity.js';
 
 // Retorna bigint (centavos) como number — valores monetários cabem com folga em 2^53.
 pg.types.setTypeParser(20, (v) => Number(v));
@@ -52,15 +53,112 @@ export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<
 export const poolAppConfigured = Boolean(env.DATABASE_URL_APP);
 
 /**
- * Pool de runtime (trf_app). Sem DATABASE_URL_APP ele aponta para a mesma URL do legado só
- * para a API subir e o health declarar o estado — withTenant recusa rodar nesse fallback.
+ * Pool de runtime (trf_app). Sem DATABASE_URL_APP ele NÃO aponta para o legado: usa um
+ * destino inalcançável, para que uso direto acidental falhe em vez de executar com a
+ * credencial do dono. O health declara "fallback" sem consultar este pool e withTenant
+ * recusa rodar nesse estado.
  */
 export const poolApp = new pg.Pool({
-  connectionString: env.DATABASE_URL_APP ?? env.DATABASE_URL,
+  connectionString: env.DATABASE_URL_APP ?? 'postgresql://127.0.0.1:1/trf_app_unconfigured',
   max: 5,
+  connectionTimeoutMillis: env.DATABASE_URL_APP ? undefined : 250,
 });
 
+let appIdentityVerified: Promise<void> | null = null;
+
+/**
+ * Verifica a identidade efetiva de DATABASE_URL_APP.
+ * - ausente: retorna "fallback" (legado pode subir; B1 indisponível);
+ * - configurada e correta: "ok";
+ * - configurada e errada/inacessível: lança (fail-closed).
+ * Com `cache`, um sucesso é reutilizado por withTenant; falha nunca fica cacheada.
+ */
+export async function verifyPoolAppIdentity(options: { cache?: boolean } = {}): Promise<'ok' | 'fallback'> {
+  if (!poolAppConfigured) return 'fallback';
+  if (options.cache && appIdentityVerified) {
+    await appIdentityVerified;
+    return 'ok';
+  }
+  const check = assertAppIdentity(poolApp);
+  if (options.cache) {
+    appIdentityVerified = check.catch((e) => {
+      appIdentityVerified = null;
+      throw e;
+    });
+    await appIdentityVerified;
+  } else {
+    try {
+      await check;
+    } catch (e) {
+      appIdentityVerified = null;
+      throw e;
+    }
+    // Um health/boot bem-sucedido também satisfaz a verificação cacheada do withTenant.
+    appIdentityVerified = Promise.resolve();
+  }
+  return 'ok';
+}
+
+/** Estado para o health, sem lançar: distingue ausente, correta e errada/inacessível. */
+export async function poolAppHealth(): Promise<'ok' | 'fallback' | 'error'> {
+  if (!poolAppConfigured) return 'fallback';
+  try {
+    const assessment = await queryAppIdentity(poolApp);
+    if (!assessment.ok) {
+      appIdentityVerified = null;
+      return 'error';
+    }
+    appIdentityVerified = Promise.resolve();
+    return 'ok';
+  } catch {
+    appIdentityVerified = null;
+    return 'error';
+  }
+}
+
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/**
+ * Higiene do callback de withTenant: ele recebe um client já dentro da transação e com o
+ * contexto setado. Controle transacional próprio (BEGIN/COMMIT/ROLLBACK/SAVEPOINT...),
+ * SET de sessão e set_config(..., false) são recusados antes de chegar ao banco; liberar
+ * o client também. SET LOCAL continua permitido. Ao final, o contexto é conferido antes
+ * do COMMIT — trocar app.current_store_id/user_id dentro do callback desfaz tudo.
+ */
+const FORBIDDEN_CALLBACK_SQL =
+  /^\s*(begin|start\s+transaction|commit|end|rollback|savepoint|release\s+savepoint|discard|reset|set\s+(?!local\b)|prepare\s+transaction)/i;
+const SESSION_SET_CONFIG = /\bset_config\s*\([^)]*,\s*false\s*\)/i;
+
+export function assertTenantCallbackSql(sql: unknown): void {
+  const text = typeof sql === 'string'
+    ? sql
+    : (sql as { text?: unknown } | null)?.text;
+  if (typeof text !== 'string') return;
+  if (FORBIDDEN_CALLBACK_SQL.test(text) || SESSION_SET_CONFIG.test(text)
+    || /;\s*(begin|commit|rollback|end|savepoint|discard|reset|set\s+(?!local\b))/i.test(text)) {
+    throw new Error('withTenant: callback não pode controlar transação nem setar estado de sessão');
+  }
+}
+
+function guardTenantClient(client: pg.PoolClient): pg.PoolClient {
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      if (prop === 'release') {
+        return () => {
+          throw new Error('withTenant: callback não pode liberar o client');
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === 'query' && typeof value === 'function') {
+        return (...args: unknown[]) => {
+          assertTenantCallbackSql(args[0]);
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 /**
  * Executa `fn` numa transação do pool dado com o contexto de tenant setado via
@@ -85,7 +183,13 @@ export async function withTenantOnPool<T>(
       "SELECT set_config('app.current_store_id', $1, true), set_config('app.current_user_id', $2, true)",
       [storeId, userId],
     );
-    const out = await fn(client);
+    const out = await fn(guardTenantClient(client));
+    const ctx = await client.query(
+      "SELECT current_setting('app.current_store_id', true) AS store_id, current_setting('app.current_user_id', true) AS user_id",
+    );
+    if (ctx.rows[0]?.store_id !== storeId || ctx.rows[0]?.user_id !== userId) {
+      throw new Error('withTenant: callback alterou o contexto de tenant');
+    }
     await client.query('COMMIT');
     return out;
   } catch (e) {
@@ -102,7 +206,8 @@ export async function withTenantOnPool<T>(
 
 /**
  * Transação com contexto de tenant no poolApp (trf_app). Fail-closed: sem DATABASE_URL_APP
- * configurada, recusa em vez de executar com a credencial do dono (que desviaria do RLS).
+ * configurada, ou com identidade efetiva diferente de trf_app, recusa em vez de executar
+ * com credencial que desviaria do RLS.
  */
 export async function withTenant<T>(
   storeId: string,
@@ -112,5 +217,6 @@ export async function withTenant<T>(
   if (!poolAppConfigured) {
     throw new Error('withTenant: DATABASE_URL_APP não configurada (credencial trf_app ausente)');
   }
+  await verifyPoolAppIdentity({ cache: true });
   return withTenantOnPool(poolApp, storeId, userId, fn);
 }

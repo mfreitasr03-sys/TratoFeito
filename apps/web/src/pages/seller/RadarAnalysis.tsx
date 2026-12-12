@@ -4,7 +4,7 @@ import { ApiError, api } from '../../lib/api';
 import { Badge, Empty, ErrorBox, Field, PageLoading, errMsg, useFetch, useToast } from '../../components/ui';
 import { Demand, IndicatorMeta, PriceBand, Variation } from '../../components/Indicator';
 import { brl, dateTime, km, num } from '../../lib/format';
-import { ModelPicker, STORE, UFS, type Selected } from './radar-common';
+import { ModelPicker, UFS, type Selected } from './radar-common';
 
 const newKey = () => `web-${crypto.randomUUID()}`;
 const costOf = (w: any, code: string) => w?.actions?.find((a: any) => a.code === code);
@@ -18,8 +18,8 @@ function CostLine({ w, code, verb }: { w: any; code: string; verb: string }) {
 
 export function Analyses() {
   const toast = useToast();
-  const wallet = useFetch<any>('/credits', undefined, STORE);
-  const list = useFetch<any>('/radar/analyses', undefined, STORE);
+  const wallet = useFetch<any>('/credits', undefined);
+  const list = useFetch<any>('/radar/analyses', undefined);
   const [sel, setSel] = useState<Selected | null>(null);
   const [state, setState] = useState(''); const [year, setYear] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
@@ -33,7 +33,7 @@ export function Analyses() {
     if (y !== undefined && (!Number.isInteger(y) || y < 1950 || y > 2100)) { setErr('Ano-modelo inválido'); return; }
     setBusy(true); setErr('');
     try {
-      const r = await api('/radar/analyses', { body: { category: sel.category, brandKey: sel.brandKey, modelKey: sel.modelKey, state: state || undefined, modelYear: y, idempotencyKey: key.current }, store: true });
+      const r = await api('/radar/analyses', { body: { category: sel.category, brandKey: sel.brandKey, modelKey: sel.modelKey, state: state || undefined, modelYear: y, idempotencyKey: key.current } });
       key.current = newKey(); toast('Análise gerada', 'success'); list.reload(); wallet.reload(); setOpenId(r.id);
     } catch (er) { setErr(errMsg(er)); } finally { setBusy(false); }
   };
@@ -70,12 +70,12 @@ export function Analyses() {
 
 function AnalysisView({ id, wallet, onBack, onCharged }: { id: string; wallet: any; onBack: () => void; onCharged: () => void }) {
   const toast = useToast();
-  const d = useFetch<any>(`/radar/analyses/${id}`, undefined, STORE);
+  const d = useFetch<any>(`/radar/analyses/${id}`, undefined);
   const [busy, setBusy] = useState(false);
   const exportCsv = async () => {
     setBusy(true);
     try {
-      const res = await api<Response>(`/radar/analyses/${id}/export`, { raw: true, store: true, query: { format: 'csv' } });
+      const res = await api<Response>(`/radar/analyses/${id}/export`, { raw: true, query: { format: 'csv' } });
       const cd = res.headers.get('content-disposition') ?? ''; const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? 'analise.csv';
       const blob = await res.blob(); const a = document.createElement('a');
       a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);

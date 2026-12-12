@@ -3,7 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { env, isProd } from './config/env.js';
-import { pool, poolApp, poolAppConfigured } from './db/pool.js';
+import { pool, poolAppHealth } from './db/pool.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
 import { creditsRouter } from './modules/credits/credits.routes.js';
 import { marketAdminRouter } from './modules/market-radar/admin.routes.js';
@@ -64,19 +64,17 @@ export function createApp() {
   }));
 
   // Health declara quais pools testa (gate F-1): o legado (dono) e o de runtime (trf_app).
-  // poolApp "fallback" = DATABASE_URL_APP ausente; withTenant recusa rodar nesse estado.
+  // poolApp "fallback" = DATABASE_URL_APP ausente (não consulta o pool; withTenant recusa).
+  // Configurada, "ok" exige identidade efetiva trf_app sem bypass/memberships; errada ou
+  // inacessível é "error" e degrada o health.
   app.get('/api/health', async (_req, res) => {
-    const pools: Record<string, string> = { pool: 'ok', poolApp: poolAppConfigured ? 'ok' : 'fallback' };
+    const pools: Record<string, string> = { pool: 'ok', poolApp: 'fallback' };
     try {
       await pool.query('SELECT 1');
     } catch {
       pools.pool = 'error';
     }
-    try {
-      await poolApp.query('SELECT 1');
-    } catch {
-      pools.poolApp = 'error';
-    }
+    pools.poolApp = await poolAppHealth();
     if (pools.pool === 'error' || pools.poolApp === 'error') {
       res.status(503).json({ status: 'degraded', env: env.NODE_ENV, pools });
       return;
