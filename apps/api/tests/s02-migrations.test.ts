@@ -71,10 +71,10 @@ const jobsCols = async () => (await colDefs('jobs')).map((r) => r[0] as string);
 /** Foto das linhas de teste SEM as colunas da 016 (o operador `-` ignora chaves ausentes): serve antes e depois. */
 const snapJobs = async () => (await q(
   `SELECT to_jsonb(j) - 'prestart_returns' - 'prestart_error' AS r FROM jobs j WHERE j.type LIKE 't.mig%' ORDER BY j.type, j.id`)).map((r) => r.r);
-// PR 4 (H1, D4-3) e PR 6: com as posteriores, o estado "após a 014" exige desfazer quatro migrations (018, 017, 016, 015).
+// Com as posteriores, o estado "após a 014" exige desfazer cinco migrations (019, 018, 017, 016, 015).
 const toAfter014 = async () => {
   run();
-  run('--down', '--steps=4');
+  run('--down', '--steps=5');
   expect(await latest()).toBe('014_job_leases.sql');
 };
 
@@ -192,7 +192,7 @@ afterAll(async () => {
 });
 
 describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
-  it('up até a 016, conferência em pg_index, down de duas etapas, up de novo; registros anteriores preservados; nunca rejeita', async () => {
+  it('up até a 016, conferência em pg_index, down até a 014, up de novo; registros anteriores preservados; nunca rejeita', async () => {
     await toAfter014();
     await absent015();
     // registros ANTERIORES à 015 (inclusive vários lease_token nulos e um running com token)
@@ -203,7 +203,7 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     expect(snap0).toHaveLength(4);
 
     run();
-    expect((await migrations()).slice(-5)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql']);
+    expect((await migrations()).slice(-6)).toEqual(['014_job_leases.sql', '015_jobs_ownership_key.sql', '016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql', '019_b1_rls_foundation.sql']);
     await check015();
     await check016();
     expect(await snapJobs()).toEqual(snap0);
@@ -213,8 +213,8 @@ describe('TMIG15 — migration 015 (índice jobs_ownership_key_uq)', () => {
     await q(`UPDATE jobs SET status = 'queued', lease_token = NULL WHERE type = 't.mig-e'`);
     await q(`DELETE FROM jobs WHERE type IN ('t.mig-e','t.mig-f')`);
 
-    // down de QUATRO etapas (018, 017, 016 e 015; a 017 é do PR 4, a 018 do PR 6): volta ao estado após a 014
-    run('--down', '--steps=4');
+    // down de CINCO etapas (019, 018, 017, 016 e 015): volta ao estado após a 014
+    run('--down', '--steps=5');
     expect(await latest()).toBe('014_job_leases.sql');
     await absent015();
     await absent016();
@@ -271,7 +271,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('up/down/up; definições, defaults, NOT NULL, CHECK, unicidade e índice; linhas existentes com 0; down remove tabelas e colunas', async () => {
     await toAfter014();
     run();
-    run('--down', '--steps=3'); // estado após a 015 (desfaz a 018, a 017 e a 016; PR 4, D4-3)
+    run('--down', '--steps=4'); // estado após a 015 (desfaz a 019, a 018, a 017 e a 016)
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     await q(`DELETE FROM jobs WHERE type LIKE 't.mig%'`);
@@ -280,7 +280,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     const colsBefore = await jobsCols();
 
     run();
-    expect((await migrations()).slice(-3)).toEqual(['016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql']); // a 017 (PR 4) e a 018 (PR 6) vêm junto
+    expect((await migrations()).slice(-4)).toEqual(['016_job_prestart_evidence.sql', '017_market_runs_job_idx.sql', '018_job_reconciliations.sql', '019_b1_rls_foundation.sql']); // 017, 018 e 019 vêm junto
     await check016();
     // linhas existentes: prestart_returns = 0 e prestart_error nulo (sem backfill); demais colunas intactas
     expect(await q(`SELECT type, prestart_returns, prestart_error FROM jobs WHERE type LIKE 't.mig-old%' ORDER BY type`))
@@ -314,9 +314,9 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w2', now(), NULL)`)).rejects.toMatchObject({ code: '23502' });
     await expect(c.query(`INSERT INTO worker_commit_probe (worker_id, probed_at, pause_generation) VALUES ('w1', now(), 1)`)).rejects.toMatchObject({ code: '23505' });
 
-    // down da 016 (com a 017 e a 018 posteriores, três etapas; PR 4, D4-3): remove as duas tabelas e as duas colunas;
+    // down da 016 (com a 017, a 018 e a 019 posteriores, quatro etapas): remove as duas tabelas e as duas colunas;
     // a 015 permanece; registros anteriores intactos
-    run('--down', '--steps=3');
+    run('--down', '--steps=4');
     expect(await latest()).toBe('015_jobs_ownership_key.sql');
     await absent016();
     expect(await jobsCols()).toEqual(colsBefore);
@@ -334,7 +334,7 @@ describe('TMIG16 — migration 016 (devoluções antes do início, evidência e 
   it('55P03: com FOR KEY SHARE aberto em jobs, a 016 desiste em ~5 s, desfaz tudo e não registra nada; depois aplica', async () => {
     await toAfter014();
     run();
-    run('--down', '--steps=3'); // estado após a 015 (desfaz a 018, a 017 e a 016; PR 4, D4-3)
+    run('--down', '--steps=4'); // estado após a 015 (desfaz a 019, a 018, a 017 e a 016)
     const [job] = await q(`INSERT INTO jobs (type) VALUES ('t.mig-lock16') RETURNING id`);
     const holder = new pg.Client({ connectionString: url, application_name: 'tf_test_mig_holder' });
     await holder.connect();
@@ -382,16 +382,16 @@ const absent017 = async () => {
 /** Foto das runs de teste (todas as colunas): a 017 não muda dados. */
 const snapRuns = async () => (await q(
   `SELECT to_jsonb(r) AS r FROM market_ingestion_runs r JOIN market_sources s ON s.id = r.source_id WHERE s.code LIKE 'mig17%' ORDER BY r.started_at, r.id`)).map((x) => x.r);
-/** Estado "após a 016": tudo aplicado e a 017 e a 018 desfeitas. */
+/** Estado "após a 016": tudo aplicado e a 017, a 018 e a 019 desfeitas. */
 const toAfter016 = async () => {
   run();
-  run('--down', '--steps=2');
+  run('--down', '--steps=3');
   expect(await latest()).toBe('016_job_prestart_evidence.sql');
 };
-/** Estado "após a 017": tudo aplicado e só a 018 desfeita. */
+/** Estado "após a 017": tudo aplicado e a 018 e a 019 desfeitas. */
 const toAfter017 = async () => {
   run();
-  run('--down');
+  run('--down', '--steps=2');
   expect(await latest()).toBe('017_market_runs_job_idx.sql');
 };
 
@@ -411,7 +411,7 @@ describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () 
     expect(snap0).toHaveLength(3);
 
     run();
-    expect(await latest()).toBe('018_job_reconciliations.sql'); // a 018 (PR 6) vem junto com a 017
+    expect(await latest()).toBe('019_b1_rls_foundation.sql'); // a 018 e a 019 vêm junto com a 017
     await check017();
     expect(await snapRuns()).toEqual(snap0);
     // nunca rejeita: mais uma run do mesmo job e outra com job_id nulo
@@ -421,8 +421,8 @@ describe('TMIG17 — migration 017 (índice market_runs_job_idx; PR 4, H1)', () 
     await q(`DELETE FROM market_ingestion_runs WHERE id = ANY($1::uuid[])`, [extra.map((x) => x.id)]);
     expect(await snapRuns()).toEqual(snap0);
 
-    // down de DUAS etapas (018 e 017): remove a 018 e só o índice; a 016 permanece; dados intactos
-    run('--down', '--steps=2');
+    // down de TRÊS etapas (019, 018 e 017): remove a 019, a 018 e só o índice; a 016 permanece; dados intactos
+    run('--down', '--steps=3');
     expect(await latest()).toBe('016_job_prestart_evidence.sql');
     await absent017();
     await check016();
@@ -519,7 +519,7 @@ describe('TMIG18 — migration 018 (registro persistente job_reconciliations; PR
     await toAfter017();
     await absent018();
     run();
-    expect(await latest()).toBe('018_job_reconciliations.sql');
+    expect(await latest()).toBe('019_b1_rls_foundation.sql'); // a 019 vem junto com a 018
     await check018();
 
     // inserção válida com defaults; CHECKs de estado/resolução; NOT NULL; unicidade e idempotência
@@ -546,8 +546,8 @@ describe('TMIG18 — migration 018 (registro persistente job_reconciliations; PR
     await c.query(`UPDATE job_reconciliations SET estado = 'resolvido', resolucao = 'encerrado', resolvido_por = '66666666-6666-4666-8666-666666666666', resolvido_em = now(), nota = 'trabalho confirmado' WHERE job_id = $1`, [job]);
     expect((await q(`SELECT estado FROM job_reconciliations`))).toEqual([{ estado: 'resolvido' }]);
 
-    // down de UMA etapa: remove a tabela (e os registros — destrutivo, exportar antes, ver DEPLOYMENT); a 017 permanece
-    run('--down');
+    // down de DUAS etapas (019 e 018): remove as tabelas (e os registros — destrutivo, exportar antes, ver DEPLOYMENT); a 017 permanece
+    run('--down', '--steps=2');
     expect(await latest()).toBe('017_market_runs_job_idx.sql');
     await absent018();
 

@@ -16,6 +16,10 @@ const schema = z.object({
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.string().default('info'),
   DATABASE_URL: z.string().min(1),
+  // Fundação RLS (F-1): credencial do papel de runtime trf_app, uma URL por papel. Opcional no
+  // boot (o legado segue no pool dono), mas withTenant recusa rodar sem ela — nunca cai para a
+  // credencial do dono silenciosamente. Segredo do provedor; nunca commitada.
+  DATABASE_URL_APP: z.string().min(1).optional(),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa ter pelo menos 32 caracteres'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
