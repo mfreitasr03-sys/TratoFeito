@@ -4,7 +4,7 @@ import { audit } from '../../shared/audit.js';
 import { conflict, HttpError, notFound, serviceUnavailable } from '../../shared/errors.js';
 
 /**
- * F-5 Fases 2/3 — projetos, alvos, agentes e catálogo B1.
+ * F-5 Fases 2/3/4 — projetos, alvos, agentes, catálogo, pedidos manuais e anotações B1.
  *
  * Toda leitura/escrita das tabelas B1 passa por withTenant (papel trf_app + RLS) e
  * toda mudança de estado grava auditoria com o mesmo client, na mesma transação.
@@ -1263,5 +1263,723 @@ export async function archiveAgent(
       ip: ctx.ip,
     }, db);
     return mapAgent(row);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// F-5 Fase 4 — pedidos manuais (agent_requests) e anotações (agent_annotations)
+// Pedido é registro de intenção: sem execução, job, custo ou crédito.
+// ---------------------------------------------------------------------------
+
+type RequestStatus = 'requested' | 'recorded' | 'withdrawn' | 'rejected';
+type RejectionReason =
+  | 'project_not_active'
+  | 'project_archived'
+  | 'agent_not_active'
+  | 'agent_archived'
+  | 'tool_not_enabled'
+  | 'reference_not_available';
+
+interface PlanStepRow {
+  seq: number;
+  tool: string;
+  input_ref: string;
+}
+
+interface SnapshotRow {
+  target_id: string;
+  name: string;
+  enabled: boolean;
+  category: string | null;
+  brand_key: string;
+  model_key: string;
+  version_key: string | null;
+  model_year_min: number | null;
+  model_year_max: number | null;
+  price_min_cents: number | null;
+  price_max_cents: number | null;
+  mileage_min: number | null;
+  mileage_max: number | null;
+  fuel: string | null;
+  transmission: string | null;
+  state: string | null;
+  city: string | null;
+  seller_type: string | null;
+  features: string[];
+}
+
+interface RequestRow {
+  id: string;
+  store_id: string;
+  project_id: string;
+  agent_id: string;
+  status: RequestStatus;
+  trigger: 'manual';
+  plan: PlanStepRow[];
+  target_snapshot: SnapshotRow[];
+  idempotency_key: string;
+  requested_by: string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface AnnotationRow {
+  id: string;
+  store_id: string;
+  project_id: string;
+  agent_id: string;
+  request_id: string;
+  kind: 'note' | 'reference';
+  source: 'manual';
+  payload: Record<string, unknown>;
+  created_by: string;
+  created_at: Date | string;
+}
+
+const REQUEST_COLUMNS = `id, store_id, project_id, agent_id, status, trigger, plan,
+  target_snapshot, idempotency_key, requested_by, created_at, updated_at`;
+const ANNOTATION_COLUMNS = `id, store_id, project_id, agent_id, request_id, kind, source,
+  payload, created_by, created_at`;
+
+function mapRequest(row: RequestRow) {
+  return {
+    id: row.id,
+    storeId: row.store_id,
+    projectId: row.project_id,
+    agentId: row.agent_id,
+    status: row.status,
+    trigger: row.trigger,
+    plan: row.plan.map((step) => ({ seq: step.seq, tool: step.tool, inputRef: step.input_ref })),
+    targetSnapshot: row.target_snapshot.map((target) => ({
+      targetId: target.target_id,
+      name: target.name,
+      enabled: target.enabled,
+      category: target.category,
+      brandKey: target.brand_key,
+      modelKey: target.model_key,
+      versionKey: target.version_key,
+      modelYearMin: target.model_year_min,
+      modelYearMax: target.model_year_max,
+      priceMinCents: target.price_min_cents,
+      priceMaxCents: target.price_max_cents,
+      mileageMin: target.mileage_min,
+      mileageMax: target.mileage_max,
+      fuel: target.fuel,
+      transmission: target.transmission,
+      state: target.state,
+      city: target.city,
+      sellerType: target.seller_type,
+      features: target.features,
+    })),
+    idempotencyKey: row.idempotency_key,
+    requestedBy: row.requested_by,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function mapAnnotation(row: AnnotationRow) {
+  return {
+    id: row.id,
+    storeId: row.store_id,
+    projectId: row.project_id,
+    agentId: row.agent_id,
+    requestId: row.request_id,
+    kind: row.kind,
+    source: row.source,
+    payload: row.payload,
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+  };
+}
+
+const requestListQuerySchema = pageSchema.extend({
+  status: z.enum(['requested', 'recorded', 'withdrawn', 'rejected']).optional(),
+});
+
+const annotationListQuerySchema = pageSchema.extend({
+  kind: z.enum(['note', 'reference']).optional(),
+});
+
+const planStepSchema = z.strictObject({
+  seq: z.number().int().min(1).max(10),
+  // Fora do catálogo é erro de formato/validação (400), nunca rejeição persistida.
+  tool: z.enum(AGENT_TOOLS),
+  inputRef: z.string()
+    .regex(/^(target|project):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/)
+    .transform((value) => {
+      const [kind, id] = value.split(':');
+      return `${kind}:${id.toLowerCase()}`;
+    }),
+});
+
+const requestCreateSchema = z.strictObject({
+  idempotencyKey: z.string().min(8).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/),
+  plan: z.array(planStepSchema).min(1).max(10)
+    .refine((plan) => plan.every((step, index) => step.seq === index + 1), {
+      message: 'seq deve ser exatamente 1..N consecutivo',
+    }),
+});
+
+type RequestInput = z.infer<typeof requestCreateSchema>;
+
+// Barreira adicional contra PII copiada (contrato §9): padrões evidentes de
+// e-mail, CPF e telefone brasileiro. Não é prova de ausência de PII.
+const PII_PATTERNS = [
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+  /\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/,
+  /(?:\+55[\s-]?)?(?:\(\d{2}\)\s?|\b\d{2}\s)9?\d{4}[-\s]\d{4}\b/,
+  /\b\d{11}\b/,
+];
+
+function withoutPii(value: string): boolean {
+  return !PII_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+const annotationText = (max: number) => trimmedText(max)
+  .refine(withoutPii, { message: 'payload não pode conter PII copiada' });
+
+const annotationCreateSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('note'),
+    text: annotationText(2000),
+  }),
+  z.strictObject({
+    kind: z.literal('reference'),
+    referenceType: z.enum(['project', 'target', 'agent', 'request']),
+    referenceId: z.string().regex(UUID_RE).transform((value) => value.toLowerCase()),
+    label: z.string()
+      .transform((value) => {
+        const trimmed = value.trim();
+        return trimmed === '' ? null : trimmed;
+      })
+      .pipe(z.union([z.null(), z.string().max(120)]))
+      .refine((value) => value === null || withoutPii(value), {
+        message: 'payload não pode conter PII copiada',
+      })
+      .nullable()
+      .optional(),
+  }),
+]);
+
+async function getRequest(
+  db: Queryable,
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  lock = false,
+): Promise<RequestRow> {
+  const row = await oneRow<RequestRow>(
+    db,
+    `SELECT ${REQUEST_COLUMNS} FROM agent_requests
+      WHERE store_id = $1 AND project_id = $2 AND agent_id = $3 AND id = $4${lock ? ' FOR UPDATE' : ''}`,
+    [ctx.storeId, requireUuid(projectId), requireUuid(agentId), requireUuid(requestId)],
+  );
+  if (!row) throw notFound();
+  return row;
+}
+
+function snapshotOf(targets: TargetRow[]): SnapshotRow[] {
+  return targets.map((target) => ({
+    target_id: target.id,
+    name: target.name,
+    enabled: target.enabled,
+    category: target.category,
+    brand_key: target.brand_key,
+    model_key: target.model_key,
+    version_key: target.version_key,
+    model_year_min: target.model_year_min,
+    model_year_max: target.model_year_max,
+    price_min_cents: target.price_min_cents,
+    price_max_cents: target.price_max_cents,
+    mileage_min: target.mileage_min,
+    mileage_max: target.mileage_max,
+    fuel: target.fuel,
+    transmission: target.transmission,
+    state: target.state,
+    city: target.city,
+    seller_type: target.seller_type,
+    features: target.features,
+  }));
+}
+
+function sameRequestContent(
+  existing: RequestRow,
+  projectId: string,
+  agentId: string,
+  input: RequestInput,
+): boolean {
+  if (existing.project_id !== projectId || existing.agent_id !== agentId) return false;
+  const existingPlan = existing.plan.map((step) => ({
+    seq: step.seq,
+    tool: step.tool,
+    inputRef: step.input_ref.toLowerCase(),
+  }));
+  return sameJson(existingPlan, input.plan);
+}
+
+function idempotencyConflict(): HttpError {
+  return new HttpError(
+    409,
+    'Chave de idempotência já usada com conteúdo diferente',
+    'idempotency_conflict',
+  );
+}
+
+export interface CreateRequestResult {
+  status: 201 | 200 | 422;
+  request: ReturnType<typeof mapRequest>;
+  reasonCode?: RejectionReason;
+}
+
+/** Corrida de unicidade entre projetos/agentes distintos da mesma loja. */
+class IdempotencyRace extends Error {
+  constructor(
+    readonly projectId: string,
+    readonly agentId: string,
+    readonly input: RequestInput,
+  ) {
+    super('idempotency race');
+  }
+}
+
+function isIdempotencyConflict(e: unknown): boolean {
+  const err = e as { code?: string; constraint?: string; message?: string };
+  return err.code === '23505'
+    && ((err.constraint?.includes('idempotency') ?? false)
+      || (err.message?.includes('idempotency') ?? false));
+}
+
+async function createRequestOnce(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  body: unknown,
+): Promise<CreateRequestResult> {
+  return tenant(ctx, async (db) => {
+    // Ordem global de travas: projeto -> agente -> pedido. A trava do projeto
+    // também serializa o snapshot contra escritas de alvo (que travam o projeto).
+    const project = await getProject(db, ctx, projectId, true);
+    const agent = await getAgent(db, ctx, project.id, agentId, true);
+    const input = requestCreateSchema.parse(body ?? {});
+
+    // Replay antes de qualquer regra de estado: mesma chave+conteúdo retorna o
+    // pedido existente (inclusive rejected/withdrawn/recorded) sem novo evento.
+    const existing = await oneRow<RequestRow>(
+      db,
+      `SELECT ${REQUEST_COLUMNS} FROM agent_requests
+        WHERE store_id = $1 AND idempotency_key = $2`,
+      [ctx.storeId, input.idempotencyKey],
+    );
+    if (existing) {
+      if (sameRequestContent(existing, project.id, agent.id, input)) {
+        return { status: 200 as const, request: mapRequest(existing) };
+      }
+      throw idempotencyConflict();
+    }
+
+    // Snapshot: todos os alvos do projeto em uma única leitura, sob a trava.
+    const targets = await rows<TargetRow>(
+      db,
+      `SELECT ${TARGET_COLUMNS} FROM project_targets
+        WHERE store_id = $1 AND project_id = $2
+        ORDER BY created_at ASC, id ASC`,
+      [ctx.storeId, project.id],
+    );
+    const snapshot = snapshotOf(targets);
+    const targetIds = new Set(targets.map((target) => target.id.toLowerCase()));
+
+    // Somente rejeição de negócio persiste (D4), com motivos fechados do contrato.
+    let reasonCode: RejectionReason | undefined;
+    if (project.status === 'archived') reasonCode = 'project_archived';
+    else if (project.status !== 'active') reasonCode = 'project_not_active';
+    else if (agent.status === 'archived') reasonCode = 'agent_archived';
+    else if (agent.status !== 'active') reasonCode = 'agent_not_active';
+    else if (input.plan.some((step) => !agent.tools.includes(step.tool))) {
+      reasonCode = 'tool_not_enabled';
+    } else if (input.plan.some((step) => {
+      const [kind, id] = step.inputRef.split(':');
+      return kind === 'project' ? id !== project.id.toLowerCase() : !targetIds.has(id);
+    })) {
+      // Sem revelar se o ID existe em outra loja/projeto.
+      reasonCode = 'reference_not_available';
+    }
+
+    const status: RequestStatus = reasonCode ? 'rejected' : 'requested';
+    const plan = input.plan.map((step) => ({
+      seq: step.seq,
+      tool: step.tool,
+      input_ref: step.inputRef,
+    }));
+    let row: RequestRow | null;
+    try {
+      row = await oneRow<RequestRow>(
+        db,
+        `INSERT INTO agent_requests (
+           store_id, project_id, agent_id, status, trigger, plan, target_snapshot,
+           idempotency_key, requested_by
+         ) VALUES ($1, $2, $3, $4, 'manual', $5::jsonb, $6::jsonb, $7, $8)
+         RETURNING ${REQUEST_COLUMNS}`,
+        [
+          ctx.storeId,
+          project.id,
+          agent.id,
+          status,
+          JSON.stringify(plan),
+          JSON.stringify(snapshot),
+          input.idempotencyKey,
+          ctx.userId,
+        ],
+      );
+    } catch (e) {
+      if (isIdempotencyConflict(e)) throw new IdempotencyRace(project.id, agent.id, input);
+      throw e;
+    }
+    if (!row) throw new Error('criação do pedido falhou');
+
+    const tools = input.plan.map((step) => step.tool);
+    if (reasonCode) {
+      await audit({
+        actorId: null,
+        storeId: ctx.storeId,
+        action: 'agent.request_rejected',
+        entityType: 'agent_request',
+        entityId: row.id,
+        data: {
+          projectId: project.id,
+          agentId: agent.id,
+          requestedBy: ctx.userId,
+          reasonCode,
+          stepCount: input.plan.length,
+          tools,
+          targetCount: snapshot.length,
+        },
+        ip: ctx.ip,
+      }, db);
+      return { status: 422 as const, request: mapRequest(row), reasonCode };
+    }
+    await audit({
+      actorId: ctx.userId,
+      storeId: ctx.storeId,
+      action: 'agent.request_created',
+      entityType: 'agent_request',
+      entityId: row.id,
+      data: {
+        projectId: project.id,
+        agentId: agent.id,
+        stepCount: input.plan.length,
+        tools,
+        targetCount: snapshot.length,
+      },
+      ip: ctx.ip,
+    }, db);
+    return { status: 201 as const, request: mapRequest(row) };
+  });
+}
+
+export async function createRequest(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  body: unknown,
+): Promise<CreateRequestResult> {
+  try {
+    return await createRequestOnce(ctx, projectId, agentId, body);
+  } catch (e) {
+    if (!(e instanceof IdempotencyRace)) throw e;
+    // O vencedor da corrida já commitou (a unicidade só acusa após o commit dele
+    // ou o nosso rollback): relê em nova transação e aplica replay/conflito.
+    return tenant(ctx, async (db) => {
+      const existing = await oneRow<RequestRow>(
+        db,
+        `SELECT ${REQUEST_COLUMNS} FROM agent_requests
+          WHERE store_id = $1 AND idempotency_key = $2`,
+        [ctx.storeId, e.input.idempotencyKey],
+      );
+      if (!existing) throw idempotencyConflict();
+      if (sameRequestContent(existing, e.projectId, e.agentId, e.input)) {
+        return { status: 200 as const, request: mapRequest(existing) };
+      }
+      throw idempotencyConflict();
+    });
+  }
+}
+
+export async function listRequests(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  query: unknown,
+) {
+  return tenant(ctx, async (db) => {
+    const project = await getProject(db, ctx, projectId);
+    const agent = await getAgent(db, ctx, project.id, agentId);
+    const q = requestListQuerySchema.parse(query ?? {});
+    const params: unknown[] = [ctx.storeId, project.id, agent.id];
+    let where = 'store_id = $1 AND project_id = $2 AND agent_id = $3';
+    if (q.status) {
+      params.push(q.status);
+      where += ` AND status = $${params.length}`;
+    }
+    const total = await oneRow<{ total: number }>(
+      db,
+      `SELECT count(*)::int AS total FROM agent_requests WHERE ${where}`,
+      params,
+    );
+    const items = await rows<RequestRow>(
+      db,
+      `SELECT ${REQUEST_COLUMNS} FROM agent_requests WHERE ${where}
+        ORDER BY created_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, q.pageSize, (q.page - 1) * q.pageSize],
+    );
+    return pageResult(total?.total ?? 0, q.page, q.pageSize, items.map(mapRequest));
+  });
+}
+
+export async function getRequestById(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+) {
+  return tenant(ctx, async (db) => {
+    const project = await getProject(db, ctx, projectId);
+    const agent = await getAgent(db, ctx, project.id, agentId);
+    return mapRequest(await getRequest(db, ctx, project.id, agent.id, requestId));
+  });
+}
+
+async function transitionRequest(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  body: unknown,
+  action: 'record' | 'withdraw',
+) {
+  return tenant(ctx, async (db) => {
+    const project = await getProject(db, ctx, projectId, true);
+    const agent = await getAgent(db, ctx, project.id, agentId, true);
+    const current = await getRequest(db, ctx, project.id, agent.id, requestId, true);
+    parseEmptyBody(body);
+
+    const destination: RequestStatus = action === 'record' ? 'recorded' : 'withdrawn';
+    if (current.status === destination) return mapRequest(current);
+    if (action === 'record') {
+      if (current.status !== 'requested') throw conflict('Somente pedido solicitado pode ser registrado');
+      // Arquivamento retira os abertos; pedido aberto sob pai arquivado só existe
+      // fora do fluxo da API e não avança.
+      if (project.status === 'archived' || agent.status === 'archived') {
+        throw conflict('Projeto ou agente arquivado não registra pedido');
+      }
+    } else if (current.status === 'rejected') {
+      throw conflict('Pedido rejeitado não pode ser retirado');
+    }
+
+    const row = await oneRow<RequestRow>(
+      db,
+      `UPDATE agent_requests SET status = $5, updated_at = now()
+        WHERE store_id = $1 AND project_id = $2 AND agent_id = $3 AND id = $4
+        RETURNING ${REQUEST_COLUMNS}`,
+      [ctx.storeId, project.id, agent.id, current.id, destination],
+    );
+    if (!row) throw notFound();
+    if (action === 'record') {
+      await audit({
+        actorId: ctx.userId,
+        storeId: ctx.storeId,
+        action: 'agent.request_recorded',
+        entityType: 'agent_request',
+        entityId: row.id,
+        data: {
+          projectId: project.id,
+          agentId: agent.id,
+          fromStatus: current.status,
+          toStatus: row.status,
+        },
+        ip: ctx.ip,
+      }, db);
+    } else {
+      await audit({
+        actorId: ctx.userId,
+        storeId: ctx.storeId,
+        action: 'agent.request_withdrawn',
+        entityType: 'agent_request',
+        entityId: row.id,
+        data: {
+          projectId: project.id,
+          agentId: agent.id,
+          fromStatus: current.status,
+          toStatus: row.status,
+          reasonCode: 'manual',
+        },
+        ip: ctx.ip,
+      }, db);
+    }
+    return mapRequest(row);
+  });
+}
+
+export async function recordRequest(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  body: unknown,
+) {
+  return transitionRequest(ctx, projectId, agentId, requestId, body, 'record');
+}
+
+export async function withdrawRequest(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  body: unknown,
+) {
+  return transitionRequest(ctx, projectId, agentId, requestId, body, 'withdraw');
+}
+
+export async function createAnnotation(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  body: unknown,
+) {
+  return tenant(ctx, async (db) => {
+    // Ordem global de travas: projeto -> agente -> pedido (backstop da 019 confere).
+    const project = await getProject(db, ctx, projectId, true);
+    const agent = await getAgent(db, ctx, project.id, agentId, true);
+    const request = await getRequest(db, ctx, project.id, agent.id, requestId, true);
+    const input = annotationCreateSchema.parse(body ?? {});
+
+    if (project.status === 'archived') throw conflict('Projeto arquivado não aceita anotações');
+    if (agent.status === 'archived') throw conflict('Agente arquivado não aceita anotações');
+    if (request.status !== 'requested' && request.status !== 'recorded') {
+      throw conflict('Pedido encerrado não aceita anotações');
+    }
+
+    let payload: Record<string, unknown>;
+    if (input.kind === 'note') {
+      payload = { text: input.text };
+    } else {
+      // Referência só dentro da cadeia atual; fora dela é 404 sem revelar existência.
+      const inChain = input.referenceType === 'project'
+        ? input.referenceId === project.id.toLowerCase()
+        : input.referenceType === 'agent'
+          ? input.referenceId === agent.id.toLowerCase()
+          : input.referenceType === 'request'
+            ? input.referenceId === request.id.toLowerCase()
+            : await oneRow<{ id: string }>(
+              db,
+              `SELECT id FROM project_targets
+                WHERE store_id = $1 AND project_id = $2 AND id = $3`,
+              [ctx.storeId, project.id, input.referenceId],
+            ) !== null;
+      if (!inChain) throw notFound();
+      payload = {
+        referenceType: input.referenceType,
+        referenceId: input.referenceId,
+        ...(input.label ? { label: input.label } : {}),
+      };
+    }
+    if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 4 * 1024) {
+      throw new z.ZodError([{
+        code: 'custom',
+        path: [],
+        message: 'payload excede 4 KiB',
+      }]);
+    }
+
+    const row = await oneRow<AnnotationRow>(
+      db,
+      `INSERT INTO agent_annotations (
+         store_id, project_id, agent_id, request_id, kind, source, payload, created_by
+       ) VALUES ($1, $2, $3, $4, $5, 'manual', $6::jsonb, $7)
+       RETURNING ${ANNOTATION_COLUMNS}`,
+      [
+        ctx.storeId,
+        project.id,
+        agent.id,
+        request.id,
+        input.kind,
+        JSON.stringify(payload),
+        ctx.userId,
+      ],
+    );
+    if (!row) throw new Error('criação da anotação falhou');
+    await audit({
+      actorId: ctx.userId,
+      storeId: ctx.storeId,
+      action: 'agent.annotation_recorded',
+      entityType: 'agent_annotation',
+      entityId: row.id,
+      data: {
+        projectId: project.id,
+        agentId: agent.id,
+        requestId: request.id,
+        kind: row.kind,
+        ...(input.kind === 'reference' ? { referenceType: input.referenceType } : {}),
+      },
+      ip: ctx.ip,
+    }, db);
+    return mapAnnotation(row);
+  });
+}
+
+export async function listAnnotations(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  query: unknown,
+) {
+  return tenant(ctx, async (db) => {
+    const project = await getProject(db, ctx, projectId);
+    const agent = await getAgent(db, ctx, project.id, agentId);
+    const request = await getRequest(db, ctx, project.id, agent.id, requestId);
+    const q = annotationListQuerySchema.parse(query ?? {});
+    const params: unknown[] = [ctx.storeId, project.id, agent.id, request.id];
+    let where = 'store_id = $1 AND project_id = $2 AND agent_id = $3 AND request_id = $4';
+    if (q.kind) {
+      params.push(q.kind);
+      where += ` AND kind = $${params.length}`;
+    }
+    const total = await oneRow<{ total: number }>(
+      db,
+      `SELECT count(*)::int AS total FROM agent_annotations WHERE ${where}`,
+      params,
+    );
+    const items = await rows<AnnotationRow>(
+      db,
+      `SELECT ${ANNOTATION_COLUMNS} FROM agent_annotations WHERE ${where}
+        ORDER BY created_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, q.pageSize, (q.page - 1) * q.pageSize],
+    );
+    return pageResult(total?.total ?? 0, q.page, q.pageSize, items.map(mapAnnotation));
+  });
+}
+
+export async function getAnnotationById(
+  ctx: ResearchContext,
+  projectId: string,
+  agentId: string,
+  requestId: string,
+  annotationId: string,
+) {
+  return tenant(ctx, async (db) => {
+    const project = await getProject(db, ctx, projectId);
+    const agent = await getAgent(db, ctx, project.id, agentId);
+    const request = await getRequest(db, ctx, project.id, agent.id, requestId);
+    const row = await oneRow<AnnotationRow>(
+      db,
+      `SELECT ${ANNOTATION_COLUMNS} FROM agent_annotations
+        WHERE store_id = $1 AND project_id = $2 AND agent_id = $3 AND request_id = $4 AND id = $5`,
+      [ctx.storeId, project.id, agent.id, request.id, requireUuid(annotationId)],
+    );
+    if (!row) throw notFound();
+    return mapAnnotation(row);
   });
 }

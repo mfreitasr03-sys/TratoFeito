@@ -1,6 +1,6 @@
 # Taxonomia de auditoria
 
-Catálogo canônico das ações gravadas em `audit_events`: **56 ações existentes** no código atual e **17 eventos B1** do contrato `/research/*`. Eventos de projetos/alvos/agentes já são emitidos pelas Fases 2/3; eventos de pedidos/anotações aguardam a Fase 4.
+Catálogo canônico das ações gravadas em `audit_events`: **56 ações existentes** no código atual e **17 eventos B1** do contrato `/research/*`. Os 17 eventos B1 já são emitidos pelas Fases 2/3/4.
 
 ## Campos e regras gerais
 

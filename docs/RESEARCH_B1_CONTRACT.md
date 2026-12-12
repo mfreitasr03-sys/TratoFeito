@@ -1,6 +1,6 @@
 # Contrato B1 — projetos de pesquisa (`/research/*`)
 
-> **Estado:** contrato fechado na Fase 0 do F-5. As Fases 2/3 implementam projetos, alvos, agentes e catálogo; pedidos e anotações continuam na Fase 4. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
+> **Estado:** contrato fechado na Fase 0 do F-5. As Fases 2/3/4 implementam projetos, alvos, agentes, catálogo, pedidos manuais e anotações. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
 
 ## 1. Escopo e princípios
 
@@ -52,6 +52,7 @@ Caminhos abaixo são relativos a `/api`.
 | POST | `/research/projects/:projectId/agents/:agentId/requests/:requestId/withdraw` | manager | 200 | `agent.request_withdrawn` |
 | GET | `/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations` | seller | 200 | — |
 | POST | `/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations` | manager | 201 | `agent.annotation_recorded` |
+| GET | `/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations/:annotationId` | seller | 200 | — |
 
 Não existem `DELETE` de agente, pedido ou anotação, nem `PATCH` de pedido ou anotação. Anotações são append-only; correção é uma nova anotação.
 
@@ -197,7 +198,7 @@ Somente rejeição de negócio persiste pedido `rejected` e evento `agent.reques
 
 ```json
 {
-  "error": { "code": "request_rejected", "message": "Pedido rejeitado", "details": { "reasonCode": "agent_paused" } },
+  "error": { "code": "request_rejected", "message": "Pedido rejeitado", "details": { "reasonCode": "agent_not_active" } },
   "request": { "id": "...", "status": "rejected" }
 }
 ```

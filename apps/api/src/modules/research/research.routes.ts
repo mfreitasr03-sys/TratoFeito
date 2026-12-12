@@ -6,30 +6,39 @@ import {
   archiveAgent,
   archiveProject,
   createAgent,
+  createAnnotation,
+  createRequest,
   createProject,
   createTarget,
   deleteProject,
   deleteTarget,
   getAgentById,
+  getAnnotationById,
   getProjectById,
+  getRequestById,
   getTargetById,
   listAgents,
   listAgentTools,
+  listAnnotations,
   listProjects,
+  listRequests,
   listTargets,
   pauseAgent,
+  recordRequest,
   resumeAgent,
   updateAgent,
   updateProject,
   updateTarget,
+  withdrawRequest,
   type ResearchContext,
 } from './research.service.js';
 
 /**
- * F-5 Fases 2/3 — projetos, alvos, agentes e catálogo sob /api/research/* (D1), papéis D2.
+ * F-5 Fases 2/3/4 — projetos, alvos, agentes, catálogo, pedidos manuais e anotações
+ * sob /api/research/* (D1), papéis D2.
  * O parser JSON de 64 KiB roda depois de authenticate+requireStore para preservar
  * a ordem 401 -> 403 -> 404 -> validação; por isso este router é montado antes do
- * parser global de 1 MiB em app.ts. Pedidos/anotações são a Fase 4.
+ * parser global de 1 MiB em app.ts.
  */
 export const researchRouter = Router();
 
@@ -239,7 +248,119 @@ researchRouter.post(
   }),
 );
 
-// Prefixo B1 desconhecido (incl. pedidos/anotações da Fase 4) não cai no parser
+
+researchRouter.get(
+  '/research/projects/:projectId/agents/:agentId/requests',
+  authenticate,
+  requireStore('seller'),
+  ah(async (req, res) => {
+    res.json(await listRequests(ctx(req), req.params.projectId, req.params.agentId, req.query));
+  }),
+);
+
+researchRouter.post(
+  '/research/projects/:projectId/agents/:agentId/requests',
+  authenticate,
+  requireStore('manager'),
+  json64KiB,
+  ah(async (req, res) => {
+    const result = await createRequest(ctx(req), req.params.projectId, req.params.agentId, req.body);
+    if (result.status === 422) {
+      res.status(422).json({
+        error: {
+          code: 'request_rejected',
+          message: 'Pedido rejeitado',
+          details: { reasonCode: result.reasonCode },
+        },
+        request: result.request,
+      });
+      return;
+    }
+    res.status(result.status).json({ request: result.request });
+  }),
+);
+
+researchRouter.get(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId',
+  authenticate,
+  requireStore('seller'),
+  ah(async (req, res) => {
+    res.json({
+      request: await getRequestById(
+        ctx(req), req.params.projectId, req.params.agentId, req.params.requestId,
+      ),
+    });
+  }),
+);
+
+researchRouter.post(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId/record',
+  authenticate,
+  requireStore('manager'),
+  json64KiB,
+  ah(async (req, res) => {
+    res.json({
+      request: await recordRequest(
+        ctx(req), req.params.projectId, req.params.agentId, req.params.requestId, req.body,
+      ),
+    });
+  }),
+);
+
+researchRouter.post(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId/withdraw',
+  authenticate,
+  requireStore('manager'),
+  json64KiB,
+  ah(async (req, res) => {
+    res.json({
+      request: await withdrawRequest(
+        ctx(req), req.params.projectId, req.params.agentId, req.params.requestId, req.body,
+      ),
+    });
+  }),
+);
+
+researchRouter.get(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations',
+  authenticate,
+  requireStore('seller'),
+  ah(async (req, res) => {
+    res.json(await listAnnotations(
+      ctx(req), req.params.projectId, req.params.agentId, req.params.requestId, req.query,
+    ));
+  }),
+);
+
+researchRouter.post(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations',
+  authenticate,
+  requireStore('manager'),
+  json64KiB,
+  ah(async (req, res) => {
+    res.status(201).json({
+      annotation: await createAnnotation(
+        ctx(req), req.params.projectId, req.params.agentId, req.params.requestId, req.body,
+      ),
+    });
+  }),
+);
+
+researchRouter.get(
+  '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations/:annotationId',
+  authenticate,
+  requireStore('seller'),
+  ah(async (req, res) => {
+    res.json({
+      annotation: await getAnnotationById(
+        ctx(req), req.params.projectId, req.params.agentId,
+        req.params.requestId, req.params.annotationId,
+      ),
+    });
+  }),
+);
+
+// Prefixo B1 desconhecido não cai no parser
 // global de 1 MiB: guardas de loja/papel e 404, sem revelar recurso.
 researchRouter.all(
   '/research',

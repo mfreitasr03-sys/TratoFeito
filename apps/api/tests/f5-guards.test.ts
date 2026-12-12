@@ -374,7 +374,7 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
     expect(unknownTemplates).toEqual([]);
     expect(documentedExisting.size).toBe(56);
     expect(documentedB1.size).toBe(17);
-    // Fases 2/3 já emitem parte dos eventos B1: existentes continuam todos no código e
+    // Fases 2/3/4 emitem os eventos B1: existentes continuam todos no código e
     // nenhum evento fora da taxonomia (56 + 17) pode aparecer.
     for (const action of documentedExisting) expect(actions.has(action), action).toBe(true);
     for (const action of actions) {
@@ -384,7 +384,8 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
       'project.created', 'project.updated', 'project.archived', 'project.deleted',
       'project.target_created', 'project.target_updated', 'project.target_deleted',
       'agent.created', 'agent.updated', 'agent.paused', 'agent.resumed', 'agent.archived',
-      'agent.request_withdrawn',
+      'agent.request_created', 'agent.request_recorded', 'agent.request_withdrawn',
+      'agent.request_rejected', 'agent.annotation_recorded',
     ]) expect(actions.has(action), action).toBe(true);
   });
 
@@ -399,7 +400,7 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
       'leads.read', 'leads.classify', 'chat.assist_read', 'credits.read',
     ]) expect(contract).toContain(`\`${tool}\``);
     expect(contract).toContain('catalog_only');
-    expect(contract).toContain('As Fases 2/3 implementam projetos, alvos, agentes e catálogo');
+    expect(contract).toContain('As Fases 2/3/4 implementam projetos, alvos, agentes, catálogo, pedidos manuais e anotações');
     expect(contract).toContain('`automated`');
     expect(contract).toContain('`dealer`, `private`, `unknown`');
     expect(contract).not.toContain('`store`, `private` ou `null`');

@@ -456,7 +456,7 @@ describe('F-5 Fase 3 — isolamento cross-store, pai errado e prefixo desconheci
   it('rota B1 ainda inexistente é 404 atrás das guardas, sem parser global', async () => {
     const project = await createProject(ownerA);
     const agent = await createAgent(project.id, {}, ownerA);
-    const future = `/api/research/projects/${project.id}/agents/${agent.id}/requests`;
+    const future = `/api/research/projects/${project.id}/agents/${agent.id}/execute`;
 
     expect((await api().post(future).set('Content-Type', 'application/json').send('{')).status).toBe(401);
     expect((await api().post(future).set(auth(sellerA)).set('Content-Type', 'application/json').send('{')).status).toBe(403);
