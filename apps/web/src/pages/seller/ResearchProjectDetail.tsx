@@ -55,7 +55,7 @@ const STATUS_ACTIONS: Partial<Record<ResearchProjectStatus, ConfirmAction[]>> = 
 /**
  * Fatia 1 da interface B1: detalhe do projeto com edição, transições de
  * status, arquivamento (owner) e exclusão somente de projeto vazio (owner).
- * Alvos/agentes/pedidos/anotações pertencem às fatias 2–4.
+ * Alvos e agentes nas fatias 2–3; pedidos/anotações na fatia 4.
  */
 export default function ResearchProjectDetail() {
   const { projectId = '' } = useParams();
@@ -205,9 +205,10 @@ export default function ResearchProjectDetail() {
             </p>
             <div className="s-research-actions">
               <Link to={`/lojista/projetos/${project.id}/alvos`} className="btn">Alvos do projeto</Link>
+              <Link to={`/lojista/projetos/${project.id}/agentes`} className="btn">Agentes de pesquisa</Link>
             </div>
             <p className="muted">
-              Agentes de pesquisa, pedidos e anotações entram nas fatias seguintes desta área.
+              Pedidos e anotações entram nas fatias seguintes desta área.
             </p>
           </section>
 
