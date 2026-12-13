@@ -188,4 +188,10 @@ describe('mapa único de erros research', () => {
       retryable: true,
     });
   });
+
+  it('401 transitório de refresh preserva a sessão, sem dizer expirada', () => {
+    expect(researchErrorPresentation(
+      new ApiError(401, 'Sessão não pôde ser renovada agora', 'session_refresh_transient'),
+    )).toMatchObject({ kind: 'transient', title: 'Sessão preservada', retryable: true });
+  });
 });

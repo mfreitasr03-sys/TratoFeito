@@ -201,7 +201,7 @@ export interface CreateResearchTargetInput {
   sellerType?: ResearchTarget['sellerType'];
   features?: string[];
   enabled?: boolean;
-  extra?: Record<string, unknown>;
+  // I4: a UI não envia nem exibe `extra` nesta fase (padrão `{}` no servidor).
 }
 
 export type UpdateResearchTargetInput = Partial<CreateResearchTargetInput>;
@@ -375,6 +375,16 @@ export function researchErrorPresentation(error: unknown): ResearchErrorPresenta
         fieldErrors,
       };
     case 401:
+      // Nº 39: refresh transitório preserva a sessão; não é expiração.
+      if (error.code === 'session_refresh_transient') {
+        return {
+          kind: 'transient',
+          title: 'Sessão preservada',
+          message: 'A sessão não pôde ser renovada agora, mas continua válida. Tente novamente em instantes.',
+          retryable: true,
+          fieldErrors: emptyFields,
+        };
+      }
       return {
         kind: 'unauthorized',
         title: 'Sessão expirada',
