@@ -472,7 +472,7 @@ describe('F-5 Fase 2 — corpo 64 KiB e atomicidade da auditoria', () => {
         .post('/api/research/projects')
         .set(auth(managerA, storeA))
         .send({ name });
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(503); // Fase 5: grant de auditoria revogado (42501) é indisponibilidade B1, não 500
     } finally {
       await pool.query('GRANT INSERT ON audit_events TO trf_app');
     }

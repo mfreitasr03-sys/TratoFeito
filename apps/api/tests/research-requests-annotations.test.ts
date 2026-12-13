@@ -645,7 +645,7 @@ describe('F-5 Fase 4 — isolamento cross-store e cadeia pai', () => {
     await pool.query('REVOKE INSERT ON audit_events FROM trf_app');
     try {
       const res = await createRequest(project.id, agent.id, { idempotencyKey: key });
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(503); // Fase 5: grant de auditoria revogado (42501) é indisponibilidade B1, não 500
     } finally {
       await pool.query('GRANT INSERT ON audit_events TO trf_app');
     }
@@ -663,7 +663,7 @@ describe('F-5 Fase 4 — isolamento cross-store e cadeia pai', () => {
         .post(`${path}/${created.body.request.id}/annotations`)
         .set(auth(managerA, storeA))
         .send({ kind: 'note', text: 'Sem auditoria, sem anotação.' });
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(503); // Fase 5: grant de auditoria revogado (42501) é indisponibilidade B1, não 500
     } finally {
       await pool.query('GRANT INSERT ON audit_events TO trf_app');
     }

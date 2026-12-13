@@ -31,7 +31,8 @@
  *   fora de arquivos `*.routes.ts` (exceto `src/app.ts`, cujas montagens são conferidas por inspeção —
  *   ver limitações) e handler por identificador não reconhecido são violações.
  * - Allowlist de não-guardas: `upload.*` (multer), `express.raw(...)`, `express.json(...)` (parser B1 de 64 KiB), `limiter`/`recoveryLimiter`
- *   (`rateLimit(...)`) e error-handler de 4 aridades. Fronteira de prefixo por segmento (`/crm` não casa
+ *   (`rateLimit(...)`), `researchRateLimit` importado de `src/shared/rate-limit.ts` (Fase 5, origem verificada)
+ *   e error-handler de 4 aridades. Fronteira de prefixo por segmento (`/crm` não casa
  *   `/crmx`).
  *
  * Regras verificadas (front, `apps/web/src/App.tsx`, parsing TSX fora de `realFiles()`):
@@ -192,6 +193,13 @@ function guardOfMember(bindings: ImportBinding[], obj: string, prop: string): Gu
   return GUARD_ORIGINS[prop] === ns.resolved ? prop : undefined;
 }
 
+/** `true` se o identificador é o limiter B1 importado da origem verificada (Fase 5). */
+function isImportedResearchLimiter(bindings: ImportBinding[], shadowed: Set<string>, name: string): boolean {
+  if (shadowed.has(name)) return false;
+  return bindings.some((x) => x.local === name && x.exported === 'researchRateLimit'
+    && x.kind === 'named' && !x.typeOnly && x.resolved === 'src/shared/rate-limit.ts');
+}
+
 /** `true` se o identificador é o import padrão do pacote dado (ex.: `express` de 'express'). */
 function isDefaultImportOf(bindings: ImportBinding[], name: string, spec: string): boolean {
   return bindings.some((x) => x.local === name && x.kind === 'default' && !x.typeOnly && x.spec === spec);
@@ -333,6 +341,7 @@ function classifyArg(ctx: FileCtx, arg: ts.Expression): Classified {
     }
     if (g) return { token: { kind: 'guard', name: g } };
     if (ctx.rateLimitVars.has(e.text)) return { token: { kind: 'limiter', label: e.text } };
+    if (isImportedResearchLimiter(ctx.bindings, ctx.shadowed, e.text)) return { token: { kind: 'limiter', label: e.text } };
     if (ctx.jsonParserVars.has(e.text)) return { token: { kind: 'json' } };
     return { violation: `identificador desconhecido como middleware: ${e.text}` };
   }
