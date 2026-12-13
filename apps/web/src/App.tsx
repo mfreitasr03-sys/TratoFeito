@@ -42,6 +42,9 @@ const Indicators = page(() => import('./pages/seller/Indicators'));
 const Radar = page(() => import('./pages/seller/Radar'));
 const ResearchProjects = page(() => import('./pages/seller/ResearchProjects'));
 const ResearchProjectDetail = page(() => import('./pages/seller/ResearchProjectDetail'));
+const ResearchTargets = page(() => import('./pages/seller/ResearchTargets').then((m) => ({ default: m.ResearchTargets })));
+const ResearchTargetCreate = page(() => import('./pages/seller/ResearchTargets').then((m) => ({ default: () => <m.ResearchTargetFormPage mode="create" /> })));
+const ResearchTargetEdit = page(() => import('./pages/seller/ResearchTargets').then((m) => ({ default: () => <m.ResearchTargetFormPage mode="edit" /> })));
 const ResearchProjectsPlaceholder = page(() =>
   import('./pages/seller/ResearchProjects').then((m) => ({ default: m.ResearchProjectsPlaceholder })));
 const Credits = page(() => import('./pages/seller/Credits'));
@@ -130,6 +133,9 @@ export function App() {
           <Route path="/lojista/radar" element={<RequireEnv env="seller"><Radar /></RequireEnv>} />
           <Route path="/lojista/projetos" element={<RequireEnv env="seller"><ResearchProjects /></RequireEnv>} />
           <Route path="/lojista/projetos/:projectId" element={<RequireEnv env="seller"><ResearchProjectDetail /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/alvos" element={<RequireEnv env="seller"><ResearchTargets /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/alvos/novo" element={<RequireEnv env="seller"><ResearchTargetCreate /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/alvos/:targetId" element={<RequireEnv env="seller"><ResearchTargetEdit /></RequireEnv>} />
           <Route path="/lojista/projetos/*" element={<RequireEnv env="seller"><ResearchProjectsPlaceholder /></RequireEnv>} />
           <Route path="/lojista/creditos" element={<RequireEnv env="seller"><Credits /></RequireEnv>} />
           <Route path="/lojista/indicadores" element={<RequireEnv env="seller"><Indicators /></RequireEnv>} />

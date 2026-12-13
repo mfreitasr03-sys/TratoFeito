@@ -203,8 +203,11 @@ export default function ResearchProjectDetail() {
             <p className="small faint">
               Criado em {dateTime(project.createdAt)} · Atualizado em {dateTime(project.updatedAt)}
             </p>
+            <div className="s-research-actions">
+              <Link to={`/lojista/projetos/${project.id}/alvos`} className="btn">Alvos do projeto</Link>
+            </div>
             <p className="muted">
-              Alvos, agentes de pesquisa, pedidos e anotações entram nas fatias seguintes desta área.
+              Agentes de pesquisa, pedidos e anotações entram nas fatias seguintes desta área.
             </p>
           </section>
 
@@ -399,7 +402,7 @@ function EditProjectForm({
           <input
             value={name}
             maxLength={NAME_MAX + 20}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => { setName(event.target.value); setError((c) => c ? { ...c, fieldErrors: { ...c.fieldErrors, name: [] } } : c); }}
             aria-invalid={!!nameError}
           />
         </Field>
@@ -411,7 +414,7 @@ function EditProjectForm({
           <textarea
             value={description}
             rows={4}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => { setDescription(event.target.value); setError((c) => c ? { ...c, fieldErrors: { ...c.fieldErrors, description: [] } } : c); }}
             aria-invalid={!!descriptionError}
           />
         </Field>
