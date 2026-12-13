@@ -121,7 +121,7 @@ test('interface B1 fatia 1: criar → ativar → arquivar projeto (API research 
     updatedAt: now,
   };
 
-  await seller.route('**/api/research/projects**', async (route) => {
+  await seller.route(/\/api\/research\/projects(\/.*)?(\?.*)?$/, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const json = (status: number, body: unknown) =>
