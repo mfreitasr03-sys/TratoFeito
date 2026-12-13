@@ -149,23 +149,24 @@ test('interface B1 fatia 1: criar → ativar → arquivar projeto (API research 
 
   await seller.goto('/lojista/projetos');
   await expect(seller.getByRole('heading', { name: 'Projetos de pesquisa' })).toBeVisible();
+  await expect(seller.getByText(/Seu papel permite cadastrar e editar projetos/i)).toBeVisible();
   await seller.getByRole('button', { name: 'Novo projeto' }).first().click();
   const create = seller.getByRole('dialog', { name: 'Novo projeto de pesquisa' });
   await create.locator('.field:has-text("Nome do projeto") input').fill(name);
   await create.getByRole('button', { name: 'Cadastrar projeto' }).click();
 
   await expect(seller).toHaveURL(/\/lojista\/projetos\/e2e-proj-1/);
-  await expect(seller.getByText('Rascunho', { exact: true })).toBeVisible();
+  await expect(seller.locator('.badge', { hasText: 'Rascunho' })).toBeVisible();
 
   await seller.getByRole('button', { name: 'Ativar projeto' }).click();
   await seller.getByRole('dialog', { name: 'Ativar projeto' })
     .getByRole('button', { name: 'Confirmar' }).click();
-  await expect(seller.getByText('Ativo', { exact: true })).toBeVisible();
+  await expect(seller.locator('.badge', { hasText: 'Ativo' })).toBeVisible();
 
   await seller.getByRole('button', { name: 'Arquivar projeto' }).click();
   await seller.getByRole('dialog', { name: 'Arquivar projeto' })
     .getByRole('button', { name: 'Arquivar', exact: true }).click();
-  await expect(seller.getByText('Arquivado', { exact: true })).toBeVisible();
+  await expect(seller.locator('.badge', { hasText: 'Arquivado' })).toBeVisible();
   await expect(seller.getByText(/somente leitura/i)).toBeVisible();
 
   await seller.close();
