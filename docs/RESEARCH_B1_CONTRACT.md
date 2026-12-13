@@ -1,6 +1,6 @@
 # Contrato B1 — projetos de pesquisa (`/research/*`)
 
-> **Estado:** contrato fechado na Fase 0 do F-5. As Fases 2/3/4 implementam projetos, alvos, agentes, catálogo, pedidos manuais e anotações. Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
+> **Estado:** contrato fechado na Fase 0 do F-5. As Fases 2/3/4 implementam projetos, alvos, agentes, catálogo, pedidos manuais e anotações; a Fase 5 fecha a prontidão G-C (rate limit, tetos configuráveis, 503 final, ordem fina de erros e concorrência — ver [RESEARCH_B1_GC_CHECKLIST.md](RESEARCH_B1_GC_CHECKLIST.md)). Implementação em código não autoriza exposição, homologação ou produção: a migration 019 não foi aplicada nesses ambientes e os portões A-HOM/G-C continuam pendentes.
 
 ## 1. Escopo e princípios
 
@@ -64,7 +64,8 @@ Não existem `DELETE` de agente, pedido ou anotação, nem `PATCH` de pedido ou 
 - Ordenação das listas: `createdAt DESC, id DESC`. Anotações seguem a mesma ordem determinística.
 - Filtros permitidos: projetos `status`; alvos `enabled`; agentes `status`; pedidos `status`; anotações `kind`. Filtro inválido retorna 400.
 - Erros seguem `{ error: { code, message, details? } }`, exceto a rejeição de negócio persistida da seção 8, que também inclui `request`.
-- Códigos: 400 validação/formato; 401 sem autenticação válida; 403 loja/papel; 404 recurso ausente, de outra loja ou fora da cadeia pai; 409 duplicidade, conflito de idempotência ou transição/estado incompatível; 413 corpo acima de 64 KiB; 422 rejeição de negócio persistida; 429 limite da API; 500 erro interno; 503 credencial B1 ausente/inválida quando a rota existir.
+- Códigos: 400 validação/formato; 401 sem autenticação válida; 403 loja/papel; 404 recurso ausente, de outra loja ou fora da cadeia pai; 409 duplicidade, conflito de idempotência, transição/estado incompatível ou teto de criação atingido (`limit_exceeded`); 413 corpo acima de 64 KiB; 422 rejeição de negócio persistida; 429 limite da API (`rate_limited`); 500 erro interno; 503 indisponibilidade B1 (credencial ausente/inválida, schema/permissões ou banco indisponível) nas rotas que acessam tabelas; o catálogo estático não depende da credencial.
+- Ordem fina formalizada (Fase 5): 401 → 403 (loja/papel) → 429 (rate limit) vêm antes de tudo. Erro de sintaxe JSON (400) e corpo acima de 64 KiB (413) ocorrem depois das guardas, mas antes da verificação de existência do recurso; a resposta não depende do recurso e não revela se ele existe em outra loja. Credencial/schema/banco indisponível responde 503 antes da validação de corpo. Nos demais casos, existência/cadeia pai (404) precede validação de corpo/estado; exceção registrada: em anotação, conflito de estado (409) precede referência fora da cadeia (404), e repetir transição com corpo inválido responde 400, não 200 idempotente.
 - Repetir uma transição já alcançada em `record`, `withdraw`, `pause`, `resume` ou `archive` retorna 200 sem novo evento, quando o estado atual é exatamente o destino. Transição incompatível retorna 409.
 - Detalhe/criação/edição/arquivamento respondem `{ project }`, `{ target }`, `{ agent }`, `{ request }` ou `{ annotation }`, conforme o recurso. `PATCH` sem mudança efetiva após canonicalização retorna 200 com o estado atual, sem novo evento e sem alterar `updatedAt`.
 
@@ -260,4 +261,7 @@ Eventos B1 e dados permitidos estão em [AUDIT_TAXONOMY.md](AUDIT_TAXONOMY.md). 
 
 ## 11. Limites da API
 
-Além dos tetos de campo acima: corpo JSON das rotas B1 até 64 KiB; projeto até 100 alvos; plano até 10 passos; listas até 100 itens por página. Rate limit HTTP existente continua valendo e responde 429. Esses são limites da API, não enforcement dos `limits` declarados no agente.
+Além dos tetos de campo acima: corpo JSON das rotas B1 até 64 KiB; projeto até 100 alvos; plano até 10 passos; listas até 100 itens por página. Esses são limites da API, não enforcement dos `limits` declarados no agente.
+
+- **Rate limit:** todas as rotas `/research/*` têm limite por loja+usuário autenticados, depois de `authenticate`+`requireStore`, respondendo 429 `rate_limited`. Parâmetros padrão reaproveitam o limiter existente de autenticação (janela de 15 min, 30 requisições; 10.000 em teste), configuráveis por `RESEARCH_RATE_LIMIT_WINDOW_MS`/`RESEARCH_RATE_LIMIT_MAX`. Os valores finais são decisão pendente de Marlon antes da exposição.
+- **Tetos de criação:** mecanismo pronto e testado sob concorrência (contagem sob a trava do pai ou advisory lock por loja; exceder responde 409 `limit_exceeded` sem criar linha nem evento; replay idempotente não é barrado). Valores por ambiente: `RESEARCH_MAX_PROJECTS_PER_STORE`, `RESEARCH_MAX_AGENTS_PER_PROJECT`, `RESEARCH_MAX_REQUESTS_PER_AGENT`, `RESEARCH_MAX_ANNOTATIONS_PER_REQUEST`. Sem a variável, não há teto: os números são decisão pendente de Marlon e nenhum valor foi inventado como aprovado. Devem estar definidos e configurados antes da exposição.

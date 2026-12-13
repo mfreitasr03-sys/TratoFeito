@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { evaluateAppIdentity, queryAppIdentity, assertAppIdentity } from '../src/db/app-identity.js';
-import { pool, poolApp, poolAppConfigured, withTenantOnPool } from '../src/db/pool.js';
+import { pool, poolApp, poolAppConfigured, verifyPoolAppIdentity, withTenantOnPool } from '../src/db/pool.js';
 import { api } from './helpers.js';
 
 function roleUrl(role: string, password: string): string {
@@ -71,6 +71,34 @@ describe('identidade efetiva trf_app', () => {
       await pool.query('DROP ROLE IF EXISTS trf_identity_probe');
     }
     expect((await queryAppIdentity(appPool)).ok).toBe(true);
+  });
+
+  it('cache de identidade expira pelo TTL e reverifica (Fase 5)', async () => {
+    if (!poolAppConfigured) return;
+    process.env.APP_IDENTITY_CACHE_TTL_MS = '200';
+    try {
+      await expect(verifyPoolAppIdentity({ cache: true })).resolves.toBe('ok');
+      await pool.query(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'trf_identity_probe') THEN
+          CREATE ROLE trf_identity_probe;
+        END IF;
+      END $$`);
+      await pool.query('GRANT trf_identity_probe TO trf_app');
+      try {
+        // Dentro do TTL, o sucesso cacheado ainda vale...
+        await expect(verifyPoolAppIdentity({ cache: true })).resolves.toBe('ok');
+        // ...mas expirado, a próxima verificação enxerga a membership nova.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await expect(verifyPoolAppIdentity({ cache: true })).rejects.toThrow(/identidade inválida/);
+      } finally {
+        await pool.query('REVOKE trf_identity_probe FROM trf_app');
+        await pool.query('DROP ROLE IF EXISTS trf_identity_probe');
+      }
+      // Falha não fica cacheada: corrigida a identidade, volta a passar.
+      await expect(verifyPoolAppIdentity({ cache: true })).resolves.toBe('ok');
+    } finally {
+      delete process.env.APP_IDENTITY_CACHE_TTL_MS;
+    }
   });
 
   it('sem DATABASE_URL_APP: health fallback e poolApp não aponta para o legado', async () => {

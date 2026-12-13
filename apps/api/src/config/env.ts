@@ -20,6 +20,20 @@ const schema = z.object({
   // boot (o legado segue no pool dono), mas withTenant recusa rodar sem ela — nunca cai para a
   // credencial do dono silenciosamente. Segredo do provedor; nunca commitada.
   DATABASE_URL_APP: z.string().min(1).optional(),
+  // F-5 Fase 5 (prontidão G-C): limites operacionais das rotas B1 /research/*.
+  // Rate limit sem valor usa os parâmetros do limiter existente de autenticação
+  // (15 min / 30; 10.000 em teste). Tetos de criação sem valor = sem teto: os
+  // números são decisão pendente de Marlon antes da exposição; o mecanismo
+  // (contagem sob trava + 409 limit_exceeded) já está implementado e testado.
+  RESEARCH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().optional(),
+  RESEARCH_RATE_LIMIT_MAX: z.coerce.number().int().positive().optional(),
+  RESEARCH_MAX_PROJECTS_PER_STORE: z.coerce.number().int().positive().optional(),
+  RESEARCH_MAX_AGENTS_PER_PROJECT: z.coerce.number().int().positive().optional(),
+  RESEARCH_MAX_REQUESTS_PER_AGENT: z.coerce.number().int().positive().optional(),
+  RESEARCH_MAX_ANNOTATIONS_PER_REQUEST: z.coerce.number().int().positive().optional(),
+  // TTL do cache de identidade trf_app (withTenant): após expirar, a próxima
+  // transação reverifica. Sem valor = 60 s.
+  APP_IDENTITY_CACHE_TTL_MS: z.coerce.number().int().positive().optional(),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa ter pelo menos 32 caracteres'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),

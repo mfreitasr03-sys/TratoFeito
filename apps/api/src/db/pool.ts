@@ -64,54 +64,87 @@ export const poolApp = new pg.Pool({
   connectionTimeoutMillis: env.DATABASE_URL_APP ? undefined : 250,
 });
 
-let appIdentityVerified: Promise<void> | null = null;
+/**
+ * Cache da identidade efetiva de DATABASE_URL_APP (Fase 5): sucesso vale por um TTL
+ * curto (APP_IDENTITY_CACHE_TTL_MS, padrão 60 s) e depois a próxima transação
+ * reverifica — membership/bypass concedido após o boot não fica invisível para
+ * sempre. Verificações concorrentes compartilham uma única consulta (single-flight)
+ * e uma geração impede que o resultado de uma verificação antiga sobrescreva o
+ * estado definido por uma mais nova (corrida health × withTenant). Falha nunca
+ * fica cacheada.
+ */
+let appIdentityCache: { expiresAt: number } | null = null;
+let appIdentityInFlight: Promise<void> | null = null;
+let appIdentityGeneration = 0;
+
+function appIdentityCacheTtlMs(): number {
+  const value = Number(process.env.APP_IDENTITY_CACHE_TTL_MS);
+  return Number.isInteger(value) && value > 0 ? value : 60_000;
+}
+
+function startAppIdentityCheck(): Promise<void> {
+  if (appIdentityInFlight) return appIdentityInFlight;
+  const generation = ++appIdentityGeneration;
+  const check: Promise<void> = assertAppIdentity(poolApp).then(
+    () => {
+      if (generation === appIdentityGeneration) {
+        appIdentityCache = { expiresAt: Date.now() + appIdentityCacheTtlMs() };
+      }
+    },
+    (e: unknown) => {
+      if (generation === appIdentityGeneration) appIdentityCache = null;
+      throw e;
+    },
+  ).finally(() => {
+    if (appIdentityInFlight === check) appIdentityInFlight = null;
+  });
+  appIdentityInFlight = check;
+  return check;
+}
 
 /**
  * Verifica a identidade efetiva de DATABASE_URL_APP.
  * - ausente: retorna "fallback" (legado pode subir; B1 indisponível);
  * - configurada e correta: "ok";
  * - configurada e errada/inacessível: lança (fail-closed).
- * Com `cache`, um sucesso é reutilizado por withTenant; falha nunca fica cacheada.
+ * Com `cache`, um sucesso dentro do TTL é reutilizado por withTenant; expirado,
+ * reverifica. Sem `cache` (boot), sempre verifica — juntando-se a uma verificação
+ * já em andamento, se houver.
  */
 export async function verifyPoolAppIdentity(options: { cache?: boolean } = {}): Promise<'ok' | 'fallback'> {
   if (!poolAppConfigured) return 'fallback';
-  if (options.cache && appIdentityVerified) {
-    await appIdentityVerified;
+  if (options.cache && appIdentityCache && appIdentityCache.expiresAt > Date.now()) {
     return 'ok';
   }
-  const check = assertAppIdentity(poolApp);
-  if (options.cache) {
-    appIdentityVerified = check.catch((e) => {
-      appIdentityVerified = null;
-      throw e;
-    });
-    await appIdentityVerified;
-  } else {
-    try {
-      await check;
-    } catch (e) {
-      appIdentityVerified = null;
-      throw e;
-    }
-    // Um health/boot bem-sucedido também satisfaz a verificação cacheada do withTenant.
-    appIdentityVerified = Promise.resolve();
-  }
+  await startAppIdentityCheck();
   return 'ok';
 }
 
 /** Estado para o health, sem lançar: distingue ausente, correta e errada/inacessível. */
 export async function poolAppHealth(): Promise<'ok' | 'fallback' | 'error'> {
   if (!poolAppConfigured) return 'fallback';
-  try {
-    const assessment = await queryAppIdentity(poolApp);
-    if (!assessment.ok) {
-      appIdentityVerified = null;
+  // Health reflete o estado atual: junta-se a uma verificação em andamento ou
+  // consulta de novo, atualizando o cache somente se nenhuma verificação mais
+  // nova tiver começado entretanto.
+  if (appIdentityInFlight) {
+    try {
+      await appIdentityInFlight;
+      return 'ok';
+    } catch {
       return 'error';
     }
-    appIdentityVerified = Promise.resolve();
-    return 'ok';
+  }
+  const generation = ++appIdentityGeneration;
+  try {
+    const assessment = await queryAppIdentity(poolApp);
+    if (generation === appIdentityGeneration) {
+      appIdentityCache = assessment.ok
+        ? { expiresAt: Date.now() + appIdentityCacheTtlMs() }
+        : null;
+    }
+    return assessment.ok ? 'ok' : 'error';
   } catch {
-    appIdentityVerified = null;
+    if (generation === appIdentityGeneration) appIdentityCache = null;
     return 'error';
   }
 }

@@ -4,7 +4,7 @@ import { audit } from '../../shared/audit.js';
 import { conflict, HttpError, notFound, serviceUnavailable } from '../../shared/errors.js';
 
 /**
- * F-5 Fases 2/3/4 — projetos, alvos, agentes, catálogo, pedidos manuais e anotações B1.
+ * F-5 Fases 2/3/4/5 — projetos, alvos, agentes, catálogo, pedidos manuais e anotações B1.
  *
  * Toda leitura/escrita das tabelas B1 passa por withTenant (papel trf_app + RLS) e
  * toda mudança de estado grava auditoria com o mesmo client, na mesma transação.
@@ -169,34 +169,89 @@ async function oneRow<T>(db: Queryable, text: string, params: unknown[] = []): P
   return (await rows<T>(db, text, params))[0] ?? null;
 }
 
-/** Credencial B1 ausente/inválida é 503 do contrato, nunca 500 nem fallback legado. */
+/**
+ * Mapeamento final de indisponibilidade B1 para 503 (Fase 5), com mensagem precisa
+ * por causa. Erro de domínio (HttpError/ZodError) nunca vira 503; código desconhecido
+ * continua 500 para não mascarar bug. Retorna a mensagem do 503 ou null.
+ */
+const CREDENTIAL_CODES = new Set(['28P01', '28000']);
+const SCHEMA_CODES = new Set(['42P01', '42703', '3F000', '42501']);
+const UNAVAILABLE_CODES = new Set([
+  '3D000', '57P01', '57P02', '57P03', '53300', '53400', '55P03', '57014',
+  '08000', '08001', '08003', '08004', '08006', '08007', '08P01',
+  'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN',
+  'ETIMEDOUT', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH',
+]);
+
+export function classifyTenantError(e: unknown): string | null {
+  if (e instanceof HttpError || e instanceof z.ZodError) return null;
+  const code = (e as { code?: string } | null)?.code;
+  const message = e instanceof Error ? e.message : '';
+  if (
+    message.includes('credencial trf_app ausente')
+    || message.includes('identidade inválida')
+    || (code !== undefined && CREDENTIAL_CODES.has(code))
+  ) {
+    return 'Credencial de runtime B1 ausente ou inválida';
+  }
+  if (code !== undefined && SCHEMA_CODES.has(code)) {
+    // Tabela/coluna/schema ausentes ou grant faltando: migration 019 não aplicada
+    // ou permissões incompletas no ambiente — indisponibilidade, não erro do cliente.
+    return 'Schema ou permissões B1 indisponíveis neste ambiente';
+  }
+  if (
+    (code !== undefined && UNAVAILABLE_CODES.has(code))
+    || message.includes('timeout expired when trying to connect')
+    || message.includes('Connection terminated due to connection timeout')
+    || message.includes('Connection terminated unexpectedly')
+  ) {
+    return 'Banco de dados B1 indisponível';
+  }
+  return null;
+}
+
+/** Indisponibilidade B1 é 503 do contrato, nunca 500 nem fallback legado. */
 async function tenant<T>(ctx: ResearchContext, fn: (db: Queryable) => Promise<T>): Promise<T> {
   try {
     return await withTenant(ctx.storeId, ctx.userId, fn);
   } catch (e) {
-    if (e instanceof HttpError || e instanceof z.ZodError) throw e;
-    const code = (e as { code?: string } | null)?.code;
-    const message = e instanceof Error ? e.message : '';
-    if (
-      message.includes('credencial trf_app ausente') || message.includes('identidade inválida')
-      || code === '28P01'
-      || code === '28000'
-      || code === '3D000'
-      || code === '57P03'
-      || code === '53300'
-      || code === 'ECONNREFUSED'
-      || code === 'ECONNRESET'
-      || code === 'ECONNABORTED'
-      || code === 'ENOTFOUND'
-      || code === 'EAI_AGAIN'
-      || code === 'ETIMEDOUT'
-      || code === 'EPIPE'
-      || message.includes('timeout expired when trying to connect')
-      || message.includes('Connection terminated due to connection timeout')
-    ) {
-      throw serviceUnavailable('Credencial de runtime B1 ausente ou inválida');
-    }
+    const unavailable = classifyTenantError(e);
+    if (unavailable) throw serviceUnavailable(unavailable);
     throw e;
+  }
+}
+
+/**
+ * Tetos de criação da API (Fase 5): mecanismo pronto, valores por ambiente.
+ * Sem a variável, não há teto — os números são decisão pendente de Marlon antes
+ * da exposição (G-C); nenhum valor foi inventado como aprovado. A contagem roda
+ * sob a mesma trava que serializa a escrita do pai (projeto/agente/pedido) ou,
+ * para projetos da loja, sob advisory lock transacional por loja: criações
+ * concorrentes não ultrapassam o teto por corrida de contagem. Exceder é
+ * 409 `limit_exceeded`, sem criar linha nem evento.
+ */
+function capFromEnv(name: string): number | null {
+  const raw = process.env[name];
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+async function assertCap(
+  db: Queryable,
+  envName: string,
+  resource: string,
+  countSql: string,
+  params: unknown[],
+): Promise<void> {
+  const cap = capFromEnv(envName);
+  if (cap === null) return;
+  const count = await oneRow<{ total: number }>(db, countSql, params);
+  if ((count?.total ?? 0) >= cap) {
+    throw new HttpError(409, `Limite de ${resource} atingido`, 'limit_exceeded', {
+      resource,
+      limit: cap,
+    });
   }
 }
 
@@ -548,6 +603,13 @@ export async function listProjects(ctx: ResearchContext, query: unknown) {
 export async function createProject(ctx: ResearchContext, body: unknown) {
   return tenant(ctx, async (db) => {
     const input = projectCreateSchema.parse(body ?? {});
+    // Sem linha pai para travar: advisory lock transacional por loja serializa
+    // a contagem do teto de projetos contra criações concorrentes da mesma loja.
+    await rows(db, "SELECT pg_advisory_xact_lock(hashtextextended('research:projects:' || $1, 0))", [ctx.storeId]);
+    await assertCap(
+      db, 'RESEARCH_MAX_PROJECTS_PER_STORE', 'projetos por loja',
+      'SELECT count(*)::int AS total FROM projects WHERE store_id = $1', [ctx.storeId],
+    );
     const row = await oneRow<ProjectRow>(
       db,
       `INSERT INTO projects (store_id, name, description, status, created_by)
@@ -1029,6 +1091,11 @@ export async function createAgent(ctx: ResearchContext, projectId: string, body:
     const project = await getProject(db, ctx, projectId, true);
     const input = agentCreateSchema.parse(body ?? {});
     assertProjectWritable(project);
+    await assertCap(
+      db, 'RESEARCH_MAX_AGENTS_PER_PROJECT', 'agentes por projeto',
+      'SELECT count(*)::int AS total FROM project_agents WHERE store_id = $1 AND project_id = $2',
+      [ctx.storeId, project.id],
+    );
     const row = await oneRow<AgentRow>(
       db,
       `INSERT INTO project_agents (
@@ -1579,6 +1646,14 @@ async function createRequestOnce(
       throw idempotencyConflict();
     }
 
+    // Teto de pedidos por agente: replay (acima) não conta de novo nem é barrado;
+    // pedido novo — inclusive rejeitado de negócio, que persiste — conta.
+    await assertCap(
+      db, 'RESEARCH_MAX_REQUESTS_PER_AGENT', 'pedidos por agente',
+      'SELECT count(*)::int AS total FROM agent_requests WHERE store_id = $1 AND project_id = $2 AND agent_id = $3',
+      [ctx.storeId, project.id, agent.id],
+    );
+
     // Snapshot: todos os alvos do projeto em uma única leitura, sob a trava.
     const targets = await rows<TargetRow>(
       db,
@@ -1893,6 +1968,11 @@ export async function createAnnotation(
       }]);
     }
 
+    await assertCap(
+      db, 'RESEARCH_MAX_ANNOTATIONS_PER_REQUEST', 'anotações por pedido',
+      'SELECT count(*)::int AS total FROM agent_annotations WHERE store_id = $1 AND project_id = $2 AND agent_id = $3 AND request_id = $4',
+      [ctx.storeId, project.id, agent.id, request.id],
+    );
     const row = await oneRow<AnnotationRow>(
       db,
       `INSERT INTO agent_annotations (

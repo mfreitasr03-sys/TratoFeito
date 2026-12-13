@@ -97,6 +97,8 @@ const RESEARCH_ALLOWED_IMPORTS = new Set([
   '../../shared/auth.js',
   '../../shared/errors.js',
   '../../shared/http.js',
+  // Fase 5: limiter B1 (express-rate-limit encapsulado; não acessa banco/pool).
+  '../../shared/rate-limit.js',
 ]);
 const RESEARCH_ALLOWED_POOL_IMPORTS = new Set(['withTenant', 'Queryable']);
 
