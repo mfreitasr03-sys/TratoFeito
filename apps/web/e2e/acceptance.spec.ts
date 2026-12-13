@@ -236,3 +236,72 @@ test('interface B1 fatia 2: cadastrar alvo e listar (API research simulada)', as
   await expect(seller.getByRole('link', { name: 'SUVs flex E2E' })).toBeVisible();
   await seller.close();
 });
+
+/**
+ * Interface B1, fatia 3 — cadastrar agente com ferramenta do catálogo e
+ * ativar. Mesma simulação declarada das fatias 1–2 (sem DATABASE_URL_APP
+ * no job e2e; prova contra API real pertence à trilha A-HOM/G-C.11).
+ */
+test('interface B1 fatia 3: cadastrar agente do catálogo e ativar (API research simulada)', async ({ browser }) => {
+  const seller = await loginAsSeller(browser);
+  const now = new Date().toISOString();
+  const project = {
+    id: 'e2e-proj-1', storeId: 'e2e-store', name: 'Projeto E2E agentes',
+    description: null, status: 'active', createdBy: 'e2e-user',
+    createdAt: now, updatedAt: now,
+  };
+  const toolNames = [
+    'radar.indicator', 'radar.compare', 'radar.deep_analysis', 'inventory.read',
+    'leads.read', 'leads.classify', 'chat.assist_read', 'credits.read',
+  ];
+  let agent: Record<string, unknown> | null = null;
+  await seller.route(/\/api\/research\/agent-tools(\?.*)?$/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ items: toolNames.map((name) => ({ name, mode: 'catalog_only' })) }),
+  }));
+  await seller.route(/\/api\/research\/projects(\/.*)?(\?.*)?$/, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname.endsWith('/agents') && request.method() === 'GET') {
+      const items = agent ? [agent] : [];
+      return json(200, { total: items.length, page: 1, pageSize: 20, items });
+    }
+    if (url.pathname.endsWith('/agents') && request.method() === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      agent = {
+        id: 'e2e-agente-1', storeId: 'e2e-store', projectId: project.id,
+        type: 'research', status: 'draft',
+        createdBy: 'e2e-user', createdAt: now, updatedAt: now, ...body,
+      };
+      return json(201, { agent });
+    }
+    if (url.pathname.endsWith('/resume') && request.method() === 'POST') {
+      agent = { ...(agent as Record<string, unknown>), status: 'active' };
+      return json(200, { agent });
+    }
+    if (url.pathname.includes('/agents/') && request.method() === 'GET') {
+      return json(200, { agent });
+    }
+    if (request.method() === 'GET') return json(200, { project });
+    return json(404, { error: { code: 'not_found', message: 'Não encontrado' } });
+  });
+
+  await seller.goto('/lojista/projetos/e2e-proj-1/agentes');
+  await expect(seller.getByRole('heading', { name: /Agentes de pesquisa de Projeto E2E agentes/ })).toBeVisible();
+  await expect(seller.getByText(/Somente catálogo — sem execução nesta etapa/).first()).toBeVisible();
+  await seller.getByRole('link', { name: 'Novo agente de pesquisa' }).click();
+  await seller.getByLabel('Objetivo').fill('Registrar intenção de acompanhar indicadores E2E');
+  await seller.getByLabel('Indicadores do Radar').check();
+  await seller.getByRole('button', { name: 'Cadastrar agente de pesquisa' }).click();
+
+  await expect(seller).toHaveURL(/\/agentes\/e2e-agente-1/);
+  await expect(seller.locator('.badge', { hasText: 'Rascunho' })).toBeVisible();
+  await seller.getByRole('button', { name: 'Ativar agente' }).click();
+  await seller.getByRole('dialog', { name: 'Ativar agente de pesquisa' })
+    .getByRole('button', { name: 'Ativar', exact: true }).click();
+  await expect(seller.locator('.badge', { hasText: 'Ativo' })).toBeVisible();
+  await seller.close();
+});
