@@ -43,14 +43,15 @@ describe('sessão — reuso de refresh (C2) e tolerância multi-aba (nº 39)', (
     const reuse = await refresh(s.refresh);
     expect(reuse.status).toBe(401);
 
-    // a cadeia derivada morreu: nem o sucessor legítimo renova mais
-    const successor = await refresh(r1.body.refreshToken);
-    expect(successor.status).toBe(401);
-
     const audits = await pool.query(
       "SELECT data FROM audit_events WHERE action = 'user.refresh_reuse_detected' AND actor_id = $1", [s.id]);
     expect(audits.rows).toHaveLength(1);
     expect(audits.rows[0].data.familyId).toBeTruthy();
+
+    // a cadeia derivada morreu: nem o sucessor legítimo renova mais
+    // (apresentá-lo também é reuso e audita de novo — comportamento esperado)
+    const successor = await refresh(r1.body.refreshToken);
+    expect(successor.status).toBe(401);
 
     // outra família (segundo login) não foi revogada
     const otherRefresh = await refresh(other.body.refreshToken);
