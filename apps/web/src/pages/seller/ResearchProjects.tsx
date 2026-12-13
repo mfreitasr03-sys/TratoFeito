@@ -307,7 +307,7 @@ function CreateProjectModal({
   };
 
   return (
-    <Modal title="Novo projeto de pesquisa" onClose={onClose}>
+    <Modal title="Novo projeto de pesquisa" onClose={() => !sending && onClose()}>
       <form onSubmit={submit} noValidate>
         <p className="muted">
           O projeto nasce como rascunho. Cadastrar não executa nada: alvos, agentes de pesquisa
@@ -323,7 +323,7 @@ function CreateProjectModal({
             ref={nameRef}
             value={name}
             maxLength={NAME_MAX + 20}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => { setName(event.target.value); setError((c) => c ? { ...c, fieldErrors: { ...c.fieldErrors, name: [] } } : c); }}
             aria-invalid={!!nameError}
             autoFocus
             placeholder="Ex.: SUVs seminovos na região"
@@ -337,7 +337,7 @@ function CreateProjectModal({
           <textarea
             value={description}
             rows={4}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => { setDescription(event.target.value); setError((c) => c ? { ...c, fieldErrors: { ...c.fieldErrors, description: [] } } : c); }}
             aria-invalid={!!descriptionError}
             placeholder="O que este projeto organiza?"
           />
@@ -365,7 +365,7 @@ export function ResearchProjectsPlaceholder() {
       <Empty
         icon="info"
         title="Esta parte ainda não está disponível"
-        text="Alvos, agentes de pesquisa, pedidos e anotações entram em fatias próprias, sem execução nesta etapa."
+        text="Agentes de pesquisa, pedidos e anotações entram em fatias próprias, sem execução nesta etapa."
         action={(
           <Link to="/lojista/projetos" className="btn">
             Voltar para a lista

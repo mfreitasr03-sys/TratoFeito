@@ -171,3 +171,68 @@ test('interface B1 fatia 1: criar → ativar → arquivar projeto (API research 
 
   await seller.close();
 });
+
+/**
+ * Interface B1, fatia 2 — cadastrar alvo pelo catálogo e ver na lista.
+ * Mesma simulação declarada da fatia 1 (sem DATABASE_URL_APP no job e2e;
+ * prova contra API real pertence à trilha A-HOM/G-C.11).
+ */
+test('interface B1 fatia 2: cadastrar alvo e listar (API research simulada)', async ({ browser }) => {
+  const seller = await loginAsSeller(browser);
+  const now = new Date().toISOString();
+  const project = {
+    id: 'e2e-proj-1', storeId: 'e2e-store', name: 'Projeto E2E alvos',
+    description: null, status: 'active', createdBy: 'e2e-user',
+    createdAt: now, updatedAt: now,
+  };
+  let target: Record<string, unknown> | null = null;
+  await seller.route(/\/api\/radar\/catalog(\?.*)?$/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      brands: [{
+        brand: 'Volkswagen', brandKey: 'volkswagen', category: 'car',
+        models: [{ model: 'T-Cross', modelKey: 't-cross', listings: 10 }],
+      }],
+    }),
+  }));
+  await seller.route(/\/api\/research\/projects(\/.*)?(\?.*)?$/, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname.endsWith('/targets') && request.method() === 'GET') {
+      const items = target ? [target] : [];
+      return json(200, { total: items.length, page: 1, pageSize: 20, items });
+    }
+    if (url.pathname.endsWith('/targets') && request.method() === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      target = {
+        id: 'e2e-alvo-1', storeId: 'e2e-store', projectId: project.id,
+        brand: 'Volkswagen', model: 'T-Cross', extra: {},
+        createdBy: 'e2e-user', createdAt: now, updatedAt: now, ...body,
+      };
+      return json(201, { target });
+    }
+    if (url.pathname.includes('/targets/') && request.method() === 'GET') {
+      return json(200, { target });
+    }
+    if (request.method() === 'GET') return json(200, { project });
+    return json(404, { error: { code: 'not_found', message: 'Não encontrado' } });
+  });
+
+  await seller.goto('/lojista/projetos/e2e-proj-1/alvos');
+  await expect(seller.getByRole('heading', { name: /Alvos de Projeto E2E alvos/ })).toBeVisible();
+  await seller.getByRole('link', { name: 'Novo alvo' }).click();
+  await seller.getByLabel('Nome do alvo').fill('SUVs flex E2E');
+  await seller.getByLabel('Marca', { exact: true }).selectOption('volkswagen');
+  await seller.getByLabel('Modelo', { exact: true }).selectOption('t-cross');
+  await seller.getByLabel('Cidade').fill('São Paulo');
+  await seller.getByRole('button', { name: 'Cadastrar alvo' }).click();
+
+  await expect(seller).toHaveURL(/\/alvos\/e2e-alvo-1/);
+  await expect(seller.getByRole('heading', { name: 'SUVs flex E2E' })).toBeVisible();
+  await seller.getByRole('link', { name: /Alvos do projeto/ }).click();
+  await expect(seller.getByRole('link', { name: 'SUVs flex E2E' })).toBeVisible();
+  await seller.close();
+});
