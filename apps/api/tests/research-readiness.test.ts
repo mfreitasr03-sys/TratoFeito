@@ -4,7 +4,8 @@
  * snapshot × escrita de alvo). HTTP real com trf_app/RLS no banco descartável.
  *
  * Os valores de teto usados aqui são só de teste (variáveis de ambiente): os
- * números de produção são decisão pendente de Marlon antes da exposição.
+ * números decididos (P2) entram como configuração no runbook A-HOM/G-C. O
+ * rate limit separado leitura/escrita é a decisão P1 (300/60 por 15 min).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import express from 'express';
@@ -266,8 +267,80 @@ describe('mapeamento 503 final', () => {
   });
 });
 
-describe('rate limit por loja+usuário', () => {
-  it('excede o limite com 429 rate_limited; outra loja tem cota própria', async () => {
+describe('rate limit separado leitura/escrita por loja+usuário (decisão P1)', () => {
+  it('leitura excede com 429 em rota real; escrita e outras chaves têm cota própria', async () => {
+    const f = await freshStore();
+    const other = await freshStore();
+    process.env.RESEARCH_RATE_LIMIT_READ_MAX = '2';
+    try {
+      expect((await api().get('/api/research/projects').set(auth(f.manager, f.storeId))).status)
+        .toBe(200);
+      expect((await api().get('/api/research/projects').set(auth(f.manager, f.storeId))).status)
+        .toBe(200);
+      const limited = await api().get('/api/research/projects').set(auth(f.manager, f.storeId));
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('rate_limited');
+      // Balde de escrita separado: criar continua possível.
+      const created = await api().post('/api/research/projects')
+        .set(auth(f.manager, f.storeId)).send({ name: `Projeto ${uniq('rl')}` });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      // Outro usuário na mesma loja e outra loja+usuário: cotas separadas.
+      expect((await api().get('/api/research/projects').set(auth(f.owner, f.storeId))).status)
+        .toBe(200);
+      expect((await api().get('/api/research/projects').set(auth(other.manager, other.storeId))).status)
+        .toBe(200);
+    } finally {
+      delete process.env.RESEARCH_RATE_LIMIT_READ_MAX;
+    }
+  });
+
+  it('escrita excede com 429 em rota real; leitura segue e ordem é 401→403→429', async () => {
+    const f = await freshStore();
+    process.env.RESEARCH_RATE_LIMIT_WRITE_MAX = '2';
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await api().post('/api/research/projects')
+          .set(auth(f.manager, f.storeId)).send({ name: `Projeto ${uniq('rl')}` });
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+      }
+      const limited = await api().post('/api/research/projects')
+        .set(auth(f.manager, f.storeId)).send({ name: `Projeto ${uniq('rl')}` });
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('rate_limited');
+      // Balde de leitura separado.
+      expect((await api().get('/api/research/projects').set(auth(f.manager, f.storeId))).status)
+        .toBe(200);
+      // Guardas antes do limiter: sem autenticação 401 e papel insuficiente
+      // (manager arquivando) 403, mesmo com o balde de escrita esgotado.
+      expect((await api().post('/api/research/projects').send({ name: 'Sem auth' })).status)
+        .toBe(401);
+      const forbidden = await api()
+        .post('/api/research/projects/00000000-0000-4000-8000-000000000000/archive')
+        .set(auth(f.manager, f.storeId)).send({});
+      expect(forbidden.status).toBe(403);
+    } finally {
+      delete process.env.RESEARCH_RATE_LIMIT_WRITE_MAX;
+    }
+  });
+
+  it('prefixo desconhecido conta no balde de escrita, mesmo em GET', async () => {
+    const f = await freshStore();
+    process.env.RESEARCH_RATE_LIMIT_WRITE_MAX = '1';
+    try {
+      expect((await api().get('/api/research/inexistente').set(auth(f.manager, f.storeId))).status)
+        .toBe(404);
+      const limited = await api().get('/api/research/inexistente').set(auth(f.manager, f.storeId));
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('rate_limited');
+      // Leitura conhecida não foi consumida pelo prefixo desconhecido.
+      expect((await api().get('/api/research/projects').set(auth(f.manager, f.storeId))).status)
+        .toBe(200);
+    } finally {
+      delete process.env.RESEARCH_RATE_LIMIT_WRITE_MAX;
+    }
+  });
+
+  it('fábrica storeUserRateLimit: outra loja tem cota própria', async () => {
     const app = express();
     app.use((req, _res, next) => {
       (req as express.Request).store = { id: String(req.headers['x-store']), role: 'seller' };

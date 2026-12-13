@@ -20,8 +20,8 @@
 
 ## Prontidão operacional da Fase 5
 
-- **Rate limit** das rotas `research` por loja+usuário, depois de `authenticate`+`requireStore`, respondendo 429 `rate_limited`. Parâmetros padrão reaproveitam o limiter existente de autenticação (15 min / 30; 10.000 em teste), configuráveis por `RESEARCH_RATE_LIMIT_WINDOW_MS`/`RESEARCH_RATE_LIMIT_MAX`. **Valores pendentes de confirmação de Marlon antes da exposição.**
-- **Tetos de criação** com mecanismo pronto (contagem sob trava + 409 `limit_exceeded`, testado sob concorrência): `RESEARCH_MAX_PROJECTS_PER_STORE`, `RESEARCH_MAX_AGENTS_PER_PROJECT`, `RESEARCH_MAX_REQUESTS_PER_AGENT`, `RESEARCH_MAX_ANNOTATIONS_PER_REQUEST`. Sem a variável, não há teto. **Os números são decisão pendente de Marlon; nenhum valor foi inventado como aprovado.** Alvos já têm teto aprovado de 100 por projeto.
+- **Rate limit** das rotas `research` por loja+usuário, depois de `authenticate`+`requireStore`, respondendo 429 `rate_limited`, em baldes separados (decisão P1, Marlon 13/12/2026): leitura 300/15 min, escrita 60/15 min (prefixo desconhecido no balde de escrita; 10.000 em teste), configuráveis por `RESEARCH_RATE_LIMIT_WINDOW_MS`/`RESEARCH_RATE_LIMIT_READ_MAX`/`RESEARCH_RATE_LIMIT_WRITE_MAX`, com 429 provado em rota real nos dois baldes. Contador em memória por réplica; store compartilhado só com multi-réplica (condição D-19).
+- **Tetos de criação** com mecanismo pronto (contagem sob trava + 409 `limit_exceeded`, testado sob concorrência): `RESEARCH_MAX_PROJECTS_PER_STORE`, `RESEARCH_MAX_AGENTS_PER_PROJECT`, `RESEARCH_MAX_REQUESTS_PER_AGENT`, `RESEARCH_MAX_ANNOTATIONS_PER_REQUEST`. Sem a variável, não há teto. **Valores decididos (P2, Marlon 13/12/2026): 50/20/1.000/200** — configurar e verificar no runbook A-HOM/G-C antes da exposição. Alvos já têm teto aprovado de 100 por projeto.
 - **503 final** com mensagem por causa: credencial ausente/inválida, schema/permissões indisponíveis (migration/grants) e banco indisponível (transitórios). Erro de domínio e código desconhecido não viram 503.
 - **Cache de identidade** `trf_app` com TTL (`APP_IDENTITY_CACHE_TTL_MS`, padrão 60 s), single-flight e guarda de geração: membership/bypass concedido após o boot é detectado na reverificação.
 - **Concorrência testada:** arquivar × anotar, snapshot × escrita de alvo e teto de projetos sob criações simultâneas, além das corridas de idempotência da Fase 4.
@@ -31,8 +31,8 @@
 1. **A-HOM** — aplicar a migration 019 em homologação: exige provedor/ambiente definidos (**D-19**, decisão de Marlon), `NODE_ENV=production` sem auto-migrate (L-10), autoridade do executor, snapshot de ACLs/memberships, senhas/`pg_hba`, `search_path`/pgcrypto e impacto em cluster compartilhado.
 2. ~~C1/C2 (nº 38) e parte separável do item 5 (nº 39)~~ — executados em código (G-C.10); resta o núcleo HttpOnly+CSRF diferido (nº 11), que bloqueia demonstração com dados reais e produção.
 3. **Interface do lojista** (D8: API primeiro) — fase própria antes de demonstrar/expor ao lojista, sem linguagem de autonomia/execução.
-4. **Retenção/expurgo de anotações** (D7) — dono, prazo e processo são decisão de Marlon, devidos antes de exposição com dados reais; nenhum expurgo foi implementado.
-5. **Valores finais** de rate limit e tetos de criação — decisão de Marlon (mecanismo pronto, ver acima).
+4. **Retenção/expurgo de anotações** (D7) — decidido (P3, Marlon 13/12/2026): dono Marlon, vida do projeto + 24 meses após arquivamento, revisão anual, expurgo só por processo excepcional aprovado/auditado; nenhum expurgo foi implementado e o mecanismo detalhado é devido antes do primeiro vencimento.
+5. ~~**Valores finais** de rate limit e tetos de criação~~ — decididos (P1/P2, Marlon 13/12/2026; ver acima); resta configurar/verificar os tetos e demais valores de runbook (incl. C5: `ACCESS_TOKEN_TTL_MINUTES=15`) no ambiente de homologação.
 6. **G-C.11** — autorização expressa de exposição, por último nesta trilha. Produção (G-C-PROD/A-PROD), nº 12 (bloqueado por L-3) e B1-START continuam portões próprios, B1-START por último.
 
 ## Relação com A-HOM

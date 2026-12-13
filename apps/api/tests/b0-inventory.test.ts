@@ -31,7 +31,8 @@
  *   fora de arquivos `*.routes.ts` (exceto `src/app.ts`, cujas montagens são conferidas por inspeção —
  *   ver limitações) e handler por identificador não reconhecido são violações.
  * - Allowlist de não-guardas: `upload.*` (multer), `express.raw(...)`, `express.json(...)` (parser B1 de 64 KiB), `limiter`/`recoveryLimiter`
- *   (`rateLimit(...)`), `researchRateLimit` importado de `src/shared/rate-limit.ts` (Fase 5, origem verificada)
+ *   (`rateLimit(...)`), `researchReadRateLimit`/`researchWriteRateLimit` importados de
+ *   `src/shared/rate-limit.ts` (Fase 5 + decisão P1, origem verificada)
  *   e error-handler de 4 aridades. Fronteira de prefixo por segmento (`/crm` não casa
  *   `/crmx`).
  *
@@ -193,10 +194,11 @@ function guardOfMember(bindings: ImportBinding[], obj: string, prop: string): Gu
   return GUARD_ORIGINS[prop] === ns.resolved ? prop : undefined;
 }
 
-/** `true` se o identificador é o limiter B1 importado da origem verificada (Fase 5). */
+/** `true` se o identificador é um limiter B1 importado da origem verificada (Fase 5 + P1). */
 function isImportedResearchLimiter(bindings: ImportBinding[], shadowed: Set<string>, name: string): boolean {
   if (shadowed.has(name)) return false;
-  return bindings.some((x) => x.local === name && x.exported === 'researchRateLimit'
+  return bindings.some((x) => x.local === name
+    && (x.exported === 'researchReadRateLimit' || x.exported === 'researchWriteRateLimit')
     && x.kind === 'named' && !x.typeOnly && x.resolved === 'src/shared/rate-limit.ts');
 }
 
