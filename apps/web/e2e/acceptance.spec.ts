@@ -95,3 +95,79 @@ test('fluxo de aceite: cadastro → contato → lead → venda', async ({ browse
   await buyer.close();
   await seller.close();
 });
+
+/**
+ * Interface B1, fatia 1 — criar → ativar → arquivar projeto de pesquisa.
+ *
+ * O job e2e não define DATABASE_URL_APP, então as rotas `/research/*` reais
+ * responderiam 503 (estado honesto pré-A-HOM). Para provar o fluxo da tela
+ * sem workflow novo, a API research é simulada na rede do navegador com
+ * estado próprio; login, sessão e casca do lojista são reais (seed DEMO).
+ * A prova contra a API real pertence à trilha A-HOM/G-C.11.
+ */
+test('interface B1 fatia 1: criar → ativar → arquivar projeto (API research simulada)', async ({ browser }) => {
+  const seller = await loginAsSeller(browser);
+  const suffix = Date.now().toString(36);
+  const name = `Projeto E2E ${suffix}`;
+  let project: Record<string, unknown> | null = null;
+  const now = new Date().toISOString();
+  const base = {
+    id: 'e2e-proj-1',
+    storeId: 'e2e-store',
+    name,
+    description: null,
+    createdBy: 'e2e-user',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await seller.route(/\/api\/research\/projects(\/.*)?(\?.*)?$/, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (request.method() === 'GET' && url.pathname.endsWith('/research/projects')) {
+      const items = project ? [project] : [];
+      return json(200, { total: items.length, page: 1, pageSize: 20, items });
+    }
+    if (request.method() === 'POST' && url.pathname.endsWith('/research/projects')) {
+      project = { ...base, status: 'draft' };
+      return json(201, { project });
+    }
+    if (request.method() === 'GET') return json(200, { project });
+    if (request.method() === 'PATCH') {
+      const body = request.postDataJSON() as { status?: string };
+      project = { ...base, status: body.status ?? 'draft' };
+      return json(200, { project });
+    }
+    if (request.method() === 'POST' && url.pathname.endsWith('/archive')) {
+      project = { ...base, status: 'archived' };
+      return json(200, { project });
+    }
+    return json(404, { error: { code: 'not_found', message: 'Não encontrado' } });
+  });
+
+  await seller.goto('/lojista/projetos');
+  await expect(seller.getByRole('heading', { name: 'Projetos de pesquisa' })).toBeVisible();
+  await expect(seller.getByText(/Seu papel permite cadastrar e editar projetos/i)).toBeVisible();
+  await seller.getByRole('button', { name: 'Novo projeto' }).first().click();
+  const create = seller.getByRole('dialog', { name: 'Novo projeto de pesquisa' });
+  await create.locator('.field:has-text("Nome do projeto") input').fill(name);
+  await create.getByRole('button', { name: 'Cadastrar projeto' }).click();
+
+  await expect(seller).toHaveURL(/\/lojista\/projetos\/e2e-proj-1/);
+  await expect(seller.locator('.badge', { hasText: 'Rascunho' })).toBeVisible();
+
+  await seller.getByRole('button', { name: 'Ativar projeto' }).click();
+  await seller.getByRole('dialog', { name: 'Ativar projeto' })
+    .getByRole('button', { name: 'Confirmar' }).click();
+  await expect(seller.locator('.badge', { hasText: 'Ativo' })).toBeVisible();
+
+  await seller.getByRole('button', { name: 'Arquivar projeto' }).click();
+  await seller.getByRole('dialog', { name: 'Arquivar projeto' })
+    .getByRole('button', { name: 'Arquivar', exact: true }).click();
+  await expect(seller.locator('.badge', { hasText: 'Arquivado' })).toBeVisible();
+  await expect(seller.getByText(/somente leitura/i)).toBeVisible();
+
+  await seller.close();
+});
