@@ -40,6 +40,9 @@ const Team = page(() => import('./pages/seller/Team'));
 const Reports = page(() => import('./pages/seller/Reports'));
 const Indicators = page(() => import('./pages/seller/Indicators'));
 const Radar = page(() => import('./pages/seller/Radar'));
+const ResearchProjects = page(() => import('./pages/seller/ResearchProjects'));
+const ResearchProjectsPlaceholder = page(() =>
+  import('./pages/seller/ResearchProjects').then((m) => ({ default: m.ResearchProjectsPlaceholder })));
 const Credits = page(() => import('./pages/seller/Credits'));
 const Billing = page(() => import('./pages/seller/Billing'));
 const StoreSettings = page(() => import('./pages/seller/Settings'));
@@ -124,6 +127,8 @@ export function App() {
           <Route path="/lojista/equipe" element={<RequireEnv env="seller"><Team /></RequireEnv>} />
           <Route path="/lojista/relatorios" element={<RequireEnv env="seller"><Reports /></RequireEnv>} />
           <Route path="/lojista/radar" element={<RequireEnv env="seller"><Radar /></RequireEnv>} />
+          <Route path="/lojista/projetos" element={<RequireEnv env="seller"><ResearchProjects /></RequireEnv>} />
+          <Route path="/lojista/projetos/*" element={<RequireEnv env="seller"><ResearchProjectsPlaceholder /></RequireEnv>} />
           <Route path="/lojista/creditos" element={<RequireEnv env="seller"><Credits /></RequireEnv>} />
           <Route path="/lojista/indicadores" element={<RequireEnv env="seller"><Indicators /></RequireEnv>} />
           <Route path="/lojista/assinatura" element={<RequireEnv env="seller"><Billing /></RequireEnv>} />

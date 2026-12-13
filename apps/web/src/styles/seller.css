@@ -62,3 +62,19 @@
 .radar-scale { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
 .radar-insufficient { background: #f4f6fa; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
 .radar-up { color: var(--green-700); } .radar-down { color: var(--red-700); }
+
+/* Projetos de pesquisa B1 (fatia 0): lista somente leitura, mobile-first. */
+.s-research-list { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); list-style: none; margin: 0; padding: 0; }
+.s-research-list > * { min-width: 0; }
+@media (min-width: 900px) { .s-research-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1440px) { .s-research-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.s-research-card { display: flex; flex-direction: column; gap: 10px; height: 100%; }
+.s-research-description { overflow-wrap: anywhere; white-space: pre-wrap; }
+.s-research-meta { margin-top: auto; }
+.s-research-skeleton { min-height: 132px; }
+.s-research-load-more { display: flex; justify-content: center; }
+.s-research-pager { display: none; }
+@media (min-width: 900px) {
+  .s-research-load-more { display: none; }
+  .s-research-pager { display: flex; align-items: center; justify-content: center; gap: 12px; }
+}
