@@ -11,7 +11,7 @@
  *   da AST) e em SQL com lexer que respeita strings/dollar-quotes ao remover comentários —
  *   um `--` ou `$$` dentro de string não esconde o restante do arquivo.
  * - Taxonomia de auditoria (docs/AUDIT_TAXONOMY.md) confere com as ações audit() do código:
- *   56 existentes + 17 B1. Contrato B1 e política 403/404 presentes e completos.
+ *   57 existentes + 17 B1. Contrato B1 e política 403/404 presentes e completos.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -368,16 +368,16 @@ describe('Fase 0 — taxonomia, contrato e política 403/404', () => {
   const contract = fs.readFileSync(path.join(repoDir, 'docs', 'RESEARCH_B1_CONTRACT.md'), 'utf8');
   const policy = fs.readFileSync(path.join(repoDir, 'docs', 'ACCESS_ERROR_POLICY.md'), 'utf8');
 
-  it('taxonomia confere com o código: 56 existentes + 17 B1, sem drift', () => {
+  it('taxonomia confere com o código: 57 existentes + 17 B1, sem drift', () => {
     const [existingPart, b1Part] = taxonomy.split('## Eventos B1 (17)');
     const documentedExisting = new Set([...existingPart.matchAll(/^- `([a-z0-9_.]+)`$/gm)].map((m) => m[1]));
     const documentedB1 = new Set([...b1Part.matchAll(/^\| `([a-z0-9_.]+)` \|/gm)].map((m) => m[1]));
     const { actions, unknownTemplates } = auditActionsInCode();
     expect(unknownTemplates).toEqual([]);
-    expect(documentedExisting.size).toBe(56);
+    expect(documentedExisting.size).toBe(57);
     expect(documentedB1.size).toBe(17);
     // Fases 2/3/4 emitem os eventos B1: existentes continuam todos no código e
-    // nenhum evento fora da taxonomia (56 + 17) pode aparecer.
+    // nenhum evento fora da taxonomia (57 + 17) pode aparecer.
     for (const action of documentedExisting) expect(actions.has(action), action).toBe(true);
     for (const action of actions) {
       expect(documentedExisting.has(action) || documentedB1.has(action), action).toBe(true);

@@ -107,6 +107,30 @@ describe('api() — 401 e refresh rotativo', () => {
     expect(calls.map((c) => c.url)).toEqual(['/api/vehicles', '/api/auth/refresh', '/api/vehicles']);
   });
 
+  it('refresh transitório (500) não encerra a sessão: sem tf:unauthorized, tokens mantidos', async () => {
+    tokens.set('acc-antigo', 'ref-1');
+    const onUnauthorized = vi.fn();
+    window.addEventListener('tf:unauthorized', onUnauthorized);
+    handler = (url) => url === '/api/auth/refresh'
+      ? json({ error: { message: 'erro interno' } }, 500)
+      : json({ error: { message: 'expirado' } }, 401);
+    await expect(api('/me')).rejects.toMatchObject({ status: 401, code: 'session_refresh_transient' });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(tokens.access).toBe('acc-antigo');
+    expect(tokens.refresh).toBe('ref-1');
+    window.removeEventListener('tf:unauthorized', onUnauthorized);
+  });
+
+  it('refresh recusado (401) encerra a sessão: dispara tf:unauthorized', async () => {
+    tokens.set('acc-antigo', 'ref-1');
+    const onUnauthorized = vi.fn();
+    window.addEventListener('tf:unauthorized', onUnauthorized);
+    handler = () => json({ error: { message: 'sessão expirada' } }, 401);
+    await expect(api('/me')).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    window.removeEventListener('tf:unauthorized', onUnauthorized);
+  });
+
   it('sem refresh token, lança ApiError 401 e dispara tf:unauthorized', async () => {
     const onUnauthorized = vi.fn();
     window.addEventListener('tf:unauthorized', onUnauthorized);
@@ -133,5 +157,23 @@ describe('api() — erros', () => {
     const err = await api('/vehicles').catch((e) => e as ApiError);
     expect(err.status).toBe(500);
     expect(err.message).toBe('Algo deu errado');
+  });
+});
+
+describe('api() — tolerância multi-aba no refresh (nº 39)', () => {
+  it('se outra aba rotacionou durante a renovação, adota o par novo sem deslogar', async () => {
+    tokens.set('acc-velho', 'ref-velho');
+    let vehicles = 0;
+    handler = (url) => {
+      if (url.includes('/auth/refresh')) {
+        // outra aba venceu a corrida e gravou o par novo no localStorage
+        tokens.set('acc-novo', 'ref-novo');
+        return json({ error: { message: 'sessão expirada' } }, 401);
+      }
+      vehicles++;
+      return vehicles === 1 ? json({ error: { message: 'não autorizado' } }, 401) : json({ ok: true });
+    };
+    await expect(api('/vehicles')).resolves.toEqual({ ok: true });
+    expect(tokens.refresh).toBe('ref-novo');
   });
 });

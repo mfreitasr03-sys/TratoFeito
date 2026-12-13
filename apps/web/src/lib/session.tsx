@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, storeSel, tokens } from './api';
+import { ApiError, api, storeSel, tokens } from './api';
 import type { Me } from './types';
 
 interface Summary { unreadNotifications: number; unreadMessages: number; favorites: number }
@@ -19,9 +19,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [summary, setSummary] = useState<Summary>({ unreadNotifications: 0, unreadMessages: 0, favorites: 0 });
   const [storeId, setSid] = useState<string | null>(storeSel.get());
 
+  // Reload não-destrutivo (nº 39): só 401 após refresh falho limpa a sessão;
+  // erro transitório (5xx/rede/timeout) mantém `me` e os tokens.
   const reload = useCallback(async () => {
     if (!tokens.access && !tokens.refresh) { setMe(null); setLoading(false); return; }
-    try { setMe(await api<Me>('/me')); } catch { setMe(null); tokens.clear(); } finally { setLoading(false); }
+    try { setMe(await api<Me>('/me')); }
+    catch (e) { if (e instanceof ApiError && e.status === 401 && e.code !== 'session_refresh_transient') { setMe(null); tokens.clear(); } }
+    finally { setLoading(false); }
   }, []);
   const refreshSummary = useCallback(async () => {
     if (!tokens.access) return;
@@ -35,6 +39,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     window.addEventListener('tf:unauthorized', h);
     return () => window.removeEventListener('tf:unauthorized', h);
   }, []);
+
+  // Sincronização multi-aba (nº 39): login/logout/rotação em outra aba reflete
+  // aqui via evento `storage` (só dispara nas outras abas, sem loop).
+  useEffect(() => {
+    const h = (e: StorageEvent) => {
+      if (e.key !== 'tf.access' && e.key !== 'tf.refresh') return;
+      if (!tokens.access && !tokens.refresh) { setMe(null); return; }
+      reload();
+    };
+    window.addEventListener('storage', h);
+    return () => window.removeEventListener('storage', h);
+  }, [reload]);
 
   // Tempo real (SSE autenticado por ticket de uso único). Reconecta com backoff.
   const es = useRef<EventSource | null>(null);

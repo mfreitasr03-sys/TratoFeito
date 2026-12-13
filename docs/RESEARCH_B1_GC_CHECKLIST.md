@@ -13,9 +13,9 @@
 | G-C.5 — inventário B0-D2 estendido | ✅ Cumprido | `/research` na classe B2B; mutação sem guarda reprova no CI (`inventory`). Interface `/lojista/projetos/*` ainda não existe (D8) |
 | G-C.6 — item 2 / `X-Store-Id` (nº 10) | ✅ Cumprido | Fonte única de prefixos B2B no cliente web, incluindo `research`, com fronteira de segmento |
 | G-C.7 — padrão 403/404 (nº 15) | ✅ Cumprido | [ACCESS_ERROR_POLICY.md](ACCESS_ERROR_POLICY.md), incluindo a ordem fina formalizada na Fase 5 (sintaxe/tamanho JSON e 503 antes da existência, sem vazar) |
-| G-C.8 — taxonomia de auditoria (nº 16) | ✅ Cumprido | [AUDIT_TAXONOMY.md](AUDIT_TAXONOMY.md): 56 ações + 17 eventos B1, todos emitidos no código, com teste anti-drift |
+| G-C.8 — taxonomia de auditoria (nº 16) | ✅ Cumprido | [AUDIT_TAXONOMY.md](AUDIT_TAXONOMY.md): 57 ações + 17 eventos B1, todos emitidos no código, com teste anti-drift |
 | G-C.9 — decisão §3.7 | ✅ Cumprido | Opção (a): cadastro/configuração e registro manual, sem agentes operacionais |
-| G-C.10 — diferimento item 3 + C1/C2 (nº 38) | ⛔ Pendente | Diferimento aprovado; **C1 (CSP na SPA) e C2 (detecção de reuso de refresh) autorizados, não executados** — obrigatórios antes de executar rotas B1 em homologação. Parte separável do item 5 (nº 39) também autorizada e não executada |
+| G-C.10 — diferimento item 3 + C1/C2 (nº 38) | ✅ Cumprido em código | Diferimento aprovado; **C1 (CSP na SPA no build) e C2 (reuso de refresh revoga a família e audita)** executados, com a parte separável do item 5 (nº 39: reload não-destrutivo + tolerância multi-aba). O núcleo HttpOnly+CSRF continua diferido: demonstração com dados reais e produção bloqueadas até a migração |
 | G-C.11 — autorização de exposição | ⛔ Não concedida | Decisão expressa posterior de Marlon, depois dos itens pendentes abaixo |
 
 ## Prontidão operacional da Fase 5
@@ -29,7 +29,7 @@
 ## O que ainda falta para expor (fora desta fase)
 
 1. **A-HOM** — aplicar a migration 019 em homologação: exige provedor/ambiente definidos (**D-19**, decisão de Marlon), `NODE_ENV=production` sem auto-migrate (L-10), autoridade do executor, snapshot de ACLs/memberships, senhas/`pg_hba`, `search_path`/pgcrypto e impacto em cluster compartilhado.
-2. **C1/C2 (nº 38)** e **parte separável do item 5 (nº 39)** — trilhas próprias já autorizadas, não executadas.
+2. ~~C1/C2 (nº 38) e parte separável do item 5 (nº 39)~~ — executados em código (G-C.10); resta o núcleo HttpOnly+CSRF diferido (nº 11), que bloqueia demonstração com dados reais e produção.
 3. **Interface do lojista** (D8: API primeiro) — fase própria antes de demonstrar/expor ao lojista, sem linguagem de autonomia/execução.
 4. **Retenção/expurgo de anotações** (D7) — dono, prazo e processo são decisão de Marlon, devidos antes de exposição com dados reais; nenhum expurgo foi implementado.
 5. **Valores finais** de rate limit e tetos de criação — decisão de Marlon (mecanismo pronto, ver acima).
@@ -37,4 +37,4 @@
 
 ## Relação com A-HOM
 
-A Fase 5 não aplica migration em ambiente compartilhado e não depende de A-HOM para existir em código/CI. A ordem segura continua: prontidão em código → ambiente + A-HOM em trilha própria → C1/C2 e parte separável → decisão G-C de Marlon para homologação.
+A Fase 5 não aplica migration em ambiente compartilhado e não depende de A-HOM para existir em código/CI. A ordem segura continua: prontidão em código (incl. C1/C2 e parte separável) → ambiente + A-HOM em trilha própria → decisão G-C de Marlon para homologação.

@@ -1,6 +1,6 @@
 # Taxonomia de auditoria
 
-Catálogo canônico das ações gravadas em `audit_events`: **56 ações existentes** no código atual e **17 eventos B1** do contrato `/research/*`. Os 17 eventos B1 já são emitidos pelas Fases 2/3/4.
+Catálogo canônico das ações gravadas em `audit_events`: **57 ações existentes** no código atual e **17 eventos B1** do contrato `/research/*`. Os 17 eventos B1 já são emitidos pelas Fases 2/3/4.
 
 ## Campos e regras gerais
 
@@ -10,7 +10,7 @@ Cada evento tem `actorId` (usuário ou `null` para sistema), `storeId` quando h�
 
 Nas operações B1, evento e mudança de estado são gravados na mesma transação `withTenant`. Falha de auditoria desfaz a operação.
 
-## Ações existentes (56)
+## Ações existentes (57)
 
 ### Administração e plataforma
 
@@ -38,6 +38,7 @@ Ator: o próprio usuário; em falha de login, `actorId` pode ser `null`. Entidad
 - `user.password_changed`
 - `user.password_reset_requested`
 - `user.password_reset`
+- `user.refresh_reuse_detected`
 - `user.delete_account`
 
 ### Loja, equipe, assinatura e cobrança
