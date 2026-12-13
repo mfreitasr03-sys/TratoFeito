@@ -274,6 +274,21 @@ describe('alvos do projeto — fatia 2', () => {
     expect(await screen.findByDisplayValue('SUVs flex SP')).toBeDisabled();
     expect(screen.getByText(/projeto arquivado: alvo somente para leitura/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /salvar|excluir alvo/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/somente o proprietário pode excluir/i)).toBeInTheDocument();
+    expect(screen.getByText(/exclusão de alvos está indisponível/i)).toBeInTheDocument();
+  });
+});
+
+describe('prontidão — fatia 5 (alvos)', () => {
+  it('preço pt-BR estrito com teto; ambíguo é recusado', () => {
+    expect(parsePriceToCents('50000')).toBe(5_000_000);
+    expect(parsePriceToCents('50.000')).toBe(5_000_000);
+    expect(parsePriceToCents('50.000,5')).toBe(5_000_050);
+    expect(parsePriceToCents('50,000')).toBeUndefined();
+    expect(parsePriceToCents('50.5')).toBeUndefined();
+    expect(parsePriceToCents('999.999.999')).toBeUndefined();
+  });
+
+  it('categoria nula não é resumida como carro', () => {
+    expect(targetSummary(target({ category: null })).join(' ')).not.toContain('Carro');
   });
 });

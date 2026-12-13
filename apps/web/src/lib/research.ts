@@ -315,6 +315,8 @@ export interface ResearchErrorPresentation {
   message: string;
   retryable: boolean;
   fieldErrors: Record<string, string[]>;
+  /** Código estável do servidor (ex.: limit_exceeded), quando houver. */
+  code?: string;
   reasonCode?: ResearchRejectionReason;
   request?: ResearchRequest;
 }
@@ -424,6 +426,7 @@ export function researchErrorPresentation(error: unknown): ResearchErrorPresenta
         message,
         retryable: false,
         fieldErrors: emptyFields,
+        code: error.code,
       };
     }
     case 413:
