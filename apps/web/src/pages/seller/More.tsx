@@ -2,12 +2,15 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Icon, type IconName } from '../../components/Icon';
 import { Badge } from '../../components/ui';
 import { L } from '../../lib/format';
+import { researchNavItems } from '../../lib/research-navigation';
 import { useSession } from '../../lib/session';
 
 const links: { to: string; label: string; icon: IconName; min?: 'manager' }[] = [
   { to: '/lojista/equipe', label: 'Equipe', icon: 'users' },
   { to: '/lojista/relatorios', label: 'Relatórios', icon: 'file' },
   { to: '/lojista/radar', label: 'Radar de Mercado', icon: 'search' },
+  // I5: entrada presente no código, oculta até a decisão de exposição (G-C.11).
+  ...researchNavItems(),
   { to: '/lojista/creditos', label: 'Créditos', icon: 'tag' },
   { to: '/lojista/indicadores', label: 'Indicadores', icon: 'trend' },
   { to: '/lojista/assinatura', label: 'Assinatura', icon: 'card', min: 'manager' },

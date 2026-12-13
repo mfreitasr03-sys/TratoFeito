@@ -28,7 +28,14 @@ export function isStoreScopedPath(path: string): boolean {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code = 'error', public details?: any) { super(message); }
+  constructor(
+    public status: number,
+    message: string,
+    public code = 'error',
+    public details?: any,
+    /** Corpo JSON completo do erro, quando houver (ex.: pedido rejeitado B1). */
+    public data?: any,
+  ) { super(message); }
 }
 
 let refreshing: Promise<RefreshOutcome> | null = null;
@@ -107,7 +114,7 @@ export async function api<T = any>(path: string, o: Opts = {}, retry = true): Pr
   if (!res.ok) {
     const e = data?.error ?? {};
     const fieldMsg = e.details && typeof e.details === 'object' ? Object.values(e.details as Record<string, string[]>).flat()[0] : undefined;
-    throw new ApiError(res.status, fieldMsg || e.message || 'Algo deu errado', e.code, e.details);
+    throw new ApiError(res.status, fieldMsg || e.message || 'Algo deu errado', e.code, e.details, data);
   }
   return data as T;
 }
