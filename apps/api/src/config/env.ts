@@ -10,6 +10,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(here, '../../../../.env') });
 dotenv.config({ path: path.resolve(here, '../../.env') });
 
+// Inteiro positivo opcional: variável vazia (comum em painéis de provedor)
+// conta como ausente em vez de quebrar o boot por coerção para zero.
+const optionalPositiveInt = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.coerce.number().int().positive().optional(),
+);
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(4000),
@@ -21,19 +28,21 @@ const schema = z.object({
   // credencial do dono silenciosamente. Segredo do provedor; nunca commitada.
   DATABASE_URL_APP: z.string().min(1).optional(),
   // F-5 Fase 5 (prontidão G-C): limites operacionais das rotas B1 /research/*.
-  // Rate limit sem valor usa os parâmetros do limiter existente de autenticação
-  // (15 min / 30; 10.000 em teste). Tetos de criação sem valor = sem teto: os
-  // números são decisão pendente de Marlon antes da exposição; o mecanismo
-  // (contagem sob trava + 409 limit_exceeded) já está implementado e testado.
-  RESEARCH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().optional(),
-  RESEARCH_RATE_LIMIT_MAX: z.coerce.number().int().positive().optional(),
-  RESEARCH_MAX_PROJECTS_PER_STORE: z.coerce.number().int().positive().optional(),
-  RESEARCH_MAX_AGENTS_PER_PROJECT: z.coerce.number().int().positive().optional(),
-  RESEARCH_MAX_REQUESTS_PER_AGENT: z.coerce.number().int().positive().optional(),
-  RESEARCH_MAX_ANNOTATIONS_PER_REQUEST: z.coerce.number().int().positive().optional(),
+  // Rate limit separado leitura/escrita (decisão P1, Marlon 13/12/2026):
+  // padrões 300 e 60 por janela de 15 min (10.000 em teste). Tetos de criação
+  // sem valor = sem teto: os valores decididos (P2) entram como configuração
+  // verificável no runbook A-HOM/G-C; o mecanismo (contagem sob trava +
+  // 409 limit_exceeded) já está implementado e testado.
+  RESEARCH_RATE_LIMIT_WINDOW_MS: optionalPositiveInt,
+  RESEARCH_RATE_LIMIT_READ_MAX: optionalPositiveInt,
+  RESEARCH_RATE_LIMIT_WRITE_MAX: optionalPositiveInt,
+  RESEARCH_MAX_PROJECTS_PER_STORE: optionalPositiveInt,
+  RESEARCH_MAX_AGENTS_PER_PROJECT: optionalPositiveInt,
+  RESEARCH_MAX_REQUESTS_PER_AGENT: optionalPositiveInt,
+  RESEARCH_MAX_ANNOTATIONS_PER_REQUEST: optionalPositiveInt,
   // TTL do cache de identidade trf_app (withTenant): após expirar, a próxima
   // transação reverifica. Sem valor = 60 s.
-  APP_IDENTITY_CACHE_TTL_MS: z.coerce.number().int().positive().optional(),
+  APP_IDENTITY_CACHE_TTL_MS: optionalPositiveInt,
   JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa ter pelo menos 32 caracteres'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),

@@ -2,7 +2,7 @@ import express, { Router } from 'express';
 import { authenticate, requireStore } from '../../shared/auth.js';
 import { notFound } from '../../shared/errors.js';
 import { ah, clientIp } from '../../shared/http.js';
-import { researchRateLimit } from '../../shared/rate-limit.js';
+import { researchReadRateLimit, researchWriteRateLimit } from '../../shared/rate-limit.js';
 import {
   archiveAgent,
   archiveProject,
@@ -36,7 +36,9 @@ import {
 
 /**
  * F-5 Fases 2/3/4/5 — projetos, alvos, agentes, catálogo, pedidos manuais e anotações.
- * Fase 5: rate limit por loja+usuário depois de authenticate+requireStore (429).
+ * Fase 5 + decisão P1: rate limit por loja+usuário depois de
+ * authenticate+requireStore (429), baldes separados de leitura (GET,
+ * 300/15 min) e escrita (demais métodos e prefixo desconhecido, 60/15 min).
  * sob /api/research/* (D1), papéis D2.
  * O parser JSON de 64 KiB roda depois de authenticate+requireStore para preservar
  * a ordem 401 -> 403 -> 404 -> validação; por isso este router é montado antes do
@@ -58,7 +60,7 @@ researchRouter.get(
   '/research/agent-tools',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(listAgentTools(req.query));
   }),
@@ -68,7 +70,7 @@ researchRouter.get(
   '/research/projects',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(await listProjects(ctx(req), req.query));
   }),
@@ -78,7 +80,7 @@ researchRouter.post(
   '/research/projects',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.status(201).json({ project: await createProject(ctx(req), req.body) });
@@ -89,7 +91,7 @@ researchRouter.get(
   '/research/projects/:projectId',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json({ project: await getProjectById(ctx(req), req.params.projectId) });
   }),
@@ -99,7 +101,7 @@ researchRouter.patch(
   '/research/projects/:projectId',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({ project: await updateProject(ctx(req), req.params.projectId, req.body) });
@@ -110,7 +112,7 @@ researchRouter.post(
   '/research/projects/:projectId/archive',
   authenticate,
   requireStore('owner'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({ project: await archiveProject(ctx(req), req.params.projectId, req.body) });
@@ -121,7 +123,7 @@ researchRouter.delete(
   '/research/projects/:projectId',
   authenticate,
   requireStore('owner'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     await deleteProject(ctx(req), req.params.projectId, req.body);
@@ -133,7 +135,7 @@ researchRouter.get(
   '/research/projects/:projectId/targets',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(await listTargets(ctx(req), req.params.projectId, req.query));
   }),
@@ -143,7 +145,7 @@ researchRouter.post(
   '/research/projects/:projectId/targets',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.status(201).json({ target: await createTarget(ctx(req), req.params.projectId, req.body) });
@@ -154,7 +156,7 @@ researchRouter.get(
   '/research/projects/:projectId/targets/:targetId',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json({ target: await getTargetById(ctx(req), req.params.projectId, req.params.targetId) });
   }),
@@ -164,7 +166,7 @@ researchRouter.patch(
   '/research/projects/:projectId/targets/:targetId',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -177,7 +179,7 @@ researchRouter.delete(
   '/research/projects/:projectId/targets/:targetId',
   authenticate,
   requireStore('owner'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     await deleteTarget(ctx(req), req.params.projectId, req.params.targetId, req.body);
@@ -190,7 +192,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(await listAgents(ctx(req), req.params.projectId, req.query));
   }),
@@ -200,7 +202,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.status(201).json({ agent: await createAgent(ctx(req), req.params.projectId, req.body) });
@@ -211,7 +213,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents/:agentId',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json({ agent: await getAgentById(ctx(req), req.params.projectId, req.params.agentId) });
   }),
@@ -221,7 +223,7 @@ researchRouter.patch(
   '/research/projects/:projectId/agents/:agentId',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -234,7 +236,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/pause',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -247,7 +249,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/resume',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -260,7 +262,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/archive',
   authenticate,
   requireStore('owner'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -274,7 +276,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents/:agentId/requests',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(await listRequests(ctx(req), req.params.projectId, req.params.agentId, req.query));
   }),
@@ -284,7 +286,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/requests',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     const result = await createRequest(ctx(req), req.params.projectId, req.params.agentId, req.body);
@@ -307,7 +309,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json({
       request: await getRequestById(
@@ -321,7 +323,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId/record',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -336,7 +338,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId/withdraw',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.json({
@@ -351,7 +353,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json(await listAnnotations(
       ctx(req), req.params.projectId, req.params.agentId, req.params.requestId, req.query,
@@ -363,7 +365,7 @@ researchRouter.post(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations',
   authenticate,
   requireStore('manager'),
-  researchRateLimit,
+  researchWriteRateLimit,
   json64KiB,
   ah(async (req, res) => {
     res.status(201).json({
@@ -378,7 +380,7 @@ researchRouter.get(
   '/research/projects/:projectId/agents/:agentId/requests/:requestId/annotations/:annotationId',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchReadRateLimit,
   ah(async (req, res) => {
     res.json({
       annotation: await getAnnotationById(
@@ -395,7 +397,7 @@ researchRouter.all(
   '/research',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchWriteRateLimit,
   ah(async () => {
     throw notFound();
   }),
@@ -405,7 +407,7 @@ researchRouter.all(
   '/research/*',
   authenticate,
   requireStore('seller'),
-  researchRateLimit,
+  researchWriteRateLimit,
   ah(async () => {
     throw notFound();
   }),
