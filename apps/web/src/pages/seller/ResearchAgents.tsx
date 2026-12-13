@@ -748,6 +748,23 @@ function AgentForm({
         )}
       </form>
 
+      {agent && (
+        <section className="card col" style={{ gap: 12 }} aria-label="Pedidos manuais do agente">
+          <h2>Pedidos manuais</h2>
+          <p className="muted">
+            Registros de intenção com plano declarado e anotações. Nada é executado nesta etapa.
+          </p>
+          <div className="s-research-actions">
+            <Link
+              to={`/lojista/projetos/${project.id}/agentes/${agent.id}/pedidos`}
+              className="btn btn-primary"
+            >
+              Pedidos do agente
+            </Link>
+          </div>
+        </section>
+      )}
+
       {agent && !agentArchived && (
         <section className="card col" style={{ gap: 12 }} aria-label="Estado do agente">
           <h2>Estado do agente</h2>

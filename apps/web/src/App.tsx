@@ -48,6 +48,9 @@ const ResearchTargetEdit = page(() => import('./pages/seller/ResearchTargets').t
 const ResearchAgents = page(() => import('./pages/seller/ResearchAgents').then((m) => ({ default: m.ResearchAgents })));
 const ResearchAgentCreate = page(() => import('./pages/seller/ResearchAgents').then((m) => ({ default: () => <m.ResearchAgentFormPage mode="create" /> })));
 const ResearchAgentEdit = page(() => import('./pages/seller/ResearchAgents').then((m) => ({ default: () => <m.ResearchAgentFormPage mode="edit" /> })));
+const ResearchRequests = page(() => import('./pages/seller/ResearchRequests').then((m) => ({ default: m.ResearchRequests })));
+const ResearchRequestCreate = page(() => import('./pages/seller/ResearchRequests').then((m) => ({ default: m.ResearchRequestCreatePage })));
+const ResearchRequestDetail = page(() => import('./pages/seller/ResearchRequests').then((m) => ({ default: m.ResearchRequestDetailPage })));
 const ResearchProjectsPlaceholder = page(() =>
   import('./pages/seller/ResearchProjects').then((m) => ({ default: m.ResearchProjectsPlaceholder })));
 const Credits = page(() => import('./pages/seller/Credits'));
@@ -142,6 +145,9 @@ export function App() {
           <Route path="/lojista/projetos/:projectId/agentes" element={<RequireEnv env="seller"><ResearchAgents /></RequireEnv>} />
           <Route path="/lojista/projetos/:projectId/agentes/novo" element={<RequireEnv env="seller"><ResearchAgentCreate /></RequireEnv>} />
           <Route path="/lojista/projetos/:projectId/agentes/:agentId" element={<RequireEnv env="seller"><ResearchAgentEdit /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/agentes/:agentId/pedidos" element={<RequireEnv env="seller"><ResearchRequests /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/agentes/:agentId/pedidos/novo" element={<RequireEnv env="seller"><ResearchRequestCreate /></RequireEnv>} />
+          <Route path="/lojista/projetos/:projectId/agentes/:agentId/pedidos/:requestId" element={<RequireEnv env="seller"><ResearchRequestDetail /></RequireEnv>} />
           <Route path="/lojista/projetos/*" element={<RequireEnv env="seller"><ResearchProjectsPlaceholder /></RequireEnv>} />
           <Route path="/lojista/creditos" element={<RequireEnv env="seller"><Credits /></RequireEnv>} />
           <Route path="/lojista/indicadores" element={<RequireEnv env="seller"><Indicators /></RequireEnv>} />

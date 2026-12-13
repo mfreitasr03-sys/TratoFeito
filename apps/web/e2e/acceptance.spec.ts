@@ -305,3 +305,99 @@ test('interface B1 fatia 3: cadastrar agente do catálogo e ativar (API research
   await expect(seller.locator('.badge', { hasText: 'Ativo' })).toBeVisible();
   await seller.close();
 });
+
+/**
+ * Interface B1, fatia 4 — projeto → alvo → agente → pedido → anotação.
+ * Mesma simulação declarada das fatias 1–3 (sem DATABASE_URL_APP no job
+ * e2e; prova contra API real pertence à trilha A-HOM/G-C.11).
+ */
+test('interface B1 fatia 4: projeto → alvo → agente → pedido → anotação (API research simulada)', async ({ browser }) => {
+  const seller = await loginAsSeller(browser);
+  const now = new Date().toISOString();
+  const project = {
+    id: 'e2e-proj-4', storeId: 'e2e-store', name: 'Projeto E2E pedidos',
+    description: null, status: 'active', createdBy: 'e2e-user',
+    createdAt: now, updatedAt: now,
+  };
+  const target = {
+    id: 'e2e-alvo-4', storeId: 'e2e-store', projectId: project.id, name: 'Compass E2E',
+    category: 'car', brandKey: 'jeep', modelKey: 'compass', brand: 'Jeep', model: 'Compass',
+    versionKey: null, modelYearMin: 2022, modelYearMax: null, priceMinCents: null,
+    priceMaxCents: null, mileageMin: null, mileageMax: null, fuel: 'flex',
+    transmission: 'automatic', state: 'SP', city: 'São Paulo', sellerType: null,
+    features: [], enabled: true, extra: {}, createdBy: 'e2e-user',
+    createdAt: now, updatedAt: now,
+  };
+  const agent = {
+    id: 'e2e-agente-4', storeId: 'e2e-store', projectId: project.id, type: 'research',
+    status: 'active', objective: 'Registrar intenção E2E', tools: ['radar.indicator'],
+    limits: {}, createdBy: 'e2e-user', createdAt: now, updatedAt: now,
+  };
+  let request: Record<string, unknown> | null = null;
+  const annotations: Record<string, unknown>[] = [];
+  await seller.route(/\/api\/research\/projects(\/.*)?(\?.*)?$/, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const json = (status: number, body: unknown) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname.endsWith('/targets') && req.method() === 'GET') {
+      return json(200, { total: 1, page: 1, pageSize: 100, items: [target] });
+    }
+    if (url.pathname.endsWith('/annotations') && req.method() === 'GET') {
+      return json(200, { total: annotations.length, page: 1, pageSize: 20, items: annotations });
+    }
+    if (url.pathname.endsWith('/annotations') && req.method() === 'POST') {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      const annotation = {
+        id: 'e2e-nota-4', storeId: 'e2e-store', projectId: project.id, agentId: agent.id,
+        requestId: 'e2e-pedido-4', source: 'manual', payload: { text: body.text },
+        createdBy: 'e2e-user', createdAt: now, kind: body.kind,
+      };
+      annotations.unshift(annotation);
+      return json(201, { annotation });
+    }
+    if (url.pathname.endsWith('/requests') && req.method() === 'GET') {
+      const items = request ? [request] : [];
+      return json(200, { total: items.length, page: 1, pageSize: 20, items });
+    }
+    if (url.pathname.endsWith('/requests') && req.method() === 'POST') {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      request = {
+        id: 'e2e-pedido-4', storeId: 'e2e-store', projectId: project.id, agentId: agent.id,
+        status: 'requested', trigger: 'manual',
+        targetSnapshot: [{
+          targetId: target.id, name: target.name, enabled: true, category: 'car',
+          brandKey: 'jeep', modelKey: 'compass', versionKey: null, modelYearMin: 2022,
+          modelYearMax: null, priceMinCents: null, priceMaxCents: null, mileageMin: null,
+          mileageMax: null, fuel: 'flex', transmission: 'automatic', state: 'SP',
+          city: 'São Paulo', sellerType: null, features: [],
+        }],
+        requestedBy: 'e2e-user', createdAt: now, updatedAt: now, ...body,
+      };
+      return json(201, { request });
+    }
+    if (url.pathname.includes('/requests/') && req.method() === 'GET') {
+      return json(200, { request });
+    }
+    if (url.pathname.includes('/agents/') && req.method() === 'GET') {
+      return json(200, { agent });
+    }
+    if (req.method() === 'GET') return json(200, { project });
+    return json(404, { error: { code: 'not_found', message: 'Não encontrado' } });
+  });
+
+  await seller.goto('/lojista/projetos/e2e-proj-4/agentes/e2e-agente-4/pedidos');
+  await expect(seller.getByRole('heading', { name: /Pedidos de Projeto E2E pedidos/ })).toBeVisible();
+  await seller.getByRole('link', { name: 'Novo pedido manual' }).click();
+  await expect(seller.getByText(/nada é executado nesta etapa/i).first()).toBeVisible();
+  await seller.getByLabel('Referência do passo 1').selectOption('target:e2e-alvo-4');
+  await seller.getByRole('button', { name: 'Registrar pedido manual' }).click();
+
+  await expect(seller).toHaveURL(/\/pedidos\/e2e-pedido-4/);
+  await expect(seller.locator('.badge', { hasText: 'Registrado (aguardando)' })).toBeVisible();
+  await expect(seller.getByText('Referência: Alvo: Compass E2E')).toBeVisible();
+  await seller.getByLabel('Texto da nota').fill('Contexto E2E para revisão');
+  await seller.getByRole('button', { name: 'Registrar anotação' }).click();
+  await expect(seller.getByText('Contexto E2E para revisão')).toBeVisible();
+  await seller.close();
+});
