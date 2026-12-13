@@ -107,6 +107,30 @@ describe('api() — 401 e refresh rotativo', () => {
     expect(calls.map((c) => c.url)).toEqual(['/api/vehicles', '/api/auth/refresh', '/api/vehicles']);
   });
 
+  it('refresh transitório (500) não encerra a sessão: sem tf:unauthorized, tokens mantidos', async () => {
+    tokens.set('acc-antigo', 'ref-1');
+    const onUnauthorized = vi.fn();
+    window.addEventListener('tf:unauthorized', onUnauthorized);
+    handler = (url) => url === '/api/auth/refresh'
+      ? json({ error: { message: 'erro interno' } }, 500)
+      : json({ error: { message: 'expirado' } }, 401);
+    await expect(api('/me')).rejects.toMatchObject({ status: 401, code: 'session_refresh_transient' });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(tokens.access).toBe('acc-antigo');
+    expect(tokens.refresh).toBe('ref-1');
+    window.removeEventListener('tf:unauthorized', onUnauthorized);
+  });
+
+  it('refresh recusado (401) encerra a sessão: dispara tf:unauthorized', async () => {
+    tokens.set('acc-antigo', 'ref-1');
+    const onUnauthorized = vi.fn();
+    window.addEventListener('tf:unauthorized', onUnauthorized);
+    handler = () => json({ error: { message: 'sessão expirada' } }, 401);
+    await expect(api('/me')).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    window.removeEventListener('tf:unauthorized', onUnauthorized);
+  });
+
   it('sem refresh token, lança ApiError 401 e dispara tf:unauthorized', async () => {
     const onUnauthorized = vi.fn();
     window.addEventListener('tf:unauthorized', onUnauthorized);

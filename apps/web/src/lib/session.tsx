@@ -24,7 +24,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     if (!tokens.access && !tokens.refresh) { setMe(null); setLoading(false); return; }
     try { setMe(await api<Me>('/me')); }
-    catch (e) { if (e instanceof ApiError && e.status === 401) { setMe(null); tokens.clear(); } }
+    catch (e) { if (e instanceof ApiError && e.status === 401 && e.code !== 'session_refresh_transient') { setMe(null); tokens.clear(); } }
     finally { setLoading(false); }
   }, []);
   const refreshSummary = useCallback(async () => {

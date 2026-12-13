@@ -143,11 +143,7 @@ export async function refresh(refreshToken: string, meta: { ip?: string; userAge
     }
 
     // Reuso fora da janela: revoga a cadeia inteira e registra o evento.
-    await query(
-      'UPDATE sessions SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL',
-      [s.family_id],
-      db,
-    );
+    await revokeFamily(db, s.family_id);
     await audit(
       { actorId: s.user_id, action: 'user.refresh_reuse_detected', entityType: 'user', entityId: s.user_id, data: { familyId: s.family_id, sessionId: s.id }, ip: meta.ip },
       db,
@@ -158,9 +154,39 @@ export async function refresh(refreshToken: string, meta: { ip?: string; userAge
   return result;
 }
 
+/**
+ * Revoga as sessões ATIVAS da família, preservando o `revoked_at` histórico
+ * das linhas já rotacionadas/revogadas. Trava primeiro todas as linhas da
+ * família: uma rotação concorrente da cabeça ou comita antes (e o UPDATE,
+ * como instrução nova, enxerga e revoga o sucessor) ou espera a trava.
+ * Nunca redefinir `revoked_at` de linha já revogada — é dele que a janela
+ * de tolerância do C2 é calculada, e redefini-lo ressuscitaria token antigo.
+ */
+async function revokeFamily(db: Queryable, familyId: string) {
+  await query('SELECT id FROM sessions WHERE family_id = $1 ORDER BY id FOR UPDATE', [familyId], db);
+  await query(
+    'UPDATE sessions SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL',
+    [familyId],
+    db,
+  );
+}
+
+/**
+ * Logout com qualquer token da família (inclusive um já rotacionado, ex.:
+ * aba desatualizada) encerra a família inteira. Token desconhecido é no-op
+ * silencioso, como antes. Sem tocar `revoked_at` de linhas já revogadas:
+ * logout com token antigo NÃO reabre a janela de tolerância do C2.
+ */
 export async function logout(refreshToken: string | undefined) {
   if (!refreshToken) return;
-  await query('UPDATE sessions SET revoked_at = now() WHERE refresh_hash = $1', [hashToken(refreshToken)]);
+  await withTransaction(async (db) => {
+    const s = await one<any>(
+      'SELECT family_id FROM sessions WHERE refresh_hash = $1 FOR UPDATE',
+      [hashToken(refreshToken)],
+      db,
+    );
+    if (s) await revokeFamily(db, s.family_id);
+  });
 }
 
 export async function changePassword(userId: string, current: string, next: string) {

@@ -39,7 +39,8 @@ const schema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
   // Janela de tolerância multi-aba (nº 39): refresh recém-rotacionado apresentado de
   // novo dentro dela é corrida entre abas, não reuso; depois dela, é reuso (C2).
-  REFRESH_REUSE_GRACE_SECONDS: z.coerce.number().int().min(0).default(30),
+  // Teto de 300s: janela alta demais enfraqueceria a detecção de reuso em silêncio.
+  REFRESH_REUSE_GRACE_SECONDS: z.coerce.number().int().min(0).max(300).default(30),
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./storage'),
   // Driver s3: serve AWS S3, Cloudflare R2, MinIO etc. (qualquer API compatível com S3).
