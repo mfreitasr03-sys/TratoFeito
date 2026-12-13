@@ -7,7 +7,10 @@ Estado real da implementação e o que falta para produção.
 - **Senhas:** bcrypt (custo 11; custo 12 para o admin de bootstrap). Mínimo 8 caracteres (12 para o admin da plataforma).
 - **Access token:** JWT HS256 com `sub`, validade `ACCESS_TOKEN_TTL_MINUTES` (padrão 30). A cada requisição o usuário é recarregado do banco: conta `blocked` ou excluída perde acesso imediatamente.
 - **Refresh token:** 48 bytes aleatórios; no banco fica apenas o **hash SHA-256** (`sessions.refresh_hash`). Validade `REFRESH_TOKEN_TTL_DAYS` (padrão 30).
-- **Rotação:** `POST /auth/refresh` revoga o token usado e emite novo par; reutilizar um refresh já usado é rejeitado (testado).
+- **Rotação:** `POST /auth/refresh` revoga o token usado e emite novo par na mesma família de sessão (`sessions.family_id`, migration 020).
+- **Detecção de reuso (C2, nº 38):** refresh revogado reapresentado fora da janela de tolerância multi-aba (`REFRESH_REUSE_GRACE_SECONDS`, padrão 30 s) revoga **toda a família**, audita `user.refresh_reuse_detected` e responde 401. Dentro da janela é corrida entre abas: a cabeça da família rotaciona e nenhuma aba é deslogada (nº 39).
+- **CSP da SPA (C1, nº 38):** meta `Content-Security-Policy` injetada no build (`script-src 'self'`, sem origem de script externa; exceções documentadas em `apps/web/src/lib/csp.ts`). Em produção, servir também como header é recomendado (cobre `frame-ancestors`, que meta ignora).
+- **Reload não-destrutivo (nº 39):** erro transitório em `GET /me` (5xx/rede) mantém sessão e tokens; só 401 após refresh falho limpa.
 - **Logout** revoga a sessão; **troca de senha** revoga todas.
 - **Anti-enumeração:** o login compara hash mesmo sem usuário e devolve a mesma mensagem para e-mail inexistente e senha errada; falhas são auditadas (`user.login_failed`).
 - **Administrador da plataforma:** não existe endpoint público para criá-lo; apenas `npm run bootstrap:admin` (variáveis de ambiente). `PLATFORM_ADMIN_*` não deve permanecer no ambiente após a criação.
@@ -97,9 +100,9 @@ Token de 256 bits, só o hash no banco, 48 h, uso único, novo envio invalida o 
 - [ ] Rate limit e tickets SSE em armazenamento compartilhado (Redis) para múltiplas instâncias; limites também em rotas de escrita, chat e busca.
 - [x] Recuperação de senha: token aleatório de 256 bits, só o hash no banco, 60 min, uso único (consumo atômico), pedido novo invalida o anterior, resposta idêntica para conta existente/inexistente, limite próprio por IP, redefinir **encerra todas as sessões**, tudo auditado (`user.password_reset_requested` / `user.password_reset`).
 - [ ] Bloqueio progressivo/CAPTCHA em login; verificação de e-mail (**não existe**).
-- [ ] Detecção de reutilização de refresh token com revogação da cadeia de sessões.
+- [x] Detecção de reutilização de refresh token com revogação da cadeia de sessões (C2, nº 38; família de sessão na migration 020).
 - [ ] Autenticação em dois fatores para administradores da plataforma.
-- [ ] HTTPS/HSTS no proxy; CSP do frontend; cookies `HttpOnly` em vez de `localStorage` para tokens (decisão pendente).
+- [ ] HTTPS/HSTS no proxy; cookies `HttpOnly` em vez de `localStorage` para tokens (migração diferida com condições, nº 11; CSP do frontend entregue no C1, nº 38).
 - [ ] Armazenamento S3/CDN com URLs assinadas e varredura de imagens.
 - [ ] Política de retenção e expurgo LGPD; backup criptografado.
 - [ ] Teste de penetração e revisão de dependências (`npm audit`) no CI.

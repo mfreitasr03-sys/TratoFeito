@@ -32,13 +32,39 @@ export class ApiError extends Error {
 }
 
 let refreshing: Promise<boolean> | null = null;
+
+/**
+ * Renovação com tolerância multi-aba (nº 39): os tokens vivem no localStorage
+ * compartilhado entre abas. A renovação é serializada entre abas (Web Locks,
+ * quando disponível); se outra aba já rotacionou, esta adota o par novo em vez
+ * de reapresentar o token velho. Sem Web Locks, a adoção pós-falha cobre a
+ * corrida residual, e o backend ainda tem a janela de tolerância do C2.
+ */
 async function tryRefresh(): Promise<boolean> {
   const rt = tokens.refresh;
   if (!rt) return false;
-  refreshing ??= fetch(`${BASE}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: rt }) })
-    .then(async (r) => { if (!r.ok) return false; const d = await r.json(); tokens.set(d.accessToken, d.refreshToken); return true; })
-    .catch(() => false)
-    .finally(() => { refreshing = null; });
+  refreshing ??= (async () => {
+    const run = async (): Promise<boolean> => {
+      const current = tokens.refresh;
+      if (!current) return false;
+      if (current !== rt) return true; // outra aba já renovou: adota o par dela
+      try {
+        const r = await fetch(`${BASE}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: current }) });
+        if (!r.ok) return tokens.refresh !== current; // outra aba rotacionou no meio: adota
+        const d = await r.json();
+        tokens.set(d.accessToken, d.refreshToken);
+        return true;
+      } catch {
+        return tokens.refresh !== current;
+      }
+    };
+    try {
+      const locks = (navigator as any)?.locks;
+      return locks?.request ? await locks.request('tf-refresh', run) : await run();
+    } finally {
+      refreshing = null;
+    }
+  })();
   return refreshing;
 }
 

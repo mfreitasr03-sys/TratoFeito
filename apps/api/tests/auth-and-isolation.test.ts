@@ -2,14 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { api, auth, carBody, makeStore, publishVehicle, register, uniq } from './helpers.js';
 
 describe('autenticação', () => {
-  it('cadastra, loga, renova sessão com rotação e rejeita refresh reutilizado', async () => {
+  it('cadastra, loga e renova sessão com rotação (reuso fora da janela é rejeitado — C2)', async () => {
     const s = await register('Ana');
     const login = await api().post('/api/auth/login').send({ email: s.email, password: 'Senha@1234' });
     expect(login.status).toBe(200);
     const r1 = await api().post('/api/auth/refresh').send({ refreshToken: login.body.refreshToken });
     expect(r1.status).toBe(200);
-    const reuse = await api().post('/api/auth/refresh').send({ refreshToken: login.body.refreshToken });
-    expect(reuse.status).toBe(401);
+    expect(r1.body.refreshToken).not.toBe(login.body.refreshToken);
+    // reapresentar dentro da janela de tolerância multi-aba (nº 39) não desloga;
+    // reuso sequencial após a janela, com revogação em cadeia, é coberto por
+    // session-reuse.test.ts (C2, nº 38).
+    const concurrent = await api().post('/api/auth/refresh').send({ refreshToken: login.body.refreshToken });
+    expect(concurrent.status).toBe(200);
   });
 
   it('não vaza se o e-mail existe e valida entrada', async () => {

@@ -135,3 +135,21 @@ describe('api() — erros', () => {
     expect(err.message).toBe('Algo deu errado');
   });
 });
+
+describe('api() — tolerância multi-aba no refresh (nº 39)', () => {
+  it('se outra aba rotacionou durante a renovação, adota o par novo sem deslogar', async () => {
+    tokens.set('acc-velho', 'ref-velho');
+    let vehicles = 0;
+    handler = (url) => {
+      if (url.includes('/auth/refresh')) {
+        // outra aba venceu a corrida e gravou o par novo no localStorage
+        tokens.set('acc-novo', 'ref-novo');
+        return json({ error: { message: 'sessão expirada' } }, 401);
+      }
+      vehicles++;
+      return vehicles === 1 ? json({ error: { message: 'não autorizado' } }, 401) : json({ ok: true });
+    };
+    await expect(api('/vehicles')).resolves.toEqual({ ok: true });
+    expect(tokens.refresh).toBe('ref-novo');
+  });
+});

@@ -37,6 +37,9 @@ const schema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa ter pelo menos 32 caracteres'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().default(30),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
+  // Janela de tolerância multi-aba (nº 39): refresh recém-rotacionado apresentado de
+  // novo dentro dela é corrida entre abas, não reuso; depois dela, é reuso (C2).
+  REFRESH_REUSE_GRACE_SECONDS: z.coerce.number().int().min(0).default(30),
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./storage'),
   // Driver s3: serve AWS S3, Cloudflare R2, MinIO etc. (qualquer API compatível com S3).
