@@ -211,6 +211,9 @@ describe('pedidos e anotações — fatia 4', () => {
 
     expect(await screen.findByText(/agente não está ativo/i)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Registrar pedido manual' }));
+    // Fatia 5: envio sabidamente rejeitado exige confirmação explícita.
+    expect(mocks.createRequest).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Registrar e aceitar a rejeição' }));
     expect(await screen.findByText(/o agente de pesquisa não está ativo/i)).toBeInTheDocument();
     expect(await screen.findByText('Rejeitado')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Registrar anotação' })).not.toBeInTheDocument();
@@ -259,7 +262,7 @@ describe('pedidos e anotações — fatia 4', () => {
   it('PII recusada pela API vira mensagem clara e pedido retirado não anota', async () => {
     mocks.getRequest.mockResolvedValue(request());
     mocks.createAnnotation.mockRejectedValue(new ApiError(
-      400, 'dados inválidos', 'validation', { text: ['padrão de e-mail'] },
+      400, 'dados inválidos', 'validation', { text: ['payload não pode conter PII copiada'] },
     ));
     renderDetail();
 

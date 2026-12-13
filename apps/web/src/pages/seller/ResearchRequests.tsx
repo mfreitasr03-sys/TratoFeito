@@ -23,7 +23,7 @@ import {
   type ResearchToolName,
 } from '../../lib/research';
 import { useSession } from '../../lib/session';
-import { CATALOG_ONLY_LABEL, RESEARCH_TOOL_LABEL } from './ResearchAgents';
+import { CATALOG_ONLY_LABEL, RESEARCH_TOOL_LABEL, truncateObjective } from './ResearchAgents';
 import { FUEL_LABEL, SELLER_TYPE_LABEL, TRANSMISSION_LABEL } from './ResearchTargets';
 import { ResearchProjectGate as ProjectGate, useResearchProject as useProject } from './ResearchShared';
 
@@ -48,7 +48,7 @@ export function requestStatusTone(status: ResearchRequestStatus): 'green' | 'amb
 /** Resumo do snapshot só com filtros preenchidos; registro imutável da criação. */
 export function snapshotSummary(snapshot: ResearchTargetSnapshot): string[] {
   const parts: string[] = [];
-  parts.push(snapshot.category === 'motorcycle' ? 'Moto' : 'Carro');
+  if (snapshot.category) parts.push(snapshot.category === 'motorcycle' ? 'Moto' : 'Carro');
   parts.push(`${snapshot.brandKey} ${snapshot.modelKey}`);
   if (snapshot.versionKey) parts.push(snapshot.versionKey);
   if (snapshot.modelYearMin != null || snapshot.modelYearMax != null) {
@@ -418,6 +418,7 @@ function RequestCreateForm({ project, agent }: { project: ResearchProject; agent
   const [steps, setSteps] = useState<PlanStepDraft[]>(() =>
     agent.tools.length ? [{ tool: agent.tools[0], inputRef: `project:${project.id}` }] : []);
   const [sending, setSending] = useState(false);
+  const [confirmRejected, setConfirmRejected] = useState(false);
   const [error, setError] = useState<ResearchErrorPresentation | null>(null);
   // Uma chave por formulário: retentativa do mesmo envio reutiliza (replay
   // devolve o pedido existente); chave nova só num pedido novo.
@@ -448,6 +449,15 @@ function RequestCreateForm({ project, agent }: { project: ResearchProject; agent
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canWrite || sending || !steps.length) return;
+    // Envio sabidamente rejeitado exige confirmação explícita: o pedido
+    // rejeitado fica registrado permanentemente na lista.
+    if (stateWarning) { setConfirmRejected(true); return; }
+    await send();
+  };
+
+  const send = async () => {
+    if (!canWrite || sending || !steps.length) return;
+    setConfirmRejected(false);
     setSending(true);
     setError(null);
     try {
@@ -455,7 +465,12 @@ function RequestCreateForm({ project, agent }: { project: ResearchProject; agent
         idempotencyKey: idempotencyKey.current,
         plan: steps.map((step, index) => ({ seq: index + 1, tool: step.tool, inputRef: step.inputRef })),
       });
-      toast('Pedido manual registrado. Nada foi executado.', 'success');
+      toast(
+        request.status === 'rejected'
+          ? 'Este envio já estava registrado como pedido rejeitado. Nada foi executado.'
+          : 'Pedido manual registrado. Nada foi executado.',
+        'success',
+      );
       navigate(`${base}/pedidos/${request.id}`);
     } catch (caught) {
       const presentation = researchErrorPresentation(caught);
@@ -606,6 +621,21 @@ function RequestCreateForm({ project, agent }: { project: ResearchProject; agent
             </p>
           )}
         </form>
+      )}
+      {confirmRejected && stateWarning && (
+        <Modal title="Registrar mesmo assim?" onClose={() => !sending && setConfirmRejected(false)}>
+          <p>{stateWarning} O registro da rejeição é permanente e não pode ser apagado.</p>
+          <div className="row" style={{ gap: 10, marginTop: 16, justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-ghost" disabled={sending}
+              onClick={() => setConfirmRejected(false)}>
+              Voltar
+            </button>
+            <button type="button" className="btn btn-primary" disabled={sending}
+              onClick={() => void send()}>
+              {sending ? 'Enviando…' : 'Registrar e aceitar a rejeição'}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -991,7 +1021,7 @@ function Annotations({
     referenceType === 'project'
       ? [{ id: project.id, label: `Projeto: ${project.name}` }]
       : referenceType === 'agent'
-        ? [{ id: agent.id, label: `Agente de pesquisa: ${agent.objective}` }]
+        ? [{ id: agent.id, label: `Agente de pesquisa: ${truncateObjective(agent.objective, 80)}` }]
         : referenceType === 'request'
           ? [{ id: request.id, label: `Pedido de ${dateTime(request.createdAt)}` }]
           : targetsState.targets.map((target) => ({
@@ -1002,14 +1032,27 @@ function Annotations({
     ? referenceId
     : referenceOptions[0]?.id ?? '';
 
+  // Só a barreira de PII do servidor vira mensagem de dado pessoal; outra
+  // validação de campo é mostrada como veio, sem presumir a causa.
+  const friendlyFieldError = (message?: string) =>
+    message && /pii/i.test(message)
+      ? 'Não cole dados pessoais (e-mail, CPF, telefone).'
+      : message;
   const textError = touched && kind === 'note' && !text.trim()
     ? 'Escreva a nota.'
     : text.trim().length > NOTE_MAX
       ? `Use até ${NOTE_MAX} caracteres.`
-      : formError?.fieldErrors.text?.[0];
+      : friendlyFieldError(formError?.fieldErrors.text?.[0]);
   const labelError = label.trim().length > LABEL_MAX
     ? `Use até ${LABEL_MAX} caracteres.`
-    : formError?.fieldErrors.label?.[0];
+    : friendlyFieldError(formError?.fieldErrors.label?.[0]);
+  const clearFieldError = (field: 'text' | 'label') =>
+    setFormError((current) => {
+      if (!current || !(field in current.fieldErrors)) return current;
+      const fieldErrors = { ...current.fieldErrors };
+      delete fieldErrors[field];
+      return { ...current, fieldErrors };
+    });
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -1039,13 +1082,18 @@ function Annotations({
       }
     } catch (caught) {
       const presentation = researchErrorPresentation(caught);
-      const piiField = presentation.fieldErrors.text || presentation.fieldErrors.label;
-      setFormError(presentation.kind === 'validation' && piiField
-        ? {
-          ...presentation,
-          message: 'Não cole dados pessoais (e-mail, CPF, telefone). Remova o dado pessoal e tente novamente.',
-        }
-        : presentation);
+      const piiMessages = [
+        ...(presentation.fieldErrors.text ?? []),
+        ...(presentation.fieldErrors.label ?? []),
+      ];
+      setFormError(
+        presentation.kind === 'validation' && piiMessages.some((item) => /pii/i.test(item))
+          ? {
+            ...presentation,
+            message: 'Não cole dados pessoais (e-mail, CPF, telefone). Remova o dado pessoal e tente novamente.',
+          }
+          : presentation,
+      );
     } finally {
       setSending(false);
     }
@@ -1066,7 +1114,7 @@ function Annotations({
   return (
     <section className="card col" style={{ gap: 12 }} aria-label="Anotações do pedido">
       <div>
-        <h2>Anotações ({total})</h2>
+        <h2>Anotações ({total}{filter !== 'all' ? ' deste tipo' : ''})</h2>
         <p className="muted">
           Registro manual permanente: anotações não podem ser editadas nem apagadas.
           Corrija com uma nova anotação.
@@ -1172,7 +1220,7 @@ function Annotations({
                 maxLength={NOTE_MAX + 20}
                 rows={4}
                 aria-invalid={!!textError}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => { setText(event.target.value); clearFieldError('text'); }}
                 placeholder="Contexto registrado manualmente para revisão"
               />
             </Field>
@@ -1206,7 +1254,19 @@ function Annotations({
               {referenceType === 'target' && targetsState.loading && (
                 <p className="muted">Carregando alvos do projeto…</p>
               )}
-              {referenceType === 'target' && !targetsState.loading && !targetsState.targets.length && (
+              {referenceType === 'target' && targetsState.error && (
+                <div className="alert" role="alert">
+                  <strong>{targetsState.error.title}.</strong> Não foi possível listar os alvos
+                  do projeto.{' '}
+                  {targetsState.error.retryable && (
+                    <button type="button" className="link-btn" onClick={() => void targetsState.load()}>
+                      Tentar novamente
+                    </button>
+                  )}
+                </div>
+              )}
+              {referenceType === 'target' && !targetsState.loading && !targetsState.error
+                && !targetsState.targets.length && (
                 <p className="muted">Nenhum alvo cadastrado neste projeto para referenciar.</p>
               )}
               <Field label="Rótulo (opcional)" error={labelError} hint={`Até ${LABEL_MAX} caracteres, sem dados pessoais.`}>
@@ -1215,7 +1275,7 @@ function Annotations({
                   value={label}
                   maxLength={LABEL_MAX + 20}
                   aria-invalid={!!labelError}
-                  onChange={(event) => setLabel(event.target.value)}
+                  onChange={(event) => { setLabel(event.target.value); clearFieldError('label'); }}
                   placeholder="Ex.: alvo principal"
                 />
               </Field>

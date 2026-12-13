@@ -99,6 +99,12 @@ function CatalogList({ tools }: { tools: ResearchAgentTool[] }) {
   );
 }
 
+/** Objetivo longo truncado na lista/seletor; texto completo no detalhe. */
+export function truncateObjective(objective: string, max = 120): string {
+  const text = objective.trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
 type StatusFilter = 'all' | ResearchAgentStatus;
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'Todos' },
@@ -254,8 +260,12 @@ export function ResearchAgents() {
                   <li key={agent.id} className="card s-research-card">
                     <div className="row" style={{ justifyContent: 'space-between', gap: 10 }}>
                       <h2 style={{ overflowWrap: 'anywhere' }}>
-                        <Link to={`/lojista/projetos/${projectId}/agentes/${agent.id}`}>
-                          {agent.objective}
+                        <Link
+                          to={`/lojista/projetos/${projectId}/agentes/${agent.id}`}
+                          title={agent.objective}
+                          aria-label={`Agente de pesquisa: ${truncateObjective(agent.objective, 200)}`}
+                        >
+                          {truncateObjective(agent.objective)}
                         </Link>
                       </h2>
                       <Badge tone={agentStatusTone(agent.status)}>
@@ -511,9 +521,11 @@ function AgentForm({
     planStepsPerRequest: planSteps === 'invalid' ? 'Inteiro entre 1 e 10, ou vazio.' : undefined,
     annotationsPerRequest: annotations === 'invalid' ? 'Inteiro entre 0 e 1.000, ou vazio.' : undefined,
   };
+  // Catálogo indisponível não bloqueia salvar objetivo/limites nem as
+  // ferramentas já selecionadas (criar sem ferramenta também é válido).
   const valid = !!form.objective.trim()
     && Object.values(errors).every((value) => !value)
-    && !!catalog.tools;
+    && (!!catalog.tools || !!catalog.error);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -608,7 +620,9 @@ function AgentForm({
         {agentArchived
           ? 'Agente arquivado: somente leitura. O histórico permanece legível e não há retorno do arquivamento.'
           : projectArchived
-            ? 'Projeto arquivado: cadastro somente para leitura. O proprietário ainda pode arquivar este agente.'
+            ? agent
+              ? 'Projeto arquivado: cadastro somente para leitura. O proprietário ainda pode arquivar este agente.'
+              : 'Projeto arquivado: não é possível cadastrar um novo agente de pesquisa neste projeto.'
             : 'Cadastro e configuração de agente de pesquisa. Ferramentas são somente catálogo e limites são declarados, sem aplicação automática. Nada é executado nesta etapa.'}
       </div>
       {agent?.status === 'draft' && !projectArchived && (
@@ -669,12 +683,19 @@ function AgentForm({
           {catalog.error && (
             <div className="alert" role="alert">
               <strong>{catalog.error.title}.</strong> {catalog.error.message}{' '}
+              Você ainda pode salvar o objetivo, os limites e as ferramentas já selecionadas.{' '}
               {catalog.error.retryable && (
                 <button type="button" className="link-btn" onClick={() => void catalog.load()}>
                   Tentar novamente
                 </button>
               )}
             </div>
+          )}
+          {!catalog.tools && form.tools.length > 0 && (
+            <p className="muted">
+              Ferramentas já selecionadas:{' '}
+              {form.tools.map((tool) => RESEARCH_TOOL_LABEL[tool].name).join(' · ')}.
+            </p>
           )}
         </fieldset>
 

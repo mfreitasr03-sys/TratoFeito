@@ -7,6 +7,7 @@ import {
   ResearchAgentFormPage,
   ResearchAgents,
   agentLimitsSummary,
+  truncateObjective,
 } from '../pages/seller/ResearchAgents';
 
 const TOOLS: ResearchToolName[] = [
@@ -228,5 +229,31 @@ describe('agentes e catálogo — fatia 3', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Arquivar' }));
     await waitFor(() => expect(mocks.archiveAgent).toHaveBeenCalledWith('proj-1', 'agente-1'));
     expect(await screen.findByText(/agente arquivado: somente leitura/i)).toBeInTheDocument();
+  });
+});
+
+describe('prontidão — fatia 5 (agentes)', () => {
+  it('objetivo longo é truncado com reticências', () => {
+    const long = 'a'.repeat(300);
+    expect(truncateObjective(long)).toHaveLength(120);
+    expect(truncateObjective(long).endsWith('…')).toBe(true);
+    expect(truncateObjective('curto')).toBe('curto');
+  });
+
+  it('catálogo indisponível não bloqueia criar sem ferramentas', async () => {
+    const { ApiError } = await import('../lib/api');
+    mocks.listAgentTools.mockRejectedValue(new ApiError(503, 'indisponível', 'service_unavailable'));
+    mocks.createAgent.mockResolvedValue(agent({ tools: [] }));
+    renderCreate();
+
+    fireEvent.change(await screen.findByLabelText(/^objetivo$/i), {
+      target: { value: 'Registrar intenção sem ferramenta' },
+    });
+    expect(await screen.findByText(/ainda pode salvar/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /cadastrar agente/i }));
+    await waitFor(() => expect(mocks.createAgent).toHaveBeenCalledWith(
+      'proj-1',
+      expect.objectContaining({ objective: 'Registrar intenção sem ferramenta', tools: [] }),
+    ));
   });
 });

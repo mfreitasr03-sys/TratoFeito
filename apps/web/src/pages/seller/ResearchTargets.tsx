@@ -47,18 +47,27 @@ export const SELLER_TYPE_LABEL: Record<NonNullable<ResearchTarget['sellerType']>
 /** Canonicalização exibida: trim + minúsculas, acentos preservados (contrato §6). */
 export const canonicalKey = (value: string) => value.trim().toLowerCase();
 
+/** Teto de sanidade do cliente: R$ 100 milhões (servidor aceita mais). */
+export const PRICE_MAX_CENTS = 10_000_000_000;
+
+/**
+ * Preço em formato pt-BR estrito (fatia 5): inteiro (50000), milhar agrupado
+ * (50.000) e centavos com vírgula de 1–2 dígitos (50.000,50). Formatos
+ * ambíguos como "50,000" ou "50.5" são recusados em vez de reinterpretados.
+ */
 export function parsePriceToCents(value: string): number | null | undefined {
   const text = value.trim();
   if (!text) return null;
-  if (!/^[\d.,\s]+$/.test(text)) return undefined;
-  const cents = reaisToCents(text.replace(/\s/g, ''));
-  return Number.isFinite(cents) && cents >= 0 ? cents : undefined;
+  if (!/^(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(text)) return undefined;
+  const cents = reaisToCents(text);
+  return Number.isFinite(cents) && cents >= 0 && cents <= PRICE_MAX_CENTS ? cents : undefined;
 }
 
 /** Resumo legível só com filtros preenchidos; nenhum número inventado. */
 export function targetSummary(target: ResearchTarget): string[] {
   const parts: string[] = [];
-  parts.push(target.category === 'motorcycle' ? 'Moto' : 'Carro');
+  // Categoria nula (dado legado) é omitida, nunca assumida como carro.
+  if (target.category) parts.push(target.category === 'motorcycle' ? 'Moto' : 'Carro');
   parts.push([target.brand ?? target.brandKey, target.model ?? target.modelKey].join(' '));
   if (target.versionKey) parts.push(target.versionKey);
   if (target.modelYearMin != null || target.modelYearMax != null) {
@@ -157,7 +166,11 @@ export function ResearchTargets() {
               <div>
                 <h1>Alvos de {current.name}</h1>
                 <p className="muted">
-                  {RESEARCH_PROJECT_STATUS_LABEL[current.status]} · {total} {total === 1 ? 'alvo cadastrado' : 'alvos cadastrados'}
+                  {RESEARCH_PROJECT_STATUS_LABEL[current.status]} · {total}{' '}
+                  {filter === 'all'
+                    ? (total === 1 ? 'alvo cadastrado' : 'alvos cadastrados')
+                    : (total === 1 ? 'alvo neste estado' : 'alvos neste estado')}
+                  {filter !== 'all' ? ` (máximo de ${TARGETS_MAX} por projeto)` : ''}
                 </p>
               </div>
               {canWrite && (
@@ -275,7 +288,7 @@ interface CatalogBrand {
 
 interface TargetFormState {
   name: string;
-  category: 'car' | 'motorcycle';
+  category: 'car' | 'motorcycle' | '';
   brandKey: string;
   modelKey: string;
   versionKey: string;
@@ -297,7 +310,8 @@ interface TargetFormState {
 function formFromTarget(target?: ResearchTarget): TargetFormState {
   return {
     name: target?.name ?? '',
-    category: target?.category ?? 'car',
+    // Categoria nula legada não vira "carro": exige escolha explícita.
+    category: target ? (target.category ?? '') : 'car',
     brandKey: target?.brandKey ?? '',
     modelKey: target?.modelKey ?? '',
     versionKey: target?.versionKey ?? '',
@@ -448,16 +462,25 @@ function TargetForm({
 
   const set = <K extends keyof TargetFormState>(key: K, value: TargetFormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
-    // Erro de campo do servidor limpa ao editar o campo (follow-up fatia 1).
+    // Erro de campo do servidor limpa ao editar o campo (follow-up fatia 1),
+    // incluindo o nome do contrato (priceMinCents) para o campo da tela.
+    const aliases: Record<string, string> = { priceMin: 'priceMinCents', priceMax: 'priceMaxCents' };
     setError((current) => {
-      if (!current || !(key in current.fieldErrors)) return current;
+      if (!current) return current;
+      const keys = [key as string, aliases[key as string]].filter(
+        (item): item is string => !!item && item in current.fieldErrors,
+      );
+      if (!keys.length) return current;
       const fieldErrors = { ...current.fieldErrors };
-      delete fieldErrors[key as string];
+      keys.forEach((item) => delete fieldErrors[item]);
       return { ...current, fieldErrors };
     });
   };
 
-  const serverError = (field: string) => error?.fieldErrors[field]?.[0];
+  const serverError = (field: string) =>
+    error?.fieldErrors[field]?.[0]
+    ?? (field === 'priceMin' ? error?.fieldErrors.priceMinCents?.[0] : undefined)
+    ?? (field === 'priceMax' ? error?.fieldErrors.priceMaxCents?.[0] : undefined);
   const yearMin = intOrNull(form.modelYearMin);
   const yearMax = intOrNull(form.modelYearMax);
   const priceMin = parsePriceToCents(form.priceMin);
@@ -469,9 +492,12 @@ function TargetForm({
     name: serverError('name')
       ?? (form.name.trim().length > NAME_MAX ? `Use até ${NAME_MAX} caracteres.` : undefined)
       ?? (touched && !form.name.trim() ? 'Informe um nome para o alvo.' : undefined),
+    category: touched && !form.category ? 'Selecione a categoria.' : undefined,
     brandKey: serverError('brandKey')
+      ?? (canonicalKey(form.brandKey).length > KEY_MAX ? `Use até ${KEY_MAX} caracteres.` : undefined)
       ?? (touched && !form.brandKey.trim() ? 'Informe a marca.' : undefined),
     modelKey: serverError('modelKey')
+      ?? (canonicalKey(form.modelKey).length > KEY_MAX ? `Use até ${KEY_MAX} caracteres.` : undefined)
       ?? (touched && !form.modelKey.trim() ? 'Informe o modelo.' : undefined),
     versionKey: form.versionKey.trim().length > KEY_MAX ? `Use até ${KEY_MAX} caracteres.` : undefined,
     modelYearMin: yearMin === undefined || (yearMin != null && (yearMin < 1900 || yearMin > 2100))
@@ -480,11 +506,13 @@ function TargetForm({
       ? 'Ano entre 1900 e 2100.'
       : yearMin != null && yearMax != null && yearMin > yearMax
         ? 'Ano mínimo maior que o máximo.' : undefined,
-    priceMin: priceMin === undefined ? 'Preço inválido. Ex.: 50000 ou 50.000,50.' : undefined,
-    priceMax: priceMax === undefined
-      ? 'Preço inválido. Ex.: 90000 ou 90.000,00.'
-      : priceMin != null && priceMax != null && priceMin > priceMax
-        ? 'Preço mínimo maior que o máximo.' : undefined,
+    priceMin: serverError('priceMin')
+      ?? (priceMin === undefined ? 'Preço inválido. Ex.: 50000 ou 50.000,50 (até R$ 100 milhões).' : undefined),
+    priceMax: serverError('priceMax')
+      ?? (priceMax === undefined
+        ? 'Preço inválido. Ex.: 90000 ou 90.000,00 (até R$ 100 milhões).'
+        : priceMin != null && priceMax != null && priceMin > priceMax
+          ? 'Preço mínimo maior que o máximo.' : undefined),
     mileageMin: mileageMin === undefined || (mileageMin != null && mileageMin > 10_000_000)
       ? 'Quilometragem entre 0 e 10.000.000.' : undefined,
     mileageMax: mileageMax === undefined || (mileageMax != null && mileageMax > 10_000_000)
@@ -493,7 +521,7 @@ function TargetForm({
         ? 'Quilometragem mínima maior que a máxima.' : undefined,
     city: form.city.trim().length > KEY_MAX ? `Use até ${KEY_MAX} caracteres.` : undefined,
   };
-  const valid = !!form.name.trim() && !!form.brandKey.trim() && !!form.modelKey.trim()
+  const valid = !!form.name.trim() && !!form.category && !!form.brandKey.trim() && !!form.modelKey.trim()
     && Object.values(errors).every((value) => !value);
 
   const addFeature = () => {
@@ -518,7 +546,23 @@ function TargetForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setTouched(true);
-    if (!valid || sending || readOnly) return;
+    if (!valid || sending || readOnly || !form.category) return;
+    // Item digitado e ainda não adicionado entra no envio (não se perde);
+    // item inválido barra o envio com a mesma mensagem do botão Adicionar.
+    const pendingFeature = canonicalKey(featureInput);
+    if (pendingFeature && !FEATURE_PATTERN.test(pendingFeature)) {
+      setError({
+        kind: 'validation',
+        title: 'Item inválido',
+        message: 'Use letras minúsculas, números, hífen ou sublinhado, começando por letra ou número (ex.: teto-solar).',
+        retryable: false,
+        fieldErrors: {},
+      });
+      return;
+    }
+    const features = pendingFeature && !form.features.includes(pendingFeature)
+      ? [...form.features, pendingFeature].sort().slice(0, FEATURES_MAX)
+      : form.features;
     const input: CreateResearchTargetInput = {
       name: form.name.trim(),
       category: form.category,
@@ -536,7 +580,7 @@ function TargetForm({
       state: form.state || null,
       city: form.city.trim() ? canonicalKey(form.city) : null,
       sellerType: (form.sellerType || null) as ResearchTarget['sellerType'],
-      features: form.features,
+      features,
       enabled: form.enabled,
     };
     setSending(true);
@@ -551,18 +595,19 @@ function TargetForm({
     } catch (caught) {
       const presentation = researchErrorPresentation(caught);
       // 409 com mensagem própria, sem expor identidade interna/fingerprint.
+      // Discrimina pelo código estável quando o servidor o distingue
+      // (limit_exceeded); duplicidade/teto de alvos hoje vêm com código
+      // genérico, então a mensagem é o discriminador restante.
       if (presentation.kind === 'conflict') {
         const raw = caught instanceof Error ? caught.message : '';
+        const isLimit = presentation.code === 'limit_exceeded' || raw.includes('máximo de 100');
+        const isArchived = !isLimit && raw.includes('arquivado');
         setError({
           ...presentation,
-          title: raw.includes('máximo de 100')
-            ? 'Limite de alvos atingido'
-            : raw.includes('arquivado')
-              ? 'Projeto arquivado'
-              : 'Alvo duplicado',
-          message: raw.includes('máximo de 100')
+          title: isLimit ? 'Limite de alvos atingido' : isArchived ? 'Projeto arquivado' : 'Alvo duplicado',
+          message: isLimit
             ? `Este projeto já tem o máximo de ${TARGETS_MAX} alvos. Exclua um alvo existente para cadastrar outro.`
-            : raw.includes('arquivado')
+            : isArchived
               ? 'Projeto arquivado é somente leitura: alvos não podem ser criados nem editados.'
               : 'Já existe um alvo com esses mesmos filtros neste projeto. Altere algum filtro ou edite o alvo existente.',
         });
@@ -628,16 +673,18 @@ function TargetForm({
             />
           </Field>
           <div className="form-grid two">
-            <Field label="Categoria">
+            <Field label="Categoria" error={errors.category}>
               <select aria-label="Categoria"
                 className="input"
                 value={form.category}
                 disabled={readOnly}
+                aria-invalid={!!errors.category}
                 onChange={(event) => {
-                  set('category', event.target.value as 'car' | 'motorcycle');
+                  set('category', event.target.value as 'car' | 'motorcycle' | '');
                   if (!showFree) { set('brandKey', ''); set('modelKey', ''); }
                 }}
               >
+                {!form.category && <option value="">Não informada — selecione</option>}
                 <option value="car">Carro</option>
                 <option value="motorcycle">Moto</option>
               </select>
@@ -751,11 +798,13 @@ function TargetForm({
               <input inputMode="numeric" value={form.modelYearMax} disabled={readOnly}
                 onChange={(event) => set('modelYearMax', event.target.value)} aria-invalid={!!errors.modelYearMax} aria-label="Ano máximo" placeholder="Ex.: 2024" />
             </Field>
-            <Field label="Preço mínimo em R$ (opcional)" error={errors.priceMin}>
+            <Field label="Preço mínimo em R$ (opcional)" error={errors.priceMin}
+              hint={priceMin != null ? `Interpretado como ${brl(priceMin)}.` : 'Ex.: 50.000 ou 50.000,50.'}>
               <input inputMode="decimal" value={form.priceMin} disabled={readOnly}
                 onChange={(event) => set('priceMin', event.target.value)} aria-invalid={!!errors.priceMin} aria-label="Preço mínimo em R$" placeholder="Ex.: 50.000" />
             </Field>
-            <Field label="Preço máximo em R$ (opcional)" error={errors.priceMax}>
+            <Field label="Preço máximo em R$ (opcional)" error={errors.priceMax}
+              hint={priceMax != null ? `Interpretado como ${brl(priceMax)}.` : 'Ex.: 90.000 ou 90.000,00.'}>
               <input inputMode="decimal" value={form.priceMax} disabled={readOnly}
                 onChange={(event) => set('priceMax', event.target.value)} aria-invalid={!!errors.priceMax} aria-label="Preço máximo em R$" placeholder="Ex.: 90.000" />
             </Field>
@@ -819,7 +868,7 @@ function TargetForm({
           </div>
 
           <Field label={`Itens e opcionais (${form.features.length}/${FEATURES_MAX})`}
-            hint="Um por vez, sem espaços: ex.: teto-solar, couro, multimidia.">
+            hint="Um por vez, sem espaços: ex.: teto-solar, couro, multimidia. Item digitado entra ao salvar.">
             <div className="row" style={{ gap: 8 }}>
               <input
                 value={featureInput}
@@ -887,7 +936,11 @@ function TargetForm({
               </div>
             </>
           ) : (
-            <p className="muted">Somente o proprietário pode excluir este alvo.</p>
+            <p className="muted">
+              {project.status === 'archived'
+                ? 'Projeto arquivado: a exclusão de alvos está indisponível; o cadastro permanece somente para leitura.'
+                : 'Somente o proprietário pode excluir este alvo.'}
+            </p>
           )}
         </section>
       )}
