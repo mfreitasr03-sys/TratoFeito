@@ -2,6 +2,18 @@
 
 # Trato Feito
 
+## English summary
+
+**TratoFeito is a B2B2C automotive ecosystem** with two sides in one product: a **marketplace for car buyers** (feed, swipe, search, favorites, comparison and chat) and a **cockpit for used-car dealers** (inventory, leads, Kanban pipeline, conversations with assistive AI, team, reports and subscription), plus a platform administration panel. A single account can act as both buyer and dealer, switching environments without a new login.
+
+**How it works:** buyers discover and compare cars and talk to dealers in the marketplace, while dealers run their commercial operation — stock, leads and conversations — from the cockpit, with AI assisting the team rather than deciding for it.
+
+**Current status:** the API, front-end, end-to-end and load-testing phases are complete in code; external homologations and remaining owner decisions are tracked in the development roadmap.
+
+**Stack:** TypeScript, Node 20+/Express, PostgreSQL, React + Vite (mobile-first SPA), Zod, Pino, Vitest.
+
+The rest of this README is in Portuguese.
+
 Ecossistema automotivo B2B2C: **marketplace para compradores** (feed, swipe, busca, favoritos, comparação, chat) e **cockpit para lojistas** (estoque, leads, pipeline Kanban, conversas com IA assistiva, equipe, relatórios, assinatura), mais um painel de **administração da plataforma**. Uma única conta pode ser compradora e lojista, alternando de ambiente sem novo login.
 
 ## Status
